@@ -5,3 +5,6 @@ pub const Identifiers = @import("lex/identifiers.zig").Identifiers;
 pub const Keyword = @import("lex/identifiers.zig").Keyword;
 pub const Preprocessor = @import("pp/preprocessor.zig").Preprocessor;
 pub const Options = @import("pp/preprocessor.zig").Options;
+pub const Parser = @import("parse/parser.zig").Parser;
+pub const ast = @import("parse/ast.zig");
+pub const Token = @import("pp/token.zig").Token;
