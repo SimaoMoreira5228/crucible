@@ -50,6 +50,11 @@ pub const Include = struct {
 
 const max_include_depth = 200;
 
+const SavedMacro = struct {
+    id: @import("../lex/identifiers.zig").Id,
+    macro: ?*Macro,
+};
+
 pub const Preprocessor = struct {
     gpa: std.mem.Allocator,
     // NOTE: holds every token, macro and file, and is freed only as a whole.
@@ -58,6 +63,8 @@ pub const Preprocessor = struct {
     options: Options,
     identifiers: Identifiers,
     macros: macros_mod.Table = .{},
+    // NOTE: what `#pragma push_macro` set aside.
+    saved_macros: std.ArrayList(SavedMacro) = .empty,
     contexts: std.ArrayList(expand.Context) = .empty,
     includes: std.ArrayList(Include) = .empty,
     loaded: std.StringHashMapUnmanaged(*File) = .empty,

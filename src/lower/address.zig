@@ -52,6 +52,9 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Address {
             const parts = try ctx.children(node);
             var result = try evaluate(ctx, parts[1]);
             result.type = try declaration.typeName(ctx, parts[0]);
+            if (result.symbol == null and ctx.types.isInteger(result.type)) {
+                result.addend = constant.fit(ctx, result.type, result.addend);
+            }
             return result;
         },
         .conditional => {
@@ -66,6 +69,13 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Address {
             if (std.mem.eql(u8, text, "+") or std.mem.eql(u8, text, "-")) {
                 var left = try evaluate(ctx, parts[0]);
                 var right = try evaluate(ctx, parts[1]);
+                const both = ctx.types.get(left.type).kind == .pointer and ctx.types.get(right.type).kind == .pointer;
+                // NOTE: the difference of two label addresses.
+                if (both and text[0] == '-' and left.symbol == null and right.symbol == null) {
+                    const stride = ctx.types.size(ctx.types.get(left.type).child) orelse return ctx.fail(node, "incomplete type");
+                    const difference = @divTrunc(left.addend -% right.addend, @as(i64, @intCast(@max(stride, 1))));
+                    return .{ .addend = difference, .type = types.long_type };
+                }
                 if (ctx.types.get(right.type).kind == .pointer) std.mem.swap(Address, &left, &right);
                 if (ctx.types.get(left.type).kind == .pointer and right.symbol == null) {
                     const stride = ctx.types.size(ctx.types.get(left.type).child) orelse return ctx.fail(node, "incomplete type");

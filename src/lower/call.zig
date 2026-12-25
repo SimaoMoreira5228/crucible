@@ -5,6 +5,8 @@ const types = @import("../sema/types.zig");
 const expression = @import("expression.zig");
 const record = @import("record.zig");
 const builtin = @import("builtin.zig");
+const library = @import("library.zig");
+const Id = @import("../lex/identifiers.zig").Id;
 
 const Context = context.Context;
 const Error = context.Error;
@@ -19,6 +21,14 @@ pub fn address(ctx: *Context, node: u32, symbol: context.Symbol) Error!Value {
     return .{ .type = try ctx.types.pointer(ctx.arena, symbol.type), .value = value };
 }
 
+// NOTE: C89 lets a function be called before anything declares it, as one that returns `int`.
+fn declareImplicitly(ctx: *Context, node: u32, id: Id) Error!context.Symbol {
+    const kind = try ctx.types.add(ctx.arena, .{ .kind = .function, .child = types.int_type, .unprototyped = true });
+    const symbol = context.Symbol{ .type = kind, .storage = .{ .function = try ctx.linkName(id, try ctx.note(node)) } };
+    try ctx.declare(id, symbol);
+    return symbol;
+}
+
 pub fn lower(ctx: *Context, node: u32) Error!Value {
     const parts = try ctx.children(node);
     const callee = parts[0];
@@ -26,10 +36,12 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
     var indirect: ?*c.ig_value = null;
     var signature: types.Id = undefined;
 
-    const symbol = if (ctx.tag(callee) == .identifier) ctx.symbols.get(ctx.token(callee).id) else null;
+    var symbol = if (ctx.tag(callee) == .identifier) ctx.symbols.get(ctx.token(callee).id) else null;
     if (symbol == null and ctx.tag(callee) == .identifier) {
         const name = ctx.token(callee).text;
         if (try builtin.call(ctx, node, name, parts[1..])) |result| return result;
+        if (library.find(name)) |found| return library.call(ctx, node, found, parts[1..]);
+        symbol = try declareImplicitly(ctx, node, ctx.token(callee).id);
     }
     if (symbol != null and symbol.?.storage == .function) {
         direct = symbol.?.storage.function;
@@ -59,7 +71,10 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
         if (index < found.parameters.len) {
             value = try expression.convert(ctx, part, value, found.parameters[index]);
         } else if (ctx.types.isInteger(value.type)) {
-            value = try expression.convert(ctx, part, value, ctx.types.promote(value.type));
+            var promoted = ctx.types.promote(value.type);
+            const bits = ctx.types.get(promoted).bits;
+            if (bits > 32 and bits < 64) promoted = types.long_type;
+            value = try expression.convert(ctx, part, value, promoted);
         } else if (value.type == types.float_type) {
             value = try expression.convert(ctx, part, value, types.double_type);
         }

@@ -163,16 +163,30 @@ pub fn attributed(ctx: *Context, node: u32, kind: types.Id) Error!types.Id {
     };
 }
 
+// NOTE: the tag keeps gcc's choice of compatible type, which decides how an enum bit field reads.
 fn enumeration(ctx: *Context, node: u32) Error!types.Id {
+    var parts = try ctx.children(node);
+    var tag: ?Id = null;
+    if (parts.len > 0 and ctx.tag(parts[0]) == .name) {
+        tag = ctx.token(parts[0]).id;
+        parts = parts[1..];
+    }
     var next: i64 = 0;
-    for (try ctx.children(node)) |child| {
+    var negative = false;
+    var listed = false;
+    for (parts) |child| {
         if (ctx.tag(child) != .enumerator) continue;
+        listed = true;
         const inner = try ctx.children(child);
         if (inner.len > 0) next = (try constant.evaluate(ctx, inner[0])).value;
         try ctx.declare(ctx.token(child).id, .{ .type = types.int_type, .storage = .{ .constant = next } });
+        negative = negative or next < 0;
         next +%= 1;
     }
-    return types.int_type;
+    if (!listed) return if (tag) |id| ctx.tags.get(id) orelse types.int_type else types.int_type;
+    const kind = if (negative) types.int_type else types.unsigned_int;
+    if (tag) |id| try ctx.declareTag(id, kind);
+    return kind;
 }
 
 pub fn declarator(ctx: *Context, node: u32, base: types.Id) Error!Declared {
@@ -226,13 +240,20 @@ fn parameters(ctx: *Context, node: u32, result: types.Id) Error!Declared {
     var kinds: std.ArrayList(types.Id) = .empty;
     var names: std.ArrayList(?Id) = .empty;
     var variadic = false;
+    var old_style = false;
     const parts = try ctx.children(node);
     for (parts) |part| {
         if (ctx.tag(part) == .variadic) {
             variadic = true;
             continue;
         }
-        if (ctx.tag(part) != .parameter) return ctx.fail(node, "old style parameter lists are not supported yet");
+        // NOTE: an old style list names the parameters, whose types the definition declares afterwards.
+        if (ctx.tag(part) == .name) {
+            try kinds.append(ctx.arena, types.int_type);
+            try names.append(ctx.arena, ctx.token(part).id);
+            old_style = true;
+            continue;
+        }
 
         const inner = try ctx.children(part);
         const specified = try specifiers(ctx, inner);
@@ -250,7 +271,7 @@ fn parameters(ctx: *Context, node: u32, result: types.Id) Error!Declared {
         .child = result,
         .parameters = kinds.items,
         .variadic = variadic,
-        .unprototyped = parts.len == 0,
+        .unprototyped = parts.len == 0 or old_style,
     });
     return .{ .type = function, .parameters = names.items };
 }

@@ -6,6 +6,7 @@ const declaration = @import("declaration.zig");
 const constant = @import("constant.zig");
 const literal = @import("literal.zig");
 const address = @import("address.zig");
+const record = @import("record.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -73,7 +74,7 @@ const Walk = struct {
             if (ctx.tag(item) == .designation) {
                 if (!braced) return;
                 const pieces = try ctx.children(item);
-                if (pieces.len != 2) return ctx.fail(item, "this designator is not supported yet");
+                if (pieces.len < 2) return ctx.fail(item, "this designator is not supported yet");
                 if (ctx.tag(pieces[0]) == .field_designator and found.kind == .record) {
                     const name = ctx.token(pieces[0]).id;
                     index = for (found.record.?.fields, 0..) |field, position| {
@@ -84,7 +85,39 @@ const Walk = struct {
                     if (position < 0 or position >= length) return ctx.fail(item, "designator out of range");
                     index = @intCast(position);
                 } else return ctx.fail(item, "this designator is not supported yet");
-                item = pieces[1];
+                item = pieces[pieces.len - 1];
+                if (pieces.len > 2) {
+                    var part: types.Id = found.child;
+                    var offset = base;
+                    var bits: ?types.Bits = null;
+                    if (found.kind == .array) {
+                        offset += index * ctx.types.size(part).?;
+                    } else {
+                        const field = found.record.?.fields[@intCast(index)];
+                        part = field.type;
+                        offset += field.offset;
+                        bits = field.bits;
+                    }
+                    for (pieces[1 .. pieces.len - 1]) |designator| {
+                        const inner = ctx.types.get(part);
+                        if (ctx.tag(designator) == .field_designator and inner.kind == .record) {
+                            const field = record.find(ctx, inner.record.?, ctx.token(designator).id) orelse
+                                return ctx.fail(designator, "no such member");
+                            part = field.type;
+                            offset += field.offset;
+                            bits = field.bits;
+                        } else if (ctx.tag(designator) == .index_designator and inner.kind == .array) {
+                            const position = (try constant.evaluate(ctx, (try ctx.children(designator))[0])).value;
+                            if (position < 0 or position >= inner.count.?) return ctx.fail(designator, "designator out of range");
+                            part = inner.child;
+                            offset += @as(u64, @intCast(position)) * ctx.types.size(part).?;
+                        } else return ctx.fail(designator, "this designator is not supported yet");
+                    }
+                    try self.result.append(ctx.arena, .{ .node = item, .type = part, .offset = offset, .bits = bits });
+                    self.at += 1;
+                    index += 1;
+                    continue;
+                }
             } else if (index >= length) return;
 
             var part: types.Id = found.child;
@@ -161,7 +194,8 @@ fn encode(ctx: *Context, initial: u32, kind: types.Id, image: *Image, at: usize)
                 }
                 continue;
             }
-            try encode(ctx, element.node, element.type, image, offset);
+            const part = try completeArray(ctx, element.node, element.type);
+            try encode(ctx, element.node, part, image, offset);
         }
         return;
     }
@@ -190,6 +224,24 @@ fn encode(ctx: *Context, initial: u32, kind: types.Id, image: *Image, at: usize)
     }
 }
 
+// NOTE: the bytes an object needs, which the initializer of a flexible array member adds to.
+fn extent(ctx: *Context, initial: u32, kind: types.Id, size: u64) Error!u64 {
+    const found = ctx.types.get(kind);
+    if (found.kind != .record or ctx.tag(initial) != .initializer_list) return size;
+    const fields = found.record.?.fields;
+    if (fields.len == 0) return size;
+    const last = ctx.types.get(fields[fields.len - 1].type);
+    if (last.kind != .array or last.count != null) return size;
+
+    var end = size;
+    for (try elements(ctx, initial, kind)) |element| {
+        if (element.offset < fields[fields.len - 1].offset) continue;
+        const part = try completeArray(ctx, element.node, element.type);
+        end = @max(end, element.offset + (ctx.types.size(part) orelse 0));
+    }
+    return end;
+}
+
 pub const Attributes = struct {
     external: bool = false,
     local: bool = false,
@@ -204,8 +256,9 @@ pub fn define(
     attributes: Attributes,
     initial: ?u32,
 ) Error!context.Global {
-    const size: usize = @intCast(ctx.types.size(kind) orelse
+    var size: usize = @intCast(ctx.types.size(kind) orelse
         if (attributes.external) 1 else return ctx.fail(node, "a variable of incomplete type"));
+    if (initial) |found| size = @intCast(try extent(ctx, found, kind, size));
     const byte = try ctx.irType(node, types.char_type);
     const ty = try ctx.check(node, c.ig_type_vector(ctx.context, @intCast(@max(size, 1)), byte, 0));
     const handle = try ctx.check(node, c.ig_global_new(ctx.module, name.ptr, ty, @intFromBool(attributes.external)));

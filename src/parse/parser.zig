@@ -213,6 +213,19 @@ pub const Parser = struct {
         }
     }
 
+    // NOTE: attributes that would give a different program if ignored. The rest are hints.
+    fn changesMeaning(name: []const u8) bool {
+        const names = [_][]const u8{
+            "vector_size", "transparent_union", "scalar_storage_order", "cleanup",    "constructor",
+            "destructor",  "alias",             "ifunc",                "ms_abi",     "weakref",
+            "naked",       "regparm",           "ms_struct",            "gcc_struct",
+        };
+        for (names) |known| {
+            if (std.mem.eql(u8, name, known)) return true;
+        }
+        return false;
+    }
+
     fn attribute(self: *Parser, from: u32) Error!void {
         for (from..self.at) |index| {
             const token = self.tokens[index];
@@ -241,7 +254,7 @@ pub const Parser = struct {
                     note.mode = entry[1];
                     note.unsupported = false;
                 }
-            } else if (std.mem.eql(u8, name, "vector_size") or std.mem.eql(u8, name, "transparent_union")) {
+            } else if (changesMeaning(name)) {
                 note.unsupported = true;
             } else continue;
             try self.pending.append(self.arena, note);

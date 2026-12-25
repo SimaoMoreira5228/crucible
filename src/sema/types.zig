@@ -119,6 +119,7 @@ pub const Table = struct {
         return self.add(arena, .{ .kind = .pointer, .bits = 64, .child = child });
     }
 
+    // TODO: qualifiers and the identity of an enum are not kept, so `_Generic` cannot tell those apart.
     pub fn same(self: *const Table, a: Id, b: Id) bool {
         if (a == b) return true;
         const x = self.get(a);
@@ -127,7 +128,8 @@ pub const Table = struct {
         return switch (x.kind) {
             .record => x.record == y.record,
             .pointer => self.same(x.child, y.child),
-            .array => x.count == y.count and self.same(x.child, y.child),
+            // NOTE: an array of unknown length is compatible with any length.
+            .array => (x.count == null or y.count == null or x.count.? == y.count.?) and self.same(x.child, y.child),
             .function => {
                 if (x.parameters.len != y.parameters.len or !self.same(x.child, y.child)) return false;
                 for (x.parameters, y.parameters) |p, q| {

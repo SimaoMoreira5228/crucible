@@ -229,7 +229,14 @@ pub fn rvalue(ctx: *Context, node: u32) Error!Value {
             return convert(ctx, node, try rvalue(ctx, parts[1]), kind);
         },
         .conditional => return operator.conditional(ctx, node),
-        .call => return call.lower(ctx, node),
+        .call => {
+            if (try constant.chosenExpression(ctx, node)) |chosen| return rvalue(ctx, chosen);
+            return call.lower(ctx, node);
+        },
+        .types_compatible => {
+            const found = try constant.evaluate(ctx, node);
+            return integer(ctx, node, found.type, found.value);
+        },
         .statement_expression => return statement.blockValue(ctx, (try ctx.children(node))[0]),
         .va_arg => {
             const parts = try ctx.children(node);

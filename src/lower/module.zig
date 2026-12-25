@@ -4,6 +4,7 @@ const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const declarations = @import("declaration.zig");
 const statement = @import("statement.zig");
+const conversion = @import("convert.zig");
 const control = @import("control.zig");
 const global = @import("global.zig");
 const record = @import("record.zig");
@@ -118,6 +119,8 @@ fn findAddressed(ctx: *Context, node: u32, function: *context.Function) Error!vo
 
 const Header = struct {
     declared: declarations.Declared,
+    // NOTE: the types an old style definition gives its parameters, before promotion.
+    written: []const types.Id,
     specified: declarations.Specified,
     id: Id,
 };
@@ -128,9 +131,52 @@ fn declare(ctx: *Context, node: u32) Error!Header {
     const declared = try declarations.declarator(ctx, parts[specified.count], specified.type);
     const id = declared.name orelse return ctx.fail(node, "a function without a name");
     if (ctx.types.get(declared.type).kind != .function) return ctx.fail(node, "not a function");
-    if (parts.len != specified.count + 2) return ctx.fail(node, "old style definitions are not supported yet");
-    try declareFunction(ctx, id, declared.type, try ctx.note(node));
-    return .{ .declared = declared, .specified = specified, .id = id };
+    var header_type = declared.type;
+    var written: []const types.Id = &.{};
+    if (ctx.types.get(header_type).unprototyped and declared.parameters.len > 0) {
+        written = try oldStyleTypes(ctx, parts[specified.count + 1 .. parts.len - 1], declared.parameters);
+        header_type = try promotedSignature(ctx, header_type, written);
+    }
+    try declareFunction(ctx, id, header_type, try ctx.note(node));
+    return .{
+        .declared = .{ .type = header_type, .name = declared.name, .parameters = declared.parameters },
+        .written = written,
+        .specified = specified,
+        .id = id,
+    };
+}
+
+// NOTE: a parameter the declarations leave out is an `int`.
+fn oldStyleTypes(ctx: *Context, parts: []const u32, names: []const ?Id) Error![]const types.Id {
+    const result = try ctx.arena.alloc(types.Id, names.len);
+    @memset(result, types.int_type);
+    for (parts) |node| {
+        const inner = try ctx.children(node);
+        const specified = try declarations.specifiers(ctx, inner);
+        for (inner[specified.count..]) |item| {
+            const declarator = (try ctx.children(item))[0];
+            const declared = try declarations.declarator(ctx, declarator, specified.type);
+            const found = ctx.types.get(declared.type);
+            var kind = declared.type;
+            if (found.kind == .array) kind = try ctx.types.pointer(ctx.arena, found.child);
+            if (found.kind == .function) kind = try ctx.types.pointer(ctx.arena, kind);
+            for (names, result) |name, *slot| {
+                if (name == declared.name) slot.* = kind;
+            }
+        }
+    }
+    return result;
+}
+
+// NOTE: an old style function is passed its arguments after the default promotions.
+fn promotedSignature(ctx: *Context, signature: types.Id, written: []const types.Id) Error!types.Id {
+    var value = ctx.types.get(signature);
+    const parameters = try ctx.arena.alloc(types.Id, written.len);
+    for (written, parameters) |kind, *parameter| {
+        parameter.* = if (kind == types.float_type) types.double_type else ctx.types.promote(kind);
+    }
+    value.parameters = parameters;
+    return ctx.types.add(ctx.arena, value);
 }
 
 fn definition(ctx: *Context, node: u32) Error!void {
@@ -181,6 +227,7 @@ fn definition(ctx: *Context, node: u32) Error!void {
     function.scope = scope;
     for (signature.parameters, declared.parameters, 0..) |kind, parameter, index| {
         const parameter_id = parameter orelse return ctx.fail(node, "a parameter without a name");
+        const wanted = if (header.written.len > 0) header.written[index] else kind;
         var handle = try ctx.check(node, c.ig_builder_param_var(function.builder, @intCast(index)));
         // NOTE: a struct arrives as the address of the callee's own copy.
         if (ctx.isRecord(kind)) {
@@ -188,11 +235,17 @@ fn definition(ctx: *Context, node: u32) Error!void {
             try ctx.declare(parameter_id, .{ .type = kind, .storage = .{ .local = address } });
             continue;
         }
+        if (wanted != kind) {
+            const passed = try ctx.check(node, c.ig_builder_use(function.builder, handle));
+            const narrowed = try conversion.convert(ctx, node, .{ .type = kind, .value = passed }, wanted);
+            handle = try ctx.check(node, c.ig_builder_var(function.builder, try ctx.irType(node, wanted)));
+            try ctx.succeed(node, c.ig_builder_def(function.builder, handle, narrowed.value));
+        }
         if (!function.addressed.contains(parameter_id)) {
-            try ctx.declare(parameter_id, .{ .type = kind, .storage = .{ .variable = handle } });
+            try ctx.declare(parameter_id, .{ .type = wanted, .storage = .{ .variable = handle } });
             continue;
         }
-        try spill(ctx, node, parameter_id, kind, &handle);
+        try spill(ctx, node, parameter_id, wanted, &handle);
     }
     const start = try control.newBlock(ctx, node);
     control.at(ctx, start);

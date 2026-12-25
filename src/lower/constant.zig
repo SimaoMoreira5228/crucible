@@ -68,6 +68,16 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Constant {
             return evaluate(ctx, if (condition.value != 0) parts[1] else parts[2]);
         },
         .binary => return binary(ctx, node),
+        .types_compatible => {
+            const parts = try ctx.children(node);
+            const left = try declaration.typeName(ctx, parts[0]);
+            const right = try declaration.typeName(ctx, parts[1]);
+            return .{ .value = @intFromBool(ctx.types.same(left, right)), .type = types.int_type };
+        },
+        .call => {
+            const chosen = try chosenExpression(ctx, node) orelse return ctx.fail(node, "not a constant expression");
+            return evaluate(ctx, chosen);
+        },
         .offset_of => {
             const parts = try ctx.children(node);
             const kind = try declaration.typeName(ctx, parts[0]);
@@ -81,6 +91,14 @@ const Designated = struct {
     type: types.Id,
     offset: u64,
 };
+
+// NOTE: null unless `node` calls `__builtin_choose_expr`, which stands for one of its two operands.
+pub fn chosenExpression(ctx: *Context, node: u32) Error!?u32 {
+    const parts = try ctx.children(node);
+    if (parts.len != 4 or ctx.tag(parts[0]) != .identifier) return null;
+    if (!std.mem.eql(u8, ctx.token(parts[0]).text, "__builtin_choose_expr")) return null;
+    return if ((try evaluate(ctx, parts[1])).value != 0) parts[2] else parts[3];
+}
 
 // NOTE: the member designator of `__builtin_offsetof`, which parses as an expression.
 fn offsetOf(ctx: *Context, base: types.Id, node: u32) Error!Designated {

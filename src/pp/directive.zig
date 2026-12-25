@@ -66,6 +66,10 @@ pub fn run(pp: *Preprocessor, line: u32) Error!void {
         .pragma => {
             if (rest.len > 0 and std.mem.eql(u8, rest[0].text, "once")) {
                 current(pp).file.once = true;
+            } else if (rest.len == 4 and std.mem.eql(u8, rest[0].text, "push_macro")) {
+                try pushMacro(pp, rest[2]);
+            } else if (rest.len == 4 and std.mem.eql(u8, rest[0].text, "pop_macro")) {
+                try popMacro(pp, rest[2]);
             } else {
                 try pp.addPragma(rest);
             }
@@ -74,6 +78,27 @@ pub fn run(pp: *Preprocessor, line: u32) Error!void {
         .warning => try pp.warnings.append(pp.arena, .{ .path = current(pp).name, .line = line, .message = "#warning" }),
         .line => try renumber(pp, rest, line),
         .ident => {},
+    }
+}
+
+fn pragmaName(pp: *Preprocessor, token: Token) Error!Id {
+    if (token.kind != .string or token.text.len < 3) return pp.fail(token.line, "expected a macro name in quotes");
+    return pp.identifiers.intern(pp.gpa, token.text[1 .. token.text.len - 1]);
+}
+
+fn pushMacro(pp: *Preprocessor, token: Token) Error!void {
+    const id = try pragmaName(pp, token);
+    try pp.saved_macros.append(pp.arena, .{ .id = id, .macro = pp.macros.get(id) });
+}
+
+fn popMacro(pp: *Preprocessor, token: Token) Error!void {
+    const id = try pragmaName(pp, token);
+    var index = pp.saved_macros.items.len;
+    while (index > 0) {
+        index -= 1;
+        if (pp.saved_macros.items[index].id != id) continue;
+        try pp.macros.put(pp.arena, id, pp.saved_macros.orderedRemove(index).macro);
+        return;
     }
 }
 

@@ -51,6 +51,16 @@ test "gcc extensions that system headers and SQLite use are accepted" {
     try compiles("int f(int n) { switch (n) { int a[2]; case 0: a[0] = 1; return a[0]; case 1: a[1] = 2; return a[1]; } if (n) goto in; { int b[3]; in: b[0] = n; return b[0]; } }");
 }
 
+test "old style C, gcc builtins and odd widths are accepted" {
+    try compiles("int add(a, b) char a; float b; { return a + b; } main() { return add(1, 2) + later(3); } later(int x) { abs(x); return x; }");
+    try compiles("#define N 2\n#pragma push_macro(\"N\")\n#undef N\n#pragma pop_macro(\"N\")\nint a[N == 2 ? 1 : -1];");
+    try compiles("struct s { unsigned long long v : 40; } x; unsigned long long f(void) { return x.v << 32; }");
+    try compiles("struct s { int n; int v[]; } a = {3, {1, 2, 3}}; struct t { char c; char d[]; } e = {1, \"abc\"};");
+    try compiles("struct { struct { int a, b; } in[2]; } v = { .in[1].b = 7 }; unsigned long u = (unsigned int)-4;");
+    try compiles("int c = __builtin_choose_expr(__builtin_types_compatible_p(int[2], int[]), 3, 4); int f(int x) { return __builtin_ffs(x); }");
+    try compiles("void g(long a, long b, long c, long d, long e, long f, long h, ...) { } void f(void) { g(1, 2, 3, 4, 5, 6, 7, 8); }");
+}
+
 test "what is not supported yet is reported, not compiled" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();

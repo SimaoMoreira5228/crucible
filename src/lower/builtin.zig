@@ -4,6 +4,7 @@ const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const expression = @import("expression.zig");
 const constant = @import("constant.zig");
+const library = @import("library.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -15,7 +16,7 @@ fn list(ctx: *Context, node: u32) Error!*c.ig_value {
     return value.value.?;
 }
 
-fn argument(ctx: *Context, node: u32, kind: types.Id) Error!*c.ig_value {
+pub fn argument(ctx: *Context, node: u32, kind: types.Id) Error!*c.ig_value {
     const value = try expression.convert(ctx, node, try expression.rvalue(ctx, node), kind);
     return value.value.?;
 }
@@ -25,7 +26,7 @@ fn swapBytes(ctx: *Context, node: u32, operand: u32, kind: types.Id) Error!Value
     return .{ .type = kind, .value = try ctx.check(node, c.ig_byteswap(ctx.function.?.builder, value)) };
 }
 
-const Count = enum { set, leading, trailing };
+const Count = enum { set, leading, trailing, first };
 
 // NOTE: leading and trailing zeros are counted as the bits set in a mask that covers them.
 fn countBits(ctx: *Context, node: u32, operand: u32, kind: types.Id, count: Count) Error!Value {
@@ -34,6 +35,7 @@ fn countBits(ctx: *Context, node: u32, operand: u32, kind: types.Id, count: Coun
     const ty = try ctx.irType(node, kind);
     const bits = ctx.types.get(kind).bits;
     const ones = try ctx.check(node, c.ig_const_int(b, ty, -1));
+    const given = value;
     switch (count) {
         .set => {},
         .leading => {
@@ -44,12 +46,20 @@ fn countBits(ctx: *Context, node: u32, operand: u32, kind: types.Id, count: Coun
             }
             value = try ctx.check(node, c.ig_xor(b, value, ones, 0));
         },
-        .trailing => {
+        .trailing, .first => {
             const below = try ctx.check(node, c.ig_add(b, value, ones, 0));
             value = try ctx.check(node, c.ig_and(b, try ctx.check(node, c.ig_xor(b, value, ones, 0)), below, 0));
         },
     }
-    const result = Value{ .type = kind, .value = try ctx.check(node, c.ig_popcount(b, value)) };
+    var counted = try ctx.check(node, c.ig_popcount(b, value));
+    // NOTE: `ffs` counts from one, and gives zero for zero.
+    if (count == .first) {
+        const zero = try ctx.check(node, c.ig_const_int(b, ty, 0));
+        const one = try ctx.check(node, c.ig_const_int(b, ty, 1));
+        const empty = try ctx.check(node, c.ig_icmp(b, c.IG_CMP_EQ, given, zero));
+        counted = try ctx.check(node, c.ig_select(b, empty, zero, try ctx.check(node, c.ig_add(b, counted, one, 0))));
+    }
+    const result = Value{ .type = kind, .value = counted };
     return expression.convert(ctx, node, result, types.int_type);
 }
 
@@ -149,43 +159,6 @@ fn floatingConstant(ctx: *Context, node: u32, kind: types.Id, value: f64) Error!
     return .{ .type = kind, .value = try ctx.check(node, c.ig_const_float(ctx.function.?.builder, ty, value)) };
 }
 
-const Library = struct {
-    name: [:0]const u8,
-    result: types.Id,
-    parameters: []const types.Id,
-};
-
-// NOTE: builtins that are only another name for a C library function. A pointer is listed as `void`.
-const library = blk: {
-    const pointer = types.void_type;
-    const size = types.unsigned_long;
-    break :blk [_]Library{
-        .{ .name = "memcpy", .result = pointer, .parameters = &.{ pointer, pointer, size } },
-        .{ .name = "memmove", .result = pointer, .parameters = &.{ pointer, pointer, size } },
-        .{ .name = "memset", .result = pointer, .parameters = &.{ pointer, types.int_type, size } },
-        .{ .name = "memcmp", .result = types.int_type, .parameters = &.{ pointer, pointer, size } },
-        .{ .name = "strlen", .result = size, .parameters = &.{pointer} },
-        .{ .name = "strcmp", .result = types.int_type, .parameters = &.{ pointer, pointer } },
-        .{ .name = "abs", .result = types.int_type, .parameters = &.{types.int_type} },
-        .{ .name = "labs", .result = types.long_type, .parameters = &.{types.long_type} },
-    };
-};
-
-fn libraryCall(ctx: *Context, node: u32, found: Library, arguments: []const u32) Error!Value {
-    if (arguments.len != found.parameters.len) return ctx.fail(node, "wrong number of arguments");
-    const address = try ctx.types.pointer(ctx.arena, types.void_type);
-    const values = try ctx.arena.alloc(?*c.ig_value, arguments.len);
-    for (arguments, found.parameters, values) |source, kind, *value| {
-        const wanted = if (kind == types.void_type) address else kind;
-        value.* = try argument(ctx, source, wanted);
-    }
-    const result = if (found.result == types.void_type) address else found.result;
-    const ty = try ctx.irType(node, result);
-    const builder = ctx.function.?.builder;
-    const emitted = c.ig_call_symbol(builder, found.name.ptr, ty, values.ptr, values.len, c.IG_CC_C);
-    return .{ .type = result, .value = try ctx.check(node, emitted) };
-}
-
 // NOTE: null when the name is not a builtin that is handled here.
 pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) Error!?Value {
     if (try atomic(ctx, node, name, arguments)) |result| return result;
@@ -205,15 +178,16 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
     if (eql(u8, rest, "nan")) return try floatingConstant(ctx, node, types.double_type, std.math.nan(f64));
     if (eql(u8, rest, "nanf")) return try floatingConstant(ctx, node, types.float_type, std.math.nan(f64));
 
-    for (library) |found| {
-        if (eql(u8, rest, found.name)) return try libraryCall(ctx, node, found, arguments);
-    }
+    if (library.find(rest)) |found| return try library.call(ctx, node, found, arguments);
     if (arguments.len == 0) return ctx.fail(node, try std.fmt.allocPrint(ctx.arena, "{s} is not supported yet", .{name}));
     if (eql(u8, rest, "va_start") or eql(u8, rest, "c23_va_start")) {
         try ctx.succeed(node, c.ig_va_start(b, try list(ctx, arguments[0])));
         return none;
     }
-    if (eql(u8, rest, "va_end")) return none;
+    if (eql(u8, rest, "va_end")) {
+        _ = try list(ctx, arguments[0]);
+        return none;
+    }
     if (eql(u8, rest, "va_copy") and arguments.len == 2) {
         const size = ctx.types.size(ctx.va_list).?;
         try expression.memory(ctx, node, "memcpy", try list(ctx, arguments[0]), try list(ctx, arguments[1]), size);
@@ -234,7 +208,8 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
         .{ "popcountll", types.unsigned_long_long, .set }, .{ "clz", types.unsigned_int, .leading },
         .{ "clzl", types.unsigned_long, .leading },        .{ "clzll", types.unsigned_long_long, .leading },
         .{ "ctz", types.unsigned_int, .trailing },         .{ "ctzl", types.unsigned_long, .trailing },
-        .{ "ctzll", types.unsigned_long_long, .trailing },
+        .{ "ctzll", types.unsigned_long_long, .trailing }, .{ "ffs", types.int_type, .first },
+        .{ "ffsl", types.long_type, .first },              .{ "ffsll", types.long_long, .first },
     };
     for (counts) |entry| {
         if (eql(u8, rest, entry[0])) return try countBits(ctx, node, arguments[0], entry[1], entry[2]);
@@ -244,7 +219,10 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
         if (eql(u8, rest, "sub_overflow")) return try overflow(ctx, node, arguments, .sub);
         if (eql(u8, rest, "mul_overflow")) return try overflow(ctx, node, arguments, .mul);
     }
-    if (eql(u8, rest, "prefetch")) return none;
+    if (eql(u8, rest, "prefetch")) {
+        _ = try expression.rvalue(ctx, arguments[0]);
+        return none;
+    }
     if (eql(u8, rest, "bswap16")) return try swapBytes(ctx, node, arguments[0], types.unsigned_short);
     if (eql(u8, rest, "bswap32")) return try swapBytes(ctx, node, arguments[0], types.unsigned_int);
     if (eql(u8, rest, "bswap64")) return try swapBytes(ctx, node, arguments[0], types.unsigned_long);

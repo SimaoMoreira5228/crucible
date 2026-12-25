@@ -39,7 +39,11 @@ fn extend(ctx: *Context, node: u32, kind: types.Id, bits: types.Bits, raw: *c.ig
     const high = try ctx.check(node, c.ig_shl(b, raw, amount, 0));
     const low = try ctx.check(node, if (signed) c.ig_ashr(b, high, amount, 0) else c.ig_lshr(b, high, amount, 0));
     // NOTE: a field narrower than `int` promotes to `int` whatever its signedness.
-    const result = if (bits.width < 32) types.int_type else kind;
+    var result = if (bits.width < 32) types.int_type else kind;
+    // NOTE: as gcc has it, a field wider than `int` does its arithmetic at its own width.
+    if (bits.width > 32 and bits.width < ctx.types.get(kind).bits) {
+        result = try ctx.types.add(ctx.arena, .{ .kind = .integer, .bits = bits.width, .signed = signed });
+    }
     return convert.convert(ctx, node, .{ .type = types.long_type, .value = low }, result);
 }
 
