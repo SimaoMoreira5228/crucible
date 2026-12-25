@@ -47,6 +47,9 @@ pub const Tag = enum(u8) {
     default,
     label,
     assembly,
+    // NOTE: an operand of `asm`, whose token is its constraint and whose child is the expression.
+    asm_output,
+    asm_input,
     identifier,
     number,
     character,
@@ -91,6 +94,7 @@ pub const Note = struct {
     symbol: ?u32 = null,
     unsupported: bool = false,
     weak: bool = false,
+    transparent: bool = false,
 
     pub fn merge(self: *Note, other: Note) void {
         self.packed_layout = self.packed_layout or other.packed_layout;
@@ -99,6 +103,7 @@ pub const Note = struct {
         if (other.symbol != null) self.symbol = other.symbol;
         self.unsupported = self.unsupported or other.unsupported;
         self.weak = self.weak or other.weak;
+        self.transparent = self.transparent or other.transparent;
     }
 };
 

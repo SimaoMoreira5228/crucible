@@ -36,6 +36,8 @@ pub const Record = struct {
     alignment: u32 = 1,
     // NOTE: how INGOT knows it, made on the first use by value.
     layout: ?*const anyopaque = null,
+    // NOTE: a parameter of this union type takes, and is passed as, any of its members.
+    transparent: bool = false,
 };
 
 pub const Type = struct {

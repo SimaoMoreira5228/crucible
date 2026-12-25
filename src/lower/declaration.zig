@@ -185,6 +185,11 @@ fn builtinType(ctx: *const Context, name: []const u8) ?types.Id {
 // NOTE: applies `__mode__`, the one attribute that changes which type a declarator names.
 pub fn attributed(ctx: *Context, node: u32, kind: types.Id) Error!types.Id {
     const note = try ctx.note(node);
+    if (note.transparent) {
+        const found = ctx.types.get(kind);
+        if (found.kind != .record or !found.record.?.is_union) return ctx.fail(node, "only a union can be transparent");
+        found.record.?.transparent = true;
+    }
     if (note.mode == 0) return kind;
     if (!ctx.types.isInteger(kind)) return ctx.fail(node, "this mode is not supported yet");
     const signed = ctx.types.get(kind).signed;
@@ -322,6 +327,9 @@ fn parameters(ctx: *Context, node: u32, result: types.Id) Error!Declared {
         if (found.kind == .void and declared.name == null) continue;
         if (found.kind == .array) kind = try ctx.types.pointer(ctx.arena, found.child);
         if (found.kind == .function) kind = try ctx.types.pointer(ctx.arena, kind);
+        if (found.kind == .record and found.record.?.transparent and found.record.?.fields.len > 0) {
+            kind = found.record.?.fields[0].type;
+        }
         try kinds.append(ctx.arena, kind);
         try names.append(ctx.arena, declared.name);
     }

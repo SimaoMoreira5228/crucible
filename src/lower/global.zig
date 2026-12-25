@@ -172,7 +172,22 @@ const Relocation = struct {
     offset: u32,
     symbol: [:0]const u8,
     addend: i64,
+
+    fn before(_: void, left: Relocation, right: Relocation) bool {
+        return left.offset < right.offset;
+    }
 };
+
+// NOTE: a later initializer overrides what an earlier one put in the same place.
+fn forget(image: *Image, at: usize, size: usize) void {
+    var kept: usize = 0;
+    for (image.relocations.items) |relocation| {
+        if (relocation.offset < at + size and relocation.offset + 8 > at) continue;
+        image.relocations.items[kept] = relocation;
+        kept += 1;
+    }
+    image.relocations.items.len = kept;
+}
 
 fn encode(ctx: *Context, initial: u32, kind: types.Id, image: *Image, at: usize) Error!void {
     const node = try unbraced(ctx, initial, kind);
@@ -206,6 +221,7 @@ fn encode(ctx: *Context, initial: u32, kind: types.Id, image: *Image, at: usize)
         return;
     }
 
+    forget(image, at, size);
     var value = node;
     if (ctx.tag(node) == .initializer_list) value = (try ctx.children(node))[0];
     var result: u64 = 0;
@@ -282,6 +298,7 @@ pub fn define(
     @memset(image.bytes, 0);
     if (initial) |found| try encode(ctx, found, kind, &image, 0);
     try ctx.succeed(node, c.ig_global_set_initializer(handle, image.bytes.ptr, image.bytes.len));
+    std.mem.sort(Relocation, image.relocations.items, {}, Relocation.before);
     for (image.relocations.items) |relocation| {
         const symbol = relocation.symbol.ptr;
         try ctx.succeed(node, c.ig_global_add_reloc(handle, relocation.offset, symbol, relocation.addend));

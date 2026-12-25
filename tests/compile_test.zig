@@ -103,6 +103,13 @@ test "atomics, thread locals, weak definitions and newer C are accepted" {
     try compiles("unsigned short u[] = u\"ab\"; int w[] = L\"cd\"; int q = U'e' + L'f'; int n[sizeof u == 6 && sizeof w == 12 ? 1 : -1];");
 }
 
+test "what git needs is accepted" {
+    try compiles("typedef union { int *a; long *b; } either __attribute__((__transparent_union__)); void g(either); void f(long *p) { g(p); }");
+    try compiles("struct s { void (*a)(void); void (*b)(void); }; void x(void); struct s v = { .b = x, .a = x }; struct s w[] = { [0].a = x, [0] = { x, 0 } };");
+    try compiles("int f(int x, int y) { __asm__(\"\" : \"+r\"(x), \"+r\"(y)); __asm__ __volatile__(\"\" : \"=r\"(x) : \"0\"(y) : \"memory\"); return x; }");
+    try compiles("void g(void *); void f(unsigned n) { g(__builtin_alloca(n)); g(__builtin_alloca(16)); }");
+}
+
 test "what is not supported yet is reported, not compiled" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -111,6 +118,8 @@ test "what is not supported yet is reported, not compiled" {
         "extern int missing __attribute__((weak)); int f(void) { return missing; }",
         "int x __attribute__((section(\".s\")));",
         "int * _Atomic p;",
+        "int f(int x) { __asm__(\"incl %0\" : \"+r\"(x)); return x; }",
+        "void g(void *); void f(int n) { while (n--) g(__builtin_alloca(8)); }",
         "_Complex double z;",
         "struct s { int x; } v; int f(void) { return v.y; }",
         "int f(void) { return y; }",

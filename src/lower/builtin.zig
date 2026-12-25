@@ -64,6 +64,25 @@ fn countBits(ctx: *Context, node: u32, operand: u32, kind: types.Id, count: Coun
     return expression.convert(ctx, node, result, types.int_type);
 }
 
+// NOTE: unlike a variable length array, this lasts until the function returns.
+fn stackMemory(ctx: *Context, node: u32, arguments: []const u32) Error!Value {
+    if (arguments.len == 0) return ctx.fail(node, "wrong number of arguments");
+    const function = ctx.function.?;
+    const given = try expression.rvalue(ctx, arguments[0]);
+    const size = try expression.convert(ctx, node, given, types.unsigned_long);
+    // NOTE: a constant size makes one fixed slot, which would be handed out again on the next turn of a loop.
+    const fixed = if (constant.evaluate(ctx, arguments[0])) |_| true else |err| switch (err) {
+        error.CompileFailed => false,
+        else => return err,
+    };
+    if (fixed and (function.loop != null or function.labels.count() > 0)) {
+        return ctx.fail(node, "alloca of a constant size in a loop is not supported yet");
+    }
+    const byte = try ctx.irType(node, types.char_type);
+    const address = try ctx.check(node, c.ig_alloca(function.builder, byte, size.value, 16));
+    return .{ .type = try ctx.types.pointer(ctx.arena, types.void_type), .value = address };
+}
+
 const Checked = enum { add, sub, mul };
 
 fn overflow(ctx: *Context, node: u32, arguments: []const u32, operation: Checked) Error!Value {
@@ -168,6 +187,7 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
         if (eql(u8, rest, "sub_overflow")) return try overflow(ctx, node, arguments, .sub);
         if (eql(u8, rest, "mul_overflow")) return try overflow(ctx, node, arguments, .mul);
     }
+    if (eql(u8, rest, "alloca") or eql(u8, rest, "alloca_with_align")) return try stackMemory(ctx, node, arguments);
     if (eql(u8, rest, "prefetch")) {
         _ = try expression.rvalue(ctx, arguments[0]);
         return none;

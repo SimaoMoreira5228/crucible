@@ -17,5 +17,5 @@ pub const builtins = [_][]const u8{
     "__builtin_va_end",       "__builtin_va_arg",             "__builtin_va_copy",     "__builtin_choose_expr",
     "__builtin_memcpy",       "__builtin_memmove",            "__builtin_memset",      "__builtin_memcmp",
     "__builtin_strlen",       "__builtin_strcmp",             "__builtin_prefetch",    "__builtin_inf",
-    "__builtin_nan",          "__builtin_types_compatible_p",
+    "__builtin_nan",          "__builtin_types_compatible_p", "__builtin_alloca",
 };

@@ -126,8 +126,7 @@ pub fn statement(p: *Parser) Error!void {
                 if (qualifier != .@"volatile" and qualifier != .@"inline" and qualifier != .goto) break;
                 p.at += 1;
             }
-            // TODO: parse the operands and clobbers for inline assembly.
-            try p.skipParentheses();
+            try assemblyBody(p);
             try p.expect(.semicolon, "expected ;");
             try p.add(.assembly, token, start);
         },
@@ -176,4 +175,32 @@ fn expressionStatement(p: *Parser) Error!void {
     try expression.comma(p);
     try p.expect(.semicolon, "expected ;");
     try p.add(.expression_statement, token, start);
+}
+
+// NOTE: the template, then outputs, inputs, clobbers and labels, each list after a colon.
+fn assemblyBody(p: *Parser) Error!void {
+    try p.expect(.l_paren, "expected (");
+    var section: u8 = 0;
+    while (!p.accept(.r_paren)) {
+        if (p.accept(.colon)) {
+            section += 1;
+        } else if (p.accept(.colon_colon)) {
+            section +|= 2;
+        } else if ((section == 1 or section == 2) and !p.accept(.comma)) {
+            if (p.accept(.l_bracket)) {
+                p.at += 1;
+                try p.expect(.r_bracket, "expected ]");
+            }
+            const constraint = p.at;
+            const start = p.mark();
+            p.at += 1;
+            try p.expect(.l_paren, "expected (");
+            try expression.comma(p);
+            try p.expect(.r_paren, "expected )");
+            try p.add(if (section == 1) .asm_output else .asm_input, constraint, start);
+        } else if (section != 1 and section != 2) {
+            if (p.peek(0).kind == .end) return p.fail("unterminated asm");
+            p.at += 1;
+        }
+    }
 }

@@ -98,7 +98,8 @@ pub fn blockValue(ctx: *Context, node: u32) Error!context.Value {
     return result;
 }
 
-// TODO: inline assembly. Only a template that emits no instruction is accepted, as a barrier if it says so.
+// TODO: inline assembly. Only a template that emits no instruction is accepted, which leaves every operand as
+// it was, apart from the outputs tied to an input, and orders memory accesses if it says it touches memory.
 fn assembly(ctx: *Context, node: u32) Error!void {
     var index = ctx.tree.nodes.items(.token)[node] + 1;
     while (index < ctx.tokens.len and !ctx.tokens[index].is(.l_paren)) index += 1;
@@ -110,13 +111,28 @@ fn assembly(ctx: *Context, node: u32) Error!void {
             return ctx.fail(node, "inline assembly is not supported yet");
         }
     }
-    if (ctx.tokens[index].is(.r_paren)) return;
     var clobbers_memory = false;
-    while (index < ctx.tokens.len and !ctx.tokens[index].is(.r_paren)) : (index += 1) {
+    while (index < ctx.tokens.len and !ctx.tokens[index].is(.semicolon)) : (index += 1) {
         const token = ctx.tokens[index];
-        if (token.kind == .string and std.mem.eql(u8, token.text, "\"memory\"")) {
-            clobbers_memory = true;
-        } else if (token.kind != .punctuator) return ctx.fail(node, "inline assembly operands are not supported yet");
+        if (token.kind == .string and std.mem.eql(u8, token.text, "\"memory\"")) clobbers_memory = true;
+    }
+
+    var outputs: std.ArrayList(u32) = .empty;
+    for (try ctx.children(node)) |operand| {
+        if (ctx.tag(operand) == .asm_output) {
+            try outputs.append(ctx.arena, operand);
+            continue;
+        }
+        const value = (try ctx.children(operand))[0];
+        const constraint = ctx.token(operand).text;
+        const tied = std.fmt.parseInt(usize, constraint[1 .. constraint.len - 1], 10) catch {
+            _ = try expression.rvalue(ctx, value);
+            continue;
+        };
+        if (tied >= outputs.items.len) return ctx.fail(operand, "no such operand");
+        const source = try expression.rvalue(ctx, value);
+        const target = try expression.lvalue(ctx, (try ctx.children(outputs.items[tied]))[0]);
+        _ = try expression.write(ctx, operand, target, source);
     }
     if (clobbers_memory) _ = try ctx.check(node, c.ig_fence(ctx.function.?.builder, c.IG_ORDERING_SEQ_CST));
 }

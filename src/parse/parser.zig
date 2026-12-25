@@ -216,9 +216,10 @@ pub const Parser = struct {
     // NOTE: attributes that would give a different program if ignored. The rest are hints.
     fn changesMeaning(name: []const u8) bool {
         const names = [_][]const u8{
-            "vector_size", "transparent_union", "scalar_storage_order", "cleanup",    "constructor",
-            "destructor",  "alias",             "ifunc",                "ms_abi",     "weakref",
-            "naked",       "regparm",           "ms_struct",            "gcc_struct", "section",
+            "vector_size", "scalar_storage_order", "cleanup", "constructor",
+            "destructor",  "alias",                "ifunc",   "ms_abi",
+            "weakref",     "naked",                "regparm", "ms_struct",
+            "gcc_struct",  "section",
         };
         for (names) |known| {
             if (std.mem.eql(u8, name, known)) return true;
@@ -233,7 +234,9 @@ pub const Parser = struct {
             const name = std.mem.trim(u8, token.text, "_");
             const argument: ?Token = if (index + 2 < self.at and self.tokens[index + 1].is(.l_paren)) self.tokens[index + 2] else null;
             var note = ast.Note{};
-            if (std.mem.eql(u8, name, "weak")) {
+            if (std.mem.eql(u8, name, "transparent_union")) {
+                note.transparent = true;
+            } else if (std.mem.eql(u8, name, "weak")) {
                 note.weak = true;
             } else if (std.mem.eql(u8, name, "packed")) {
                 note.packed_layout = true;
