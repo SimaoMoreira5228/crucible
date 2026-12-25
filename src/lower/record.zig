@@ -3,6 +3,7 @@ const c = @import("ingot");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const declaration = @import("declaration.zig");
+const constant = @import("constant.zig");
 const Id = @import("../lex/identifiers.zig").Id;
 
 const Context = context.Context;
@@ -49,7 +50,7 @@ fn isEmptyDefinition(ctx: *const Context, node: u32, tagged: bool) bool {
 }
 
 fn define(ctx: *Context, node: u32, record: *types.Record, parts: []const u32) Error!void {
-    try ctx.rejectLayoutAttributes(node);
+    const note = try ctx.note(node);
     var fields: std.ArrayList(types.Field) = .empty;
     var members: std.ArrayList(c.ig_member) = .empty;
     for (parts) |part| {
@@ -60,36 +61,55 @@ fn define(ctx: *Context, node: u32, record: *types.Record, parts: []const u32) E
         const specified = try declaration.specifiers(ctx, inner);
         const declarators = inner[specified.count..];
         if (declarators.len == 0 and ctx.isRecord(specified.type)) {
-            try addMember(ctx, part, &fields, &members, null, specified.type);
+            try addMember(ctx, part, &fields, &members, null, specified.type, null, try ctx.note(part));
             continue;
         }
         for (declarators) |item| {
             const pieces = try ctx.children(item);
-            if (pieces.len != 1 or ctx.tag(pieces[0]) != .declarator) return ctx.fail(item, "bit fields are not supported yet");
-            const declared = try declaration.declarator(ctx, pieces[0], specified.type);
-            try addMember(ctx, item, &fields, &members, declared.name, declared.type);
+            var width: ?u8 = null;
+            var name: ?Id = null;
+            var kind = specified.type;
+            for (pieces) |piece| {
+                if (ctx.tag(piece) == .declarator) {
+                    const declared = try declaration.declarator(ctx, piece, specified.type);
+                    name = declared.name;
+                    kind = declared.type;
+                } else {
+                    const value = try constant.evaluate(ctx, (try ctx.children(piece))[0]);
+                    if (value.value < 0 or value.value > 64) return ctx.fail(piece, "invalid bit field width");
+                    width = @intCast(value.value);
+                }
+            }
+            const attributes = try ctx.note(item);
+            kind = try declaration.attributed(ctx, item, kind);
+            try addMember(ctx, item, &fields, &members, name, kind, width, attributes);
         }
     }
 
     const offsets = try ctx.arena.alloc(u64, members.items.len);
     var size: u64 = 0;
     var alignment: u32 = 1;
-    const flags: u32 = if (record.is_union) c.IG_LAYOUT_UNION else 0;
+    var flags: u32 = if (record.is_union) c.IG_LAYOUT_UNION else 0;
+    if (note.packed_layout) flags |= c.IG_LAYOUT_PACKED;
     try ctx.succeed(node, c.ig_layout_compute(
         c.IG_TARGET_X86_64,
         members.items.ptr,
         members.items.len,
         flags,
-        0,
+        note.alignment,
         0,
         offsets.ptr,
         &size,
         &alignment,
     ));
-    for (fields.items, offsets) |*field, bits| {
-        field.offset = bits / 8;
+    var kept: std.ArrayList(types.Field) = .empty;
+    for (fields.items, members.items, offsets) |*field, member, bit| {
+        field.offset = bit / 8;
+        if (field.bits) |*found| found.shift = @intCast(bit % 8);
+        // NOTE: an unnamed bit field only takes up room.
+        if (member.named != 0) try kept.append(ctx.arena, field.*);
     }
-    record.fields = fields.items;
+    record.fields = kept.items;
     record.size = size;
     record.alignment = alignment;
     record.complete = true;
@@ -102,34 +122,38 @@ fn addMember(
     members: *std.ArrayList(c.ig_member),
     name: ?Id,
     kind: types.Id,
+    width: ?u8,
+    note: @import("../parse/ast.zig").Note,
 ) Error!void {
     const found = ctx.types.get(kind);
     // NOTE: a flexible array member takes no room.
     const flexible = found.kind == .array and found.count == null;
     const size = if (flexible) 0 else ctx.types.size(kind) orelse return ctx.fail(node, "a member of incomplete type");
-    try fields.append(ctx.arena, .{ .name = name, .type = kind, .offset = 0 });
+    const bits: ?types.Bits = if (width) |some| .{ .shift = 0, .width = some } else null;
+    try fields.append(ctx.arena, .{ .name = name, .type = kind, .offset = 0, .bits = bits });
     try members.append(ctx.arena, .{
         .size = size,
-        .alignment = ctx.types.alignment(kind),
-        .explicit_alignment = 0,
-        .bit_width = -1,
-        .named = 1,
+        .alignment = if (note.packed_layout) 1 else ctx.types.alignment(kind),
+        .explicit_alignment = note.alignment,
+        .bit_width = if (width) |some| some else -1,
+        .named = @intFromBool(width == null or name != null),
     });
 }
 
 pub const Member = struct {
     type: types.Id,
     offset: u64,
+    bits: ?types.Bits,
 };
 
 pub fn find(ctx: *Context, record: *const types.Record, name: Id) ?Member {
     for (record.fields) |field| {
         if (field.name) |found| {
-            if (found == name) return .{ .type = field.type, .offset = field.offset };
+            if (found == name) return .{ .type = field.type, .offset = field.offset, .bits = field.bits };
             continue;
         }
         const inner = find(ctx, ctx.types.get(field.type).record.?, name) orelse continue;
-        return .{ .type = inner.type, .offset = field.offset + inner.offset };
+        return .{ .type = inner.type, .offset = field.offset + inner.offset, .bits = inner.bits };
     }
     return null;
 }
@@ -138,6 +162,14 @@ fn leaves(ctx: *Context, node: u32, kind: types.Id, base: u64, out: *std.ArrayLi
     const found = ctx.types.get(kind);
     switch (found.kind) {
         .record => for (found.record.?.fields) |field| {
+            // NOTE: classification only needs to know which bytes hold integers.
+            if (field.bits) |bits| {
+                for (0..(@as(usize, bits.shift) + bits.width + 7) / 8) |index| {
+                    const byte = try ctx.irType(node, types.char_type);
+                    try out.append(ctx.arena, .{ .type = byte, .offset = @intCast(base + field.offset + index) });
+                }
+                continue;
+            }
             try leaves(ctx, node, field.type, base + field.offset, out);
         },
         .array => {

@@ -1,6 +1,7 @@
 const std = @import("std");
 const identifiers = @import("../lex/identifiers.zig");
 const parser = @import("parser.zig");
+const ast = @import("ast.zig");
 const expression = @import("expression.zig");
 const statement = @import("statement.zig");
 
@@ -101,7 +102,7 @@ pub fn specifiers(p: *Parser) Error!Specifiers {
     }
 }
 
-fn typeOperand(p: *Parser, tag: @import("ast.zig").Tag) Error!void {
+fn typeOperand(p: *Parser, tag: ast.Tag) Error!void {
     const token = p.at;
     const start = p.mark();
     p.at += 1;
@@ -118,6 +119,7 @@ fn typeOperand(p: *Parser, tag: @import("ast.zig").Tag) Error!void {
 fn record(p: *Parser) Error!void {
     const token = p.at;
     const start = p.mark();
+    const notes = p.noted();
     p.at += 1;
     try p.skipAttributes();
     const tagged = p.identifier(0) != null;
@@ -132,14 +134,18 @@ fn record(p: *Parser) Error!void {
         if (p.accept(.semicolon)) continue;
         try member(p);
     }
+    try p.skipAttributes();
     try p.add(.record, token, start);
+    try p.annotate(notes, false);
 }
 
 fn member(p: *Parser) Error!void {
     const token = p.at;
     const start = p.mark();
     if (p.keyword(0) == ._Static_assert) return staticAssert(p);
+    const shared = p.noted();
     _ = try specifiers(p);
+    const own = p.noted();
     while (!p.accept(.semicolon)) {
         const inner = p.mark();
         const first = p.at;
@@ -151,8 +157,11 @@ fn member(p: *Parser) Error!void {
         }
         try p.skipAttributes();
         try p.add(.init_declarator, first, inner);
+        try p.annotate(shared, true);
+        p.pending.items.len = own;
         if (!p.accept(.comma) and !p.is(.semicolon)) return p.fail("expected ; after a member");
     }
+    p.pending.items.len = shared;
     try p.add(.member, token, start);
 }
 
@@ -357,6 +366,9 @@ fn assemblyLabel(p: *Parser) Error!void {
     while (true) {
         try p.skipAttributes();
         if (!p.acceptKeyword(.@"asm")) return;
+        if (p.peek(0).is(.l_paren) and p.peek(1).kind == .string) {
+            try p.pending.append(p.arena, .{ .symbol = p.at + 1 });
+        }
         try p.skipParentheses();
     }
 }
@@ -364,9 +376,11 @@ fn assemblyLabel(p: *Parser) Error!void {
 pub fn declaration(p: *Parser, file_scope: bool) Error!void {
     const token = p.at;
     const start = p.mark();
+    const shared = p.noted();
     try p.skipAttributes();
     if (p.keyword(0) == ._Static_assert) return staticAssert(p);
     const found = try specifiers(p);
+    const own = p.noted();
 
     var first_declarator = true;
     while (!p.accept(.semicolon)) {
@@ -379,17 +393,22 @@ pub fn declaration(p: *Parser, file_scope: bool) Error!void {
 
         const body = file_scope and first_declarator and declared.function and !found.typedef and
             !p.is(.comma) and !p.is(.equal) and !p.is(.semicolon);
-        if (body) return function(p, declared, token, start);
+        if (body) return function(p, declared, token, start, shared);
 
         if (p.accept(.equal)) try initializer(p);
         try p.add(.init_declarator, first, inner);
+        try p.annotate(shared, true);
+        p.pending.items.len = own;
         first_declarator = false;
         if (!p.accept(.comma) and !p.is(.semicolon)) return p.fail("expected ; after a declaration");
     }
+    p.pending.items.len = shared;
     try p.add(.declaration, token, start);
 }
 
-fn function(p: *Parser, declared: Declarator, token: u32, start: usize) Error!void {
+fn function(p: *Parser, declared: Declarator, token: u32, start: usize, notes: usize) Error!void {
+    const attributes = try p.arena.dupe(ast.Note, p.pending.items[notes..]);
+    p.pending.items.len = notes;
     const scope = p.scopes.enter();
     defer p.scopes.leave(scope);
     for (declared.parameters) |id| {
@@ -402,6 +421,8 @@ fn function(p: *Parser, declared: Declarator, token: u32, start: usize) Error!vo
     }
     try statement.compound(p);
     try p.add(.function_definition, token, start);
+    try p.pending.appendSlice(p.arena, attributes);
+    try p.annotate(notes, false);
 }
 
 pub fn external(p: *Parser) Error!void {

@@ -4,22 +4,19 @@ const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const expression = @import("expression.zig");
 const record = @import("record.zig");
+const builtin = @import("builtin.zig");
 
 const Context = context.Context;
 const Error = context.Error;
 const Value = context.Value;
 
-pub fn symbolName(ctx: *Context, id: @import("../lex/identifiers.zig").Id) Error![:0]const u8 {
-    return ctx.arena.dupeSentinel(u8, ctx.names.name(id), 0);
-}
-
 // NOTE: a function's address is that of an external global with its name.
-pub fn address(ctx: *Context, node: u32, kind: types.Id) Error!Value {
-    const name = try symbolName(ctx, ctx.token(node).id);
+pub fn address(ctx: *Context, node: u32, symbol: context.Symbol) Error!Value {
+    try ctx.referenced.put(ctx.arena, ctx.token(node).id, {});
     const byte = try ctx.irType(node, types.char_type);
-    const global = try ctx.check(node, c.ig_global_new(ctx.module, name.ptr, byte, 1));
+    const global = try ctx.check(node, c.ig_global_new(ctx.module, symbol.storage.function.ptr, byte, 1));
     const value = try ctx.check(node, c.ig_global_addr(ctx.function.?.builder, global));
-    return .{ .type = try ctx.types.pointer(ctx.arena, kind), .value = value };
+    return .{ .type = try ctx.types.pointer(ctx.arena, symbol.type), .value = value };
 }
 
 pub fn lower(ctx: *Context, node: u32) Error!Value {
@@ -30,8 +27,13 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
     var signature: types.Id = undefined;
 
     const symbol = if (ctx.tag(callee) == .identifier) ctx.symbols.get(ctx.token(callee).id) else null;
+    if (symbol == null and ctx.tag(callee) == .identifier) {
+        const name = ctx.token(callee).text;
+        if (try builtin.call(ctx, node, name, parts[1..])) |result| return result;
+    }
     if (symbol != null and symbol.?.storage == .function) {
-        direct = try symbolName(ctx, ctx.token(callee).id);
+        direct = symbol.?.storage.function;
+        try ctx.referenced.put(ctx.arena, ctx.token(callee).id, {});
         signature = symbol.?.type;
     } else {
         const pointer = try expression.rvalue(ctx, callee);
@@ -58,6 +60,8 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
             value = try expression.convert(ctx, part, value, found.parameters[index]);
         } else if (ctx.types.isInteger(value.type)) {
             value = try expression.convert(ctx, part, value, ctx.types.promote(value.type));
+        } else if (value.type == types.float_type) {
+            value = try expression.convert(ctx, part, value, types.double_type);
         }
         argument.* = value.value orelse return ctx.fail(part, "a void value is passed");
     }

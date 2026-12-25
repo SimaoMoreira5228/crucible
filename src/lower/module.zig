@@ -6,7 +6,6 @@ const declarations = @import("declaration.zig");
 const statement = @import("statement.zig");
 const control = @import("control.zig");
 const global = @import("global.zig");
-const call = @import("call.zig");
 const record = @import("record.zig");
 const Id = @import("../lex/identifiers.zig").Id;
 
@@ -14,14 +13,58 @@ const Context = context.Context;
 const Error = context.Error;
 
 pub fn translationUnit(ctx: *Context) Error!void {
+    var deferred: std.ArrayList(u32) = .empty;
     for (try ctx.children(ctx.tree.root())) |node| {
         switch (ctx.tag(node)) {
-            .function_definition => try definition(ctx, node),
+            .function_definition => if (try isOptional(ctx, node)) {
+                _ = try declare(ctx, node);
+                try deferred.append(ctx.arena, node);
+            } else try definition(ctx, node),
             .declaration => try fileDeclaration(ctx, node),
             .static_assert => {},
             else => return ctx.fail(node, "unsupported declaration"),
         }
     }
+
+    // NOTE: a static inline function is compiled only when something uses it.
+    var progress = true;
+    while (progress) {
+        progress = false;
+        for (deferred.items) |*node| {
+            if (node.* == std.math.maxInt(u32)) continue;
+            const id = try definedName(ctx, node.*);
+            if (!ctx.referenced.contains(id)) continue;
+            try definition(ctx, node.*);
+            node.* = std.math.maxInt(u32);
+            progress = true;
+        }
+    }
+}
+
+fn isOptional(ctx: *Context, node: u32) Error!bool {
+    var static = false;
+    var inlined = false;
+    for (try ctx.children(node)) |part| {
+        if (ctx.tag(part) != .specifier) continue;
+        const text = ctx.token(part).text;
+        if (std.mem.eql(u8, text, "static")) static = true;
+        if (std.mem.indexOf(u8, text, "inline") != null) inlined = true;
+    }
+    return static and inlined;
+}
+
+fn definedName(ctx: *Context, node: u32) Error!Id {
+    for (try ctx.children(node)) |part| {
+        if (ctx.tag(part) != .declarator) continue;
+        var current = part;
+        while (ctx.tag(current) != .name) {
+            current = for (try ctx.children(current)) |inner| {
+                if (ctx.tag(inner) == .name or ctx.tag(inner) == .declarator) break inner;
+            } else return ctx.fail(node, "a function without a name");
+        }
+        return ctx.token(current).id;
+    }
+    return ctx.fail(node, "a function without a name");
 }
 
 fn fileDeclaration(ctx: *Context, node: u32) Error!void {
@@ -30,18 +73,29 @@ fn fileDeclaration(ctx: *Context, node: u32) Error!void {
     const specified = try declarations.scopedSpecifiers(ctx, parts, 0, alone);
     for (parts[specified.count..]) |item| {
         if (ctx.tag(item) != .init_declarator) return ctx.fail(item, "unsupported declaration");
-        try ctx.rejectLayoutAttributes(item);
+        const note = try ctx.note(item);
         const inner = try ctx.children(item);
-        const declared = try declarations.declarator(ctx, inner[0], specified.type);
+        var declared = try declarations.declarator(ctx, inner[0], specified.type);
+        declared.type = try declarations.attributed(ctx, item, declared.type);
         const id = declared.name orelse return ctx.fail(item, "a declaration without a name");
         if (specified.typedef) {
+            if (note.alignment > ctx.types.alignment(declared.type)) return ctx.fail(item, "this attribute is not supported yet");
             try ctx.declare(id, .{ .type = declared.type, .storage = .type_name });
         } else if (ctx.types.get(declared.type).kind == .function) {
-            try ctx.declare(id, .{ .type = declared.type, .storage = .function });
+            try declareFunction(ctx, id, declared.type, note);
         } else {
             try global.declare(ctx, item, id, declared.type, specified, if (inner.len > 1) inner[1] else null);
         }
     }
+}
+
+// NOTE: a later declaration keeps the name an earlier `asm` label gave.
+fn declareFunction(ctx: *Context, id: Id, kind: types.Id, note: @import("../parse/ast.zig").Note) Error!void {
+    var name = try ctx.linkName(id, note);
+    if (ctx.symbols.get(id)) |previous| {
+        if (note.symbol == null and previous.storage == .function) name = previous.storage.function;
+    }
+    try ctx.declare(id, .{ .type = kind, .storage = .{ .function = name } });
 }
 
 // NOTE: names whose address is taken anywhere in the function, which must live in memory.
@@ -55,22 +109,35 @@ fn findAddressed(ctx: *Context, node: u32, function: *context.Function) Error!vo
     }
 }
 
-fn definition(ctx: *Context, node: u32) Error!void {
+const Header = struct {
+    declared: declarations.Declared,
+    specified: declarations.Specified,
+    id: Id,
+};
+
+fn declare(ctx: *Context, node: u32) Error!Header {
     const parts = try ctx.children(node);
     const specified = try declarations.specifiers(ctx, parts);
     const declared = try declarations.declarator(ctx, parts[specified.count], specified.type);
     const id = declared.name orelse return ctx.fail(node, "a function without a name");
-    const signature = ctx.types.get(declared.type);
-    if (signature.kind != .function) return ctx.fail(node, "not a function");
-    if (signature.variadic) return ctx.fail(node, "variadic definitions are not supported yet");
+    if (ctx.types.get(declared.type).kind != .function) return ctx.fail(node, "not a function");
     if (parts.len != specified.count + 2) return ctx.fail(node, "old style definitions are not supported yet");
-    try ctx.declare(id, .{ .type = declared.type, .storage = .function });
+    try declareFunction(ctx, id, declared.type, try ctx.note(node));
+    return .{ .declared = declared, .specified = specified, .id = id };
+}
+
+fn definition(ctx: *Context, node: u32) Error!void {
+    const parts = try ctx.children(node);
+    const header = try declare(ctx, node);
+    const declared = header.declared;
+    const specified = header.specified;
+    const signature = ctx.types.get(declared.type);
 
     const parameters = try ctx.arena.alloc(?*c.ig_type, signature.parameters.len);
     for (signature.parameters, parameters) |kind, *parameter| {
         parameter.* = try ctx.irType(node, kind);
     }
-    const name = try call.symbolName(ctx, id);
+    const name = ctx.symbols.get(header.id).?.storage.function;
     const result = try ctx.irType(node, signature.child);
     const emitted = try ctx.check(node, c.ig_func_new(
         ctx.module,
@@ -86,12 +153,14 @@ fn definition(ctx: *Context, node: u32) Error!void {
         const layout = try record.layout(ctx, node, kind);
         try ctx.succeed(node, c.ig_func_set_param_struct(emitted, @intCast(index), layout));
     }
+    if (signature.variadic) try ctx.succeed(node, c.ig_func_set_variadic(emitted));
     if (ctx.isRecord(signature.child)) {
         try ctx.succeed(node, c.ig_func_set_result_struct(emitted, try record.layout(ctx, node, signature.child)));
     }
 
     var function = context.Function{
         .builder = try ctx.check(node, c.ig_builder_new(emitted)),
+        .name = ctx.names.name(header.id),
         .result = signature.child,
     };
     ctx.function = &function;
@@ -139,11 +208,12 @@ fn finish(ctx: *Context, node: u32) Error!void {
         var value: ?*c.ig_value = null;
         if (function.result != types.void_type) {
             const ty = try ctx.irType(node, function.result);
-            const is_pointer = !ctx.types.isInteger(function.result);
-            value = try ctx.check(node, if (is_pointer)
-                c.ig_const_null(function.builder, ty)
+            value = try ctx.check(node, if (ctx.types.isInteger(function.result))
+                c.ig_const_int(function.builder, ty, 0)
+            else if (ctx.types.isFloating(function.result))
+                c.ig_const_float(function.builder, ty, 0)
             else
-                c.ig_const_int(function.builder, ty, 0));
+                c.ig_const_null(function.builder, ty));
         }
         try ctx.succeed(node, c.ig_builder_ret(function.builder, value));
     }

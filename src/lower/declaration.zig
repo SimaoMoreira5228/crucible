@@ -4,6 +4,7 @@ const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const constant = @import("constant.zig");
 const record = @import("record.zig");
+const expression = @import("expression.zig");
 const Id = @import("../lex/identifiers.zig").Id;
 
 const Context = context.Context;
@@ -27,6 +28,8 @@ pub const Declared = struct {
 
 const Words = struct {
     void: u8 = 0,
+    float: u8 = 0,
+    double: u8 = 0,
     boolean: u8 = 0,
     char: u8 = 0,
     short: u8 = 0,
@@ -38,6 +41,8 @@ const Words = struct {
     fn resolve(self: Words) types.Id {
         const unsigned = self.unsigned > 0;
         if (self.void > 0) return types.void_type;
+        if (self.float > 0) return types.float_type;
+        if (self.double > 0) return if (self.long > 0) types.long_double else types.double_type;
         if (self.boolean > 0) return types.bool_type;
         if (self.char > 0) {
             if (unsigned) return types.unsigned_char;
@@ -52,7 +57,7 @@ const Words = struct {
 
 fn isSpecifier(ctx: *const Context, node: u32) bool {
     return switch (ctx.tag(node)) {
-        .specifier, .typedef_name, .typeof, .alignment, .record, .enumeration, .layout_attribute => true,
+        .specifier, .typedef_name, .typeof, .alignment, .record, .enumeration => true,
         else => false,
     };
 }
@@ -71,13 +76,18 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
         result.count += 1;
         switch (ctx.tag(node)) {
             .typedef_name => {
-                const symbol = ctx.symbols.get(ctx.token(node).id) orelse return ctx.fail(node, "unsupported built in type");
-                named = symbol.type;
+                if (ctx.symbols.get(ctx.token(node).id)) |symbol| {
+                    named = symbol.type;
+                } else {
+                    named = builtinType(ctx, ctx.token(node).text) orelse return ctx.fail(node, "unsupported built in type");
+                }
             },
             .enumeration => named = try enumeration(ctx, node),
             .record => named = try record.specifier(ctx, node, scope, alone),
-            .layout_attribute => return ctx.fail(node, "this attribute is not supported yet"),
-            .typeof => return ctx.fail(node, "typeof is not supported yet"),
+            .typeof => {
+                const operand = (try ctx.children(node))[0];
+                named = if (ctx.tag(operand) == .type_name) try typeName(ctx, operand) else try expression.typeOf(ctx, operand);
+            },
             .alignment => return ctx.fail(node, "_Alignas is not supported yet"),
             else => {
                 const text = ctx.token(node).text;
@@ -103,8 +113,12 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
                     words.unsigned += 1;
                 } else if (std.mem.indexOf(u8, text, "signed") != null) {
                     words.signed += 1;
-                } else if (std.mem.eql(u8, text, "float") or std.mem.eql(u8, text, "double")) {
-                    return ctx.fail(node, "floating point is not supported yet");
+                } else if (std.mem.eql(u8, text, "float")) {
+                    words.float += 1;
+                } else if (std.mem.eql(u8, text, "double")) {
+                    words.double += 1;
+                } else if (std.mem.indexOf(u8, text, "omplex") != null) {
+                    return ctx.fail(node, "complex numbers are not supported yet");
                 } else if (std.mem.indexOf(u8, text, "thread") != null or std.mem.eql(u8, text, "__int128")) {
                     return ctx.fail(node, "unsupported specifier");
                 }
@@ -113,6 +127,34 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
     }
     result.type = named orelse words.resolve();
     return result;
+}
+
+fn builtinType(ctx: *const Context, name: []const u8) ?types.Id {
+    const known = [_]struct { []const u8, types.Id }{
+        .{ "_Float32", types.float_type },   .{ "_Float64", types.double_type },
+        .{ "_Float32x", types.double_type }, .{ "_Float64x", types.long_double },
+        .{ "_Float128", types.long_double }, .{ "__float128", types.long_double },
+        .{ "__float80", types.long_double },
+    };
+    if (std.mem.eql(u8, name, "__builtin_va_list")) return ctx.va_list;
+    for (known) |entry| {
+        if (std.mem.eql(u8, name, entry[0])) return entry[1];
+    }
+    return null;
+}
+
+// NOTE: applies `__mode__`, the one attribute that changes which type a declarator names.
+pub fn attributed(ctx: *Context, node: u32, kind: types.Id) Error!types.Id {
+    const note = try ctx.note(node);
+    if (note.mode == 0) return kind;
+    if (!ctx.types.isInteger(kind)) return ctx.fail(node, "this mode is not supported yet");
+    const signed = ctx.types.get(kind).signed;
+    return switch (note.mode) {
+        8 => if (signed) types.signed_char else types.unsigned_char,
+        16 => if (signed) types.short_type else types.unsigned_short,
+        32 => if (signed) types.int_type else types.unsigned_int,
+        else => if (signed) types.long_type else types.unsigned_long,
+    };
 }
 
 fn enumeration(ctx: *Context, node: u32) Error!types.Id {

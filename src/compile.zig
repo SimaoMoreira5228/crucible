@@ -57,6 +57,7 @@ pub fn compile(
         .module = c.ig_module_new(ig, "crucible") orelse return error.OutOfMemory,
         .types = try types.Table.init(arena),
     };
+    try defineVaList(&lowering);
     module.translationUnit(&lowering) catch |err| switch (err) {
         error.CompileFailed => return .{ .failed = .{ .line = lowering.diagnostic.line, .message = lowering.diagnostic.message } },
         else => return err,
@@ -75,4 +76,12 @@ pub fn compile(
     }
     defer c.ig_free(data);
     return .{ .object = try arena.dupe(u8, data[0..size]) };
+}
+
+// NOTE: the x86-64 `va_list`, an array of one record so that it is passed by address.
+fn defineVaList(ctx: *context.Context) !void {
+    const layout = try ctx.arena.create(types.Record);
+    layout.* = .{ .is_union = false, .complete = true, .size = 24, .alignment = 8 };
+    const element = try ctx.types.add(ctx.arena, .{ .kind = .record, .record = layout });
+    ctx.va_list = try ctx.types.add(ctx.arena, .{ .kind = .array, .child = element, .count = 1 });
 }

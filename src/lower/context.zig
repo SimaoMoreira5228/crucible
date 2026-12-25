@@ -18,7 +18,8 @@ pub const Storage = union(enum) {
     variable: *c.ig_var,
     local: *c.ig_value,
     global: *c.ig_global,
-    function,
+    // NOTE: the name the symbol has in the object.
+    function: [:0]const u8,
     type_name,
     constant: i64,
 };
@@ -44,6 +45,7 @@ pub const Value = struct {
 
 pub const Place = struct {
     type: types.Id,
+    bits: ?types.Bits = null,
     target: union(enum) {
         variable: *c.ig_var,
         address: *c.ig_value,
@@ -65,6 +67,7 @@ pub const Switch = struct {
 
 pub const Function = struct {
     builder: *c.ig_builder,
+    name: []const u8,
     result: types.Id,
     // NOTE: sealed only at the end, when every predecessor is known.
     blocks: std.ArrayList(*c.ig_block) = .empty,
@@ -93,6 +96,9 @@ pub const Context = struct {
     records: u32 = 0,
     function: ?*Function = null,
     strings: u32 = 0,
+    va_list: types.Id = 0,
+    // NOTE: functions whose address or call was emitted, which decides what static inline ones are needed.
+    referenced: std.AutoHashMapUnmanaged(Id, void) = .empty,
     diagnostic: Diagnostic = .{},
 
     pub fn fail(self: *Context, node: u32, message: []const u8) Error {
@@ -100,6 +106,11 @@ pub const Context = struct {
         const line = if (index < self.tokens.len) self.tokens[index].line else 0;
         self.diagnostic = .{ .line = line, .message = message };
         return error.CompileFailed;
+    }
+
+    pub fn undeclared(self: *Context, node: u32) Error {
+        const message = try std.fmt.allocPrint(self.arena, "{s} is not declared", .{self.token(node).text});
+        return self.fail(node, message);
     }
 
     pub fn tag(self: *const Context, node: u32) ast.Tag {
@@ -168,12 +179,21 @@ pub const Context = struct {
         return self.types.get(id).kind == .record;
     }
 
-    pub fn rejectLayoutAttributes(self: *Context, node: u32) Error!void {
-        const size = self.tree.nodes.items(.size)[node];
-        var index = node + 1 - size;
-        while (index <= node) : (index += 1) {
-            if (self.tag(index) == .layout_attribute) return self.fail(index, "this attribute is not supported yet");
+    pub fn note(self: *Context, node: u32) Error!ast.Note {
+        const found = self.tree.notes.get(node) orelse return .{};
+        if (found.unsupported) return self.fail(node, "this attribute is not supported yet");
+        return found;
+    }
+
+    // NOTE: the name an `asm` label asks for, or the one in the source.
+    pub fn linkName(self: *Context, id: Id, found: ast.Note) Error![:0]const u8 {
+        var index = found.symbol orelse return self.arena.dupeSentinel(u8, self.names.name(id), 0);
+        var name: std.ArrayList(u8) = .empty;
+        while (index < self.tokens.len and self.tokens[index].kind == .string) : (index += 1) {
+            const text = self.tokens[index].text;
+            try name.appendSlice(self.arena, text[1 .. text.len - 1]);
         }
+        return self.arena.dupeSentinel(u8, name.items, 0);
     }
 
     pub fn irType(self: *Context, node: u32, id: types.Id) Error!*c.ig_type {
@@ -181,6 +201,10 @@ pub const Context = struct {
         const result = switch (value.kind) {
             .void => c.ig_type_void(self.context),
             .boolean, .integer => c.ig_type_int(self.context, value.bits),
+            .floating => if (value.bits > 64)
+                return self.fail(node, "long double is not supported yet")
+            else
+                c.ig_type_float(self.context, value.bits),
             .pointer, .function, .array, .record => c.ig_type_ptr(self.context),
         };
         return result orelse self.fail(node, "out of types");

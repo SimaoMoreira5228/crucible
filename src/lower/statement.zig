@@ -60,6 +60,28 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
     }
 }
 
+// NOTE: the value of a GNU `({ ... })`, which is that of its last statement when that is an expression.
+pub fn blockValue(ctx: *Context, node: u32) Error!context.Value {
+    const scope = ctx.enterScope();
+    const function = ctx.function.?;
+    const outer = function.scope;
+    function.scope = scope;
+    defer function.scope = outer;
+
+    var result = context.Value{ .type = types.void_type };
+    const children = try ctx.children(node);
+    for (children, 0..) |child, index| {
+        if (index + 1 == children.len and ctx.tag(child) == .expression_statement) {
+            if (function.terminated) control.at(ctx, try control.newBlock(ctx, child));
+            result = try expression.rvalue(ctx, (try ctx.children(child))[0]);
+        } else {
+            try statement(ctx, child);
+        }
+    }
+    try ctx.leaveScope(scope);
+    return result;
+}
+
 fn labelBlock(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id) Error!*c.ig_block {
     const entry = try ctx.function.?.labels.getOrPut(ctx.arena, id);
     if (!entry.found_existing) entry.value_ptr.* = try control.newBlock(ctx, node);

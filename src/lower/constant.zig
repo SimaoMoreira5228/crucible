@@ -3,6 +3,7 @@ const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const declaration = @import("declaration.zig");
 const literal = @import("literal.zig");
+const record = @import("record.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -26,7 +27,12 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Constant {
     switch (ctx.tag(node)) {
         .number, .character => return literal.integer(ctx, node),
         .identifier => {
-            const symbol = ctx.symbols.get(ctx.token(node).id) orelse return ctx.fail(node, "undeclared name");
+            const symbol = ctx.symbols.get(ctx.token(node).id) orelse {
+                const text = ctx.token(node).text;
+                const truth = std.mem.eql(u8, text, "true");
+                if (!truth and !std.mem.eql(u8, text, "false")) return ctx.undeclared(node);
+                return .{ .value = @intFromBool(truth), .type = types.bool_type };
+            };
             if (symbol.storage != .constant) return ctx.fail(node, "not a constant expression");
             return .{ .value = symbol.storage.constant, .type = types.int_type };
         },
@@ -61,8 +67,81 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Constant {
             return evaluate(ctx, if (condition.value != 0) parts[1] else parts[2]);
         },
         .binary => return binary(ctx, node),
+        .offset_of => {
+            const parts = try ctx.children(node);
+            const kind = try declaration.typeName(ctx, parts[0]);
+            return .{ .value = @intCast((try offsetOf(ctx, kind, parts[1])).offset), .type = types.unsigned_long };
+        },
         else => return ctx.fail(node, "not a constant expression"),
     }
+}
+
+const Designated = struct {
+    type: types.Id,
+    offset: u64,
+};
+
+// NOTE: the member designator of `__builtin_offsetof`, which parses as an expression.
+fn offsetOf(ctx: *Context, base: types.Id, node: u32) Error!Designated {
+    const parts = try ctx.children(node);
+    var found = Designated{ .type = base, .offset = 0 };
+    var name = node;
+    switch (ctx.tag(node)) {
+        .identifier => {},
+        .member_access => {
+            found = try offsetOf(ctx, base, parts[0]);
+            name = parts[1];
+        },
+        .index => {
+            found = try offsetOf(ctx, base, parts[0]);
+            const element = ctx.types.get(found.type).child;
+            const stride = ctx.types.size(element) orelse return ctx.fail(node, "incomplete type");
+            const index: u64 = @bitCast((try evaluate(ctx, parts[1])).value);
+            return .{ .type = element, .offset = found.offset +% index *% stride };
+        },
+        else => return ctx.fail(node, "unsupported member designator"),
+    }
+    const holder = ctx.types.get(found.type).record orelse return ctx.fail(node, "only a struct or union has members");
+    const member = record.find(ctx, holder, ctx.token(name).id) orelse return ctx.fail(node, "no such member");
+    return .{ .type = member.type, .offset = found.offset + member.offset };
+}
+
+pub fn floating(ctx: *Context, node: u32) Error!f64 {
+    switch (ctx.tag(node)) {
+        .number => if (literal.isFloating(ctx.token(node).text)) return (try literal.float(ctx, node)).value,
+        .unary => {
+            const operand = (try ctx.children(node))[0];
+            const text = ctx.token(node).text;
+            if (std.mem.eql(u8, text, "-")) return -try floating(ctx, operand);
+            if (std.mem.eql(u8, text, "+")) return floating(ctx, operand);
+        },
+        .binary => {
+            const parts = try ctx.children(node);
+            const text = ctx.token(node).text;
+            if (text.len == 1 and std.mem.findScalar(u8, "+-*/", text[0]) != null) {
+                const left = try floating(ctx, parts[0]);
+                const right = try floating(ctx, parts[1]);
+                return switch (text[0]) {
+                    '+' => left + right,
+                    '-' => left - right,
+                    '*' => left * right,
+                    else => left / right,
+                };
+            }
+        },
+        .cast => {
+            const parts = try ctx.children(node);
+            const kind = try declaration.typeName(ctx, parts[0]);
+            if (ctx.types.isFloating(kind)) {
+                const value = try floating(ctx, parts[1]);
+                return if (kind == types.float_type) @as(f32, @floatCast(value)) else value;
+            }
+        },
+        else => {},
+    }
+    const found = try evaluate(ctx, node);
+    if (ctx.types.get(found.type).signed) return @floatFromInt(found.value);
+    return @floatFromInt(@as(u64, @bitCast(found.value)));
 }
 
 fn binary(ctx: *Context, node: u32) Error!Constant {

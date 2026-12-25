@@ -17,16 +17,17 @@ pub fn declaration(ctx: *Context, node: u32) Error!void {
     const specified = try declarations.scopedSpecifiers(ctx, parts, scope, alone);
     for (parts[specified.count..]) |item| {
         if (ctx.tag(item) != .init_declarator) return ctx.fail(item, "unsupported declaration");
-        try ctx.rejectLayoutAttributes(item);
+        const note = try ctx.note(item);
         const inner = try ctx.children(item);
-        const declared = try declarations.declarator(ctx, inner[0], specified.type);
+        var declared = try declarations.declarator(ctx, inner[0], specified.type);
+        declared.type = try declarations.attributed(ctx, item, declared.type);
         const id = declared.name orelse return ctx.fail(item, "a declaration without a name");
         const initial: ?u32 = if (inner.len > 1) inner[1] else null;
 
         if (specified.typedef) {
             try ctx.declare(id, .{ .type = declared.type, .storage = .type_name });
         } else if (ctx.types.get(declared.type).kind == .function) {
-            try ctx.declare(id, .{ .type = declared.type, .storage = .function });
+            try ctx.declare(id, .{ .type = declared.type, .storage = .{ .function = try ctx.linkName(id, note) } });
         } else if (specified.static or specified.external) {
             try global.declare(ctx, item, id, declared.type, specified, initial);
         } else {
@@ -53,7 +54,8 @@ fn variable(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id, 
 
     const byte = try ctx.irType(node, types.char_type);
     const length = try expression.integer(ctx, node, types.long_type, @intCast(@max(size, 1)));
-    const address = try ctx.check(node, c.ig_alloca(function.builder, byte, length.value, ctx.types.alignment(kind)));
+    const alignment = @max(ctx.types.alignment(kind), (try ctx.note(node)).alignment);
+    const address = try ctx.check(node, c.ig_alloca(function.builder, byte, length.value, alignment));
     try ctx.declare(id, .{ .type = kind, .storage = .{ .local = address } });
     if (initial) |found| try initialize(ctx, found, kind, address);
 }
@@ -86,6 +88,13 @@ fn initialize(ctx: *Context, node: u32, kind: types.Id, address: *c.ig_value) Er
     }
     for (try global.elements(ctx, node, kind)) |element| {
         const target = try expression.offset(ctx, element.node, address, element.offset);
+        if (element.bits) |bits| {
+            var value = element.node;
+            if (ctx.tag(value) == .initializer_list) value = (try ctx.children(value))[0];
+            const place = context.Place{ .type = element.type, .bits = bits, .target = .{ .address = target } };
+            _ = try expression.write(ctx, value, place, try expression.rvalue(ctx, value));
+            continue;
+        }
         try initialize(ctx, element.node, element.type, target);
     }
 }

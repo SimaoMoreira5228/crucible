@@ -71,8 +71,6 @@ pub const Tag = enum(u8) {
     va_arg,
     offset_of,
     types_compatible,
-    // NOTE: only those that change a layout are kept.
-    layout_attribute,
 };
 
 pub const Node = struct {
@@ -83,8 +81,28 @@ pub const Node = struct {
     size: u32,
 };
 
+// NOTE: what attributes and `asm` names say about a declaration or a struct.
+pub const Note = struct {
+    packed_layout: bool = false,
+    alignment: u32 = 0,
+    // NOTE: the width `__mode__` asks for.
+    mode: u16 = 0,
+    // NOTE: the token of the string that renames the symbol.
+    symbol: ?u32 = null,
+    unsupported: bool = false,
+
+    pub fn merge(self: *Note, other: Note) void {
+        self.packed_layout = self.packed_layout or other.packed_layout;
+        self.alignment = @max(self.alignment, other.alignment);
+        if (other.mode != 0) self.mode = other.mode;
+        if (other.symbol != null) self.symbol = other.symbol;
+        self.unsupported = self.unsupported or other.unsupported;
+    }
+};
+
 pub const Ast = struct {
     nodes: std.MultiArrayList(Node) = .empty,
+    notes: std.AutoHashMapUnmanaged(u32, Note) = .empty,
 
     // NOTE: yields the direct children of a node from the last to the first.
     pub const Children = struct {

@@ -1,36 +1,82 @@
 const std = @import("std");
 const crucible = @import("crucible");
+const Arguments = @import("arguments.zig").Arguments;
+const toolchain = @import("toolchain.zig");
 
-// TODO: gcc compatible options, system headers and linking, as `ingot cc`.
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
-    const args = try init.minimal.args.toSlice(arena);
-    var input: ?[]const u8 = null;
-    var output: []const u8 = "a.o";
-    var optimization: u8 = 0;
-    var index: usize = 1;
-    while (index < args.len) : (index += 1) {
-        const argument = args[index];
-        if (std.mem.eql(u8, argument, "-o") and index + 1 < args.len) {
-            index += 1;
-            output = args[index];
-        } else if (argument.len == 3 and std.mem.startsWith(u8, argument, "-O") and std.ascii.isDigit(argument[2])) {
-            optimization = argument[2] - '0';
-        } else if (!std.mem.eql(u8, argument, "-c")) {
-            input = argument;
-        }
+    const all = try init.minimal.args.toSlice(arena);
+    const words = try arena.alloc([]const u8, all.len);
+    for (all, words) |from, *to| to.* = from;
+
+    const arguments = try Arguments.parse(arena, words[1..]);
+    if (arguments.inputs.items.len == 0 and arguments.linker.items.len == 0) {
+        std.debug.print("usage: crucible [options] file.c... [-o output]\n", .{});
+        std.process.exit(1);
+    }
+    if (arguments.compile_only and arguments.output != null and arguments.inputs.items.len > 1) {
+        std.debug.print("crucible: -o names one file, but there are several to compile\n", .{});
+        std.process.exit(1);
     }
 
-    const path = input orelse {
-        std.debug.print("usage: crucible [-O0..3] [-c] file.c [-o file.o]\n", .{});
-        std.process.exit(1);
+    const system = try toolchain.Toolchain.detect(arena, init.io);
+    const options = crucible.Options{
+        .directories = try std.mem.concat(arena, []const u8, &.{ arguments.include_directories.items, system.directories }),
+        .predefines = try std.mem.concat(arena, u8, &.{ system.predefines, arguments.definitions.items }),
     };
-    const source = try std.Io.Dir.cwd().readFileAlloc(init.io, path, arena, .unlimited);
-    switch (try crucible.compile(init.gpa, arena, init.io, path, source, .{}, optimization)) {
-        .object => |bytes| try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = output, .data = bytes }),
+
+    // TODO: compile the inputs on all cores.
+    var objects: std.ArrayList([]const u8) = .empty;
+    var temporaries: std.ArrayList([]const u8) = .empty;
+    var failed = false;
+    for (arguments.inputs.items) |path| {
+        const object = try objectPath(arena, path, arguments);
+        if (!try compileOne(init.gpa, arena, init.io, path, object, options, arguments.optimization)) {
+            failed = true;
+            continue;
+        }
+        try objects.append(arena, object);
+        if (!arguments.compile_only) try temporaries.append(arena, object);
+    }
+
+    if (!failed and !arguments.compile_only) {
+        try objects.appendSlice(arena, arguments.linker.items);
+        failed = !try toolchain.link(arena, init.io, objects.items, arguments.output orelse "a.out", &.{});
+    }
+    for (temporaries.items) |path| {
+        std.Io.Dir.cwd().deleteFile(init.io, path) catch {};
+    }
+    if (failed) std.process.exit(1);
+}
+
+fn objectPath(arena: std.mem.Allocator, input: []const u8, arguments: Arguments) ![]const u8 {
+    const stem = std.fs.path.stem(input);
+    if (arguments.compile_only) return arguments.output orelse try std.fmt.allocPrint(arena, "{s}.o", .{stem});
+    const output = arguments.output orelse "a.out";
+    return std.fmt.allocPrint(arena, "{s}.{s}.tmp.o", .{ output, stem });
+}
+
+fn compileOne(
+    gpa: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    io: std.Io,
+    path: []const u8,
+    object: []const u8,
+    options: crucible.Options,
+    optimization: u8,
+) !bool {
+    var unit: std.heap.ArenaAllocator = .init(gpa);
+    defer unit.deinit();
+    const source = try std.Io.Dir.cwd().readFileAlloc(io, path, unit.allocator(), .unlimited);
+    switch (try crucible.compile(gpa, unit.allocator(), io, path, source, options, optimization)) {
+        .object => |bytes| {
+            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = object, .data = bytes });
+            return true;
+        },
         .failed => |diagnostic| {
-            std.debug.print("{s}:{d}: error: {s}\n", .{ path, diagnostic.line, diagnostic.message });
-            std.process.exit(1);
+            const text = try std.fmt.allocPrint(arena, "{s}:{d}: error: {s}\n", .{ path, diagnostic.line, diagnostic.message });
+            std.debug.print("{s}", .{text});
+            return false;
         },
     }
 }

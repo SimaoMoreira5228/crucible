@@ -8,11 +8,18 @@ const declaration = @import("declaration.zig");
 const call = @import("call.zig");
 const record = @import("record.zig");
 const operator = @import("operator.zig");
+const conversion = @import("convert.zig");
+const bitfield = @import("bitfield.zig");
+const builtin = @import("builtin.zig");
+const statement = @import("statement.zig");
 
 const Context = context.Context;
 const Error = context.Error;
 const Value = context.Value;
 const Place = context.Place;
+
+pub const convert = conversion.convert;
+pub const truth = conversion.truth;
 
 fn builder(ctx: *Context) *c.ig_builder {
     return ctx.function.?.builder;
@@ -23,64 +30,12 @@ pub fn integer(ctx: *Context, node: u32, kind: types.Id, value: i64) Error!Value
     return .{ .type = kind, .value = try ctx.check(node, c.ig_const_int(builder(ctx), ty, constant.fit(ctx, kind, value))) };
 }
 
-pub fn convert(ctx: *Context, node: u32, from: Value, to: types.Id) Error!Value {
-    const target = ctx.types.get(to);
-    if (target.kind == .void) return .{ .type = to };
-    const value = from.value orelse return ctx.fail(node, "a void value is used");
-    if (ctx.isRecord(to)) {
-        if (from.type != to) return ctx.fail(node, "incompatible struct or union");
-        return from;
-    }
-    const source = ctx.types.get(from.type);
-    if (!ctx.types.isScalar(to)) return ctx.fail(node, "unsupported conversion");
-
-    const b = builder(ctx);
-    if (target.kind == .boolean) {
-        if (source.kind == .boolean) return .{ .type = to, .value = value };
-        const set = try truth(ctx, node, from);
-        return .{ .type = to, .value = try ctx.check(node, c.ig_zext(b, set, try ctx.irType(node, to))) };
-    }
-    const ty = try ctx.irType(node, to);
-    if (source.kind == .pointer or target.kind == .pointer) {
-        if (source.kind == .pointer and target.kind == .pointer) return .{ .type = to, .value = value };
-        // NOTE: pointers and integers meet at 64 bits.
-        var wide = value;
-        if (source.kind != .pointer and source.bits < 64) {
-            const long = try ctx.irType(node, types.long_type);
-            wide = try ctx.check(node, if (source.signed) c.ig_sext(b, value, long) else c.ig_zext(b, value, long));
-        }
-        if (target.kind == .pointer) return .{ .type = to, .value = try ctx.check(node, c.ig_bitcast(b, wide, ty)) };
-        const long = try ctx.irType(node, types.long_type);
-        const bits = try ctx.check(node, c.ig_bitcast(b, wide, long));
-        if (target.bits == 64) return .{ .type = to, .value = bits };
-        return .{ .type = to, .value = try ctx.check(node, c.ig_trunc(b, bits, ty)) };
-    }
-    if (source.bits == target.bits) return .{ .type = to, .value = value };
-    const result = if (source.bits > target.bits)
-        c.ig_trunc(b, value, ty)
-    else if (source.signed)
-        c.ig_sext(b, value, ty)
-    else
-        c.ig_zext(b, value, ty);
-    return .{ .type = to, .value = try ctx.check(node, result) };
-}
-
-pub fn truth(ctx: *Context, node: u32, from: Value) Error!*c.ig_value {
-    const value = from.value orelse return ctx.fail(node, "a void value is used as a condition");
-    const b = builder(ctx);
-    const ty = try ctx.irType(node, from.type);
-    const zero = try ctx.check(node, if (ctx.types.get(from.type).kind == .pointer)
-        c.ig_const_null(b, ty)
-    else
-        c.ig_const_int(b, ty, 0));
-    return ctx.check(node, c.ig_icmp(b, c.IG_CMP_NE, value, zero));
-}
-
 pub fn condition(ctx: *Context, node: u32) Error!*c.ig_value {
     return truth(ctx, node, try rvalue(ctx, node));
 }
 
 pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
+    if (place.bits != null) return bitfield.read(ctx, node, place);
     const b = builder(ctx);
     const found = ctx.types.get(place.type);
     switch (place.target) {
@@ -97,6 +52,7 @@ pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
 }
 
 pub fn write(ctx: *Context, node: u32, place: Place, value: Value) Error!Value {
+    if (place.bits != null) return bitfield.write(ctx, node, place, value);
     const converted = try convert(ctx, node, value, place.type);
     const b = builder(ctx);
     switch (place.target) {
@@ -133,8 +89,12 @@ fn globalPlace(ctx: *Context, node: u32, kind: types.Id, global: *c.ig_global) E
     return .{ .type = kind, .target = .{ .address = address } };
 }
 
-pub fn stringLiteral(ctx: *Context, node: u32) Error!struct { global: *c.ig_global, length: u64 } {
-    const bytes = try literal.string(ctx, node);
+fn isFunctionName(name: []const u8) bool {
+    return std.mem.eql(u8, name, "__func__") or std.mem.eql(u8, name, "__FUNCTION__") or std.mem.eql(u8, name, "__PRETTY_FUNCTION__");
+}
+
+// NOTE: `bytes` ends in the zero that C gives a string.
+pub fn stringGlobal(ctx: *Context, node: u32, bytes: []const u8) Error!*c.ig_global {
     var name: [32]u8 = undefined;
     const text = std.fmt.bufPrintSentinel(&name, ".Lstr{d}", .{ctx.strings}, 0) catch unreachable;
     ctx.strings += 1;
@@ -145,13 +105,23 @@ pub fn stringLiteral(ctx: *Context, node: u32) Error!struct { global: *c.ig_glob
     try ctx.succeed(node, c.ig_global_set_initializer(global, bytes.ptr, bytes.len));
     try ctx.succeed(node, c.ig_global_set_const(global, 1));
     try ctx.succeed(node, c.ig_global_set_linkage(global, c.IG_LINKAGE_LOCAL));
-    return .{ .global = global, .length = bytes.len };
+    return global;
+}
+
+fn stringPlace(ctx: *Context, node: u32, text: [:0]const u8) Error!Place {
+    const bytes = text.ptr[0 .. text.len + 1];
+    const global = try stringGlobal(ctx, node, bytes);
+    const kind = try ctx.types.add(ctx.arena, .{ .kind = .array, .child = types.char_type, .count = bytes.len });
+    return globalPlace(ctx, node, kind, global);
 }
 
 pub fn lvalue(ctx: *Context, node: u32) Error!Place {
     switch (ctx.tag(node)) {
         .identifier => {
-            const symbol = ctx.symbols.get(ctx.token(node).id) orelse return ctx.fail(node, "undeclared name");
+            const symbol = ctx.symbols.get(ctx.token(node).id) orelse {
+                if (!isFunctionName(ctx.token(node).text)) return ctx.undeclared(node);
+                return stringPlace(ctx, node, try ctx.arena.dupeSentinel(u8, ctx.function.?.name, 0));
+            };
             switch (symbol.storage) {
                 .variable => |variable| return .{ .type = symbol.type, .target = .{ .variable = variable } },
                 .local => |address| return .{ .type = symbol.type, .target = .{ .address = address } },
@@ -171,9 +141,8 @@ pub fn lvalue(ctx: *Context, node: u32) Error!Place {
             return dereference(ctx, node, try operator.apply(ctx, node, "+", base, index));
         },
         .string => {
-            const found = try stringLiteral(ctx, node);
-            const kind = try ctx.types.add(ctx.arena, .{ .kind = .array, .child = types.char_type, .count = found.length });
-            return globalPlace(ctx, node, kind, found.global);
+            const bytes = try literal.string(ctx, node);
+            return stringPlace(ctx, node, bytes[0 .. bytes.len - 1 :0]);
         },
         .member_access => return member(ctx, node),
         else => return ctx.fail(node, "not something that can be assigned to"),
@@ -193,7 +162,8 @@ fn member(ctx: *Context, node: u32) Error!Place {
     if (found.kind != .record) return ctx.fail(node, "only a struct or union has members");
     const name = ctx.token(parts[1]).id;
     const field = record.find(ctx, found.record.?, name) orelse return ctx.fail(node, "no such member");
-    return .{ .type = field.type, .target = .{ .address = try offset(ctx, node, base.value.?, field.offset) } };
+    const address = try offset(ctx, node, base.value.?, field.offset);
+    return .{ .type = field.type, .bits = field.bits, .target = .{ .address = address } };
 }
 
 fn dereference(ctx: *Context, node: u32, pointer: Value) Error!Place {
@@ -203,15 +173,32 @@ fn dereference(ctx: *Context, node: u32, pointer: Value) Error!Place {
 }
 
 pub fn rvalue(ctx: *Context, node: u32) Error!Value {
+    const b = builder(ctx);
     switch (ctx.tag(node)) {
         .number, .character => {
+            if (ctx.tag(node) == .number and literal.isFloating(ctx.token(node).text)) {
+                const found = try literal.float(ctx, node);
+                const ty = try ctx.irType(node, found.type);
+                return .{ .type = found.type, .value = try ctx.check(node, c.ig_const_float(b, ty, found.value)) };
+            }
             const found = try literal.integer(ctx, node);
             return integer(ctx, node, found.type, found.value);
         },
         .identifier => {
-            const symbol = ctx.symbols.get(ctx.token(node).id) orelse return ctx.fail(node, "undeclared name");
+            const symbol = ctx.symbols.get(ctx.token(node).id) orelse {
+                const text = ctx.token(node).text;
+                if (isFunctionName(text)) return read(ctx, node, try lvalue(ctx, node));
+                // NOTE: constants that C23 makes keywords.
+                if (std.mem.eql(u8, text, "true")) return integer(ctx, node, types.bool_type, 1);
+                if (std.mem.eql(u8, text, "false")) return integer(ctx, node, types.bool_type, 0);
+                if (std.mem.eql(u8, text, "nullptr")) {
+                    const kind = try ctx.types.pointer(ctx.arena, types.void_type);
+                    return .{ .type = kind, .value = try ctx.check(node, c.ig_const_null(b, try ctx.irType(node, kind))) };
+                }
+                return ctx.undeclared(node);
+            };
             if (symbol.storage == .constant) return integer(ctx, node, symbol.type, symbol.storage.constant);
-            if (symbol.storage == .function) return call.address(ctx, node, symbol.type);
+            if (symbol.storage == .function) return call.address(ctx, node, symbol);
             return read(ctx, node, try lvalue(ctx, node));
         },
         .string, .index, .member_access => return read(ctx, node, try lvalue(ctx, node)),
@@ -231,6 +218,22 @@ pub fn rvalue(ctx: *Context, node: u32) Error!Value {
         },
         .conditional => return operator.conditional(ctx, node),
         .call => return call.lower(ctx, node),
+        .statement_expression => return statement.blockValue(ctx, (try ctx.children(node))[0]),
+        .va_arg => {
+            const parts = try ctx.children(node);
+            const list = try rvalue(ctx, parts[0]);
+            const kind = try declaration.typeName(ctx, parts[1]);
+            if (ctx.types.get(list.type).kind != .pointer) return ctx.fail(node, "not a va_list");
+            const result = if (ctx.isRecord(kind))
+                c.ig_va_arg_struct(b, try record.layout(ctx, node, kind), list.value)
+            else
+                c.ig_va_arg(b, try ctx.irType(node, kind), list.value);
+            return .{ .type = kind, .value = try ctx.check(node, result) };
+        },
+        .offset_of => {
+            const found = try constant.evaluate(ctx, node);
+            return integer(ctx, node, found.type, found.value);
+        },
         .size_of => {
             const operand = (try ctx.children(node))[0];
             if (ctx.tag(operand) == .type_name) {
@@ -249,13 +252,19 @@ pub fn rvalue(ctx: *Context, node: u32) Error!Value {
 }
 
 // TODO: `sizeof` types only the operand forms it is usually given.
-fn typeOf(ctx: *Context, node: u32) Error!types.Id {
+pub fn typeOf(ctx: *Context, node: u32) Error!types.Id {
     switch (ctx.tag(node)) {
         .identifier => {
-            const symbol = ctx.symbols.get(ctx.token(node).id) orelse return ctx.fail(node, "undeclared name");
-            return symbol.type;
+            if (ctx.symbols.get(ctx.token(node).id)) |symbol| return symbol.type;
+            const text = ctx.token(node).text;
+            if (std.mem.eql(u8, text, "nullptr")) return ctx.types.pointer(ctx.arena, types.void_type);
+            if (std.mem.eql(u8, text, "true") or std.mem.eql(u8, text, "false")) return types.bool_type;
+            return ctx.undeclared(node);
         },
-        .number, .character => return (try literal.integer(ctx, node)).type,
+        .number, .character => {
+            if (ctx.tag(node) == .number and literal.isFloating(ctx.token(node).text)) return (try literal.float(ctx, node)).type;
+            return (try literal.integer(ctx, node)).type;
+        },
         .string => return ctx.types.add(ctx.arena, .{
             .kind = .array,
             .child = types.char_type,

@@ -73,7 +73,7 @@ pub fn select(ctx: *Context, node: u32, parts: []const u32) Error!Value {
     at(ctx, otherwise);
     const second = try expression.rvalue(ctx, parts[2]);
     var kind = first.type;
-    if (ctx.types.isInteger(first.type) and ctx.types.isInteger(second.type)) {
+    if (ctx.types.isArithmetic(first.type) and ctx.types.isArithmetic(second.type)) {
         kind = ctx.types.common(first.type, second.type);
     } else if (ctx.types.get(second.type).kind == .pointer) {
         kind = second.type;

@@ -11,6 +11,7 @@ pub const Kind = enum {
     array,
     function,
     record,
+    floating,
 };
 
 pub const Field = struct {
@@ -18,6 +19,13 @@ pub const Field = struct {
     name: ?NameId,
     type: Id,
     offset: u64,
+    // NOTE: set for a bit field, which starts `shift` bits into the byte at `offset`.
+    bits: ?Bits = null,
+};
+
+pub const Bits = struct {
+    shift: u3,
+    width: u8,
 };
 
 pub const Record = struct {
@@ -58,6 +66,9 @@ pub const long_type: Id = 9;
 pub const unsigned_long: Id = 10;
 pub const long_long: Id = 11;
 pub const unsigned_long_long: Id = 12;
+pub const float_type: Id = 13;
+pub const double_type: Id = 14;
+pub const long_double: Id = 15;
 
 // NOTE: the LP64 sizes, with a signed plain `char` as on x86-64.
 const basic = [_]Type{
@@ -74,6 +85,10 @@ const basic = [_]Type{
     .{ .kind = .integer, .bits = 64 },
     .{ .kind = .integer, .bits = 64, .signed = true },
     .{ .kind = .integer, .bits = 64 },
+    .{ .kind = .floating, .bits = 32, .signed = true },
+    .{ .kind = .floating, .bits = 64, .signed = true },
+    // NOTE: x87 extended, which may be declared but not used.
+    .{ .kind = .floating, .bits = 128, .signed = true },
 };
 
 pub const Table = struct {
@@ -103,8 +118,16 @@ pub const Table = struct {
         return kind == .integer or kind == .boolean;
     }
 
+    pub fn isFloating(self: *const Table, id: Id) bool {
+        return self.get(id).kind == .floating;
+    }
+
+    pub fn isArithmetic(self: *const Table, id: Id) bool {
+        return self.isInteger(id) or self.isFloating(id);
+    }
+
     pub fn isScalar(self: *const Table, id: Id) bool {
-        return self.isInteger(id) or self.get(id).kind == .pointer;
+        return self.isArithmetic(id) or self.get(id).kind == .pointer;
     }
 
     // NOTE: null for an incomplete or function type, and `void` counts as one byte, as GNU C has it.
@@ -112,7 +135,7 @@ pub const Table = struct {
         const value = self.get(id);
         return switch (value.kind) {
             .void => 1,
-            .boolean, .integer, .pointer => value.bits / 8,
+            .boolean, .integer, .pointer, .floating => value.bits / 8,
             .array => std.math.mul(u64, value.count orelse return null, self.size(value.child) orelse return null) catch null,
             .function => null,
             .record => if (value.record.?.complete) value.record.?.size else null,
@@ -133,6 +156,11 @@ pub const Table = struct {
     }
 
     pub fn common(self: *const Table, a: Id, b: Id) Id {
+        if (self.isFloating(a) or self.isFloating(b)) {
+            if (!self.isFloating(a)) return b;
+            if (!self.isFloating(b)) return a;
+            return @max(a, b);
+        }
         const left = self.promote(a);
         const right = self.promote(b);
         const x = self.get(left);

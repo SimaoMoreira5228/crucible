@@ -5,7 +5,6 @@ const types = @import("../sema/types.zig");
 const declaration = @import("declaration.zig");
 const constant = @import("constant.zig");
 const literal = @import("literal.zig");
-const call = @import("call.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -26,6 +25,7 @@ pub const Element = struct {
     node: u32,
     type: types.Id,
     offset: u64,
+    bits: ?types.Bits = null,
 };
 
 pub fn elements(ctx: *Context, node: u32, kind: types.Id) Error![]const Element {
@@ -70,17 +70,19 @@ const Walk = struct {
 
             var part: types.Id = found.child;
             var offset: u64 = 0;
+            var bits: ?types.Bits = null;
             if (found.kind == .array) {
                 offset = index * ctx.types.size(part).?;
             } else {
                 const field = found.record.?.fields[@intCast(index)];
                 part = field.type;
                 offset = field.offset;
+                bits = field.bits;
             }
             if (try self.elided(item, part)) {
                 try self.fill(part, base + offset, false);
             } else {
-                try self.result.append(ctx.arena, .{ .node = item, .type = part, .offset = base + offset });
+                try self.result.append(ctx.arena, .{ .node = item, .type = part, .offset = base + offset, .bits = bits });
                 self.at += 1;
             }
             index += 1;
@@ -114,6 +116,16 @@ fn encode(ctx: *Context, node: u32, kind: types.Id, bytes: []u8) Error!void {
     if (found.kind == .array or found.kind == .record) {
         if (ctx.tag(node) != .initializer_list) return ctx.fail(node, "braces around this initializer are needed");
         for (try elements(ctx, node, kind)) |element| {
+            if (element.bits) |bits| {
+                var value = element.node;
+                if (ctx.tag(value) == .initializer_list) value = (try ctx.children(value))[0];
+                const result: u64 = @bitCast(constant.fit(ctx, element.type, (try constant.evaluate(ctx, value)).value));
+                for (0..bits.width) |bit| {
+                    const at = @as(usize, @intCast(element.offset)) * 8 + bits.shift + bit;
+                    bytes[at / 8] |= @as(u8, @truncate((result >> @intCast(bit)) & 1)) << @intCast(at % 8);
+                }
+                continue;
+            }
             const size: usize = @intCast(ctx.types.size(element.type).?);
             try encode(ctx, element.node, element.type, bytes[@intCast(element.offset)..][0..size]);
         }
@@ -121,9 +133,16 @@ fn encode(ctx: *Context, node: u32, kind: types.Id, bytes: []u8) Error!void {
     }
     var value = node;
     if (ctx.tag(node) == .initializer_list) value = (try ctx.children(node))[0];
-    const result = constant.fit(ctx, kind, (try constant.evaluate(ctx, value)).value);
+    var result: u64 = 0;
+    if (found.kind == .floating) {
+        const number = try constant.floating(ctx, value);
+        if (found.bits > 64) return ctx.fail(node, "long double is not supported yet");
+        result = if (found.bits == 32) @as(u32, @bitCast(@as(f32, @floatCast(number)))) else @bitCast(number);
+    } else {
+        result = @bitCast(constant.fit(ctx, kind, (try constant.evaluate(ctx, value)).value));
+    }
     for (bytes, 0..) |*byte, index| {
-        byte.* = @truncate(@as(u64, @bitCast(result)) >> @intCast(index * 8));
+        byte.* = @truncate(result >> @intCast(index * 8));
     }
 }
 
@@ -142,7 +161,8 @@ pub fn declare(
     const external = specified.external and initial == null;
     if (previous != null and initial == null) return;
 
-    var name = try call.symbolName(ctx, id);
+    const note = try ctx.note(node);
+    var name = try ctx.linkName(id, note);
     if (ctx.function != null and !external) {
         name = try std.fmt.allocPrintSentinel(ctx.arena, "{s}.{d}", .{ name, ctx.strings }, 0);
         ctx.strings += 1;
@@ -156,7 +176,7 @@ pub fn declare(
         const byte = try ctx.irType(node, types.char_type);
         const ty = try ctx.check(node, c.ig_type_vector(ctx.context, @intCast(@max(size, 1)), byte, 0));
         handle = try ctx.check(node, c.ig_global_new(ctx.module, name.ptr, ty, @intFromBool(external)));
-        try ctx.succeed(node, c.ig_global_set_alignment(handle, ctx.types.alignment(kind)));
+        try ctx.succeed(node, c.ig_global_set_alignment(handle, @max(ctx.types.alignment(kind), note.alignment)));
         if (specified.static) try ctx.succeed(node, c.ig_global_set_linkage(handle, c.IG_LINKAGE_LOCAL));
     }
     if (!external) {

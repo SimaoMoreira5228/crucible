@@ -30,16 +30,22 @@ test "structs, unions and elided braces are accepted" {
     try compiles("struct p { int a[2]; int b; } v = {1, 2, 3}; struct p f(struct p x) { struct p y = {0}; y = x; return y; }");
 }
 
+test "floating point, bit fields, layout attributes and variadic functions are accepted" {
+    try compiles("double g = 1.5 / 3; float f(float x, int n) { return x * n + (x != g) - -x; }");
+    try compiles("struct __attribute__((packed)) s { char c; int x : 9; _Bool b : 1; } v = {1, 2, 1}; int f(void) { return v.x += v.b++; }");
+    try compiles("typedef int word __attribute__((__mode__(__word__))); word w __attribute__((aligned(64))); extern int r(void) __asm__(\"\" \"renamed\"); int f(void) { return r() + sizeof(typeof(w)); }");
+    try compiles("int f(int n, ...) { __builtin_va_list a; __builtin_va_start(a, n); int s = __builtin_va_arg(a, int); __builtin_va_end(a); return ({ s + n; }); }");
+    try compiles("static inline int unused(void) { return __builtin_no_such_thing(); } int f(void) { return __func__[0]; }");
+}
+
 test "what is not supported yet is reported, not compiled" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const sources = [_][]const u8{
-        "struct s { int x : 3; } v;",
-        "struct __attribute__((packed)) s { char c; int x; } v;",
         "#pragma pack(1)\nstruct s { char c; int x; } v;",
-        "int x __attribute__((aligned(64)));",
+        "long double f(long double x) { return x; }",
+        "_Complex double z;",
         "struct s { int x; } v; int f(void) { return v.y; }",
-        "double f(void) { return 1.5; }",
         "int f(void) { return y; }",
         "int f(int x) { case 1: return x; }",
     };

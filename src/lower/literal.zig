@@ -91,7 +91,7 @@ pub fn integer(ctx: *Context, node: u32) Error!constant.Constant {
         base = 8;
         rest = rest[1..];
     }
-    const value = std.fmt.parseInt(u64, rest, base) catch return ctx.fail(node, "floating point is not supported yet");
+    const value = std.fmt.parseInt(u64, rest, base) catch return ctx.fail(node, "invalid integer constant");
 
     // NOTE: the first type in the standard's list that holds the value.
     const candidates = [_]types.Id{
@@ -107,4 +107,27 @@ pub fn integer(ctx: *Context, node: u32) Error!constant.Constant {
         if (bits >= 64 or value < @as(u64, 1) << @intCast(bits)) return .{ .value = @bitCast(value), .type = candidate };
     }
     return .{ .value = @bitCast(value), .type = types.unsigned_long_long };
+}
+
+pub fn isFloating(text: []const u8) bool {
+    if (std.ascii.startsWithIgnoreCase(text, "0x")) return std.mem.findAny(u8, text, ".pP") != null;
+    return std.mem.findAny(u8, text, ".eE") != null;
+}
+
+pub const Float = struct {
+    value: f64,
+    type: types.Id,
+};
+
+pub fn float(ctx: *Context, node: u32) Error!Float {
+    var text = ctx.token(node).text;
+    var kind = types.double_type;
+    switch (std.ascii.toLower(text[text.len - 1])) {
+        'f' => kind = types.float_type,
+        'l' => kind = types.long_double,
+        else => {},
+    }
+    if (kind != types.double_type) text = text[0 .. text.len - 1];
+    const value = std.fmt.parseFloat(f64, text) catch return ctx.fail(node, "unsupported floating constant");
+    return .{ .value = if (kind == types.float_type) @as(f32, @floatCast(value)) else value, .type = kind };
 }

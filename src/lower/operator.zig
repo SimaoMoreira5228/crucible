@@ -4,6 +4,7 @@ const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const expression = @import("expression.zig");
 const control = @import("control.zig");
+const conversion = @import("convert.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -13,6 +14,7 @@ pub fn apply(ctx: *Context, node: u32, text: []const u8, left: Value, right: Val
     const a = ctx.types.get(left.type);
     const b = ctx.types.get(right.type);
     if (a.kind == .pointer or b.kind == .pointer) return pointerOperator(ctx, node, text, left, right);
+    if (ctx.types.isFloating(left.type) or ctx.types.isFloating(right.type)) return floatingOperator(ctx, node, text, left, right);
     if (!ctx.types.isInteger(left.type) or !ctx.types.isInteger(right.type)) return ctx.fail(node, "invalid operands");
 
     const eql = std.mem.eql;
@@ -41,6 +43,39 @@ pub fn apply(ctx: *Context, node: u32, text: []const u8, left: Value, right: Val
         '^' => c.ig_xor(builder, x, y, 0),
         else => return ctx.fail(node, "unsupported operator"),
     };
+    return .{ .type = kind, .value = try ctx.check(node, result) };
+}
+
+fn floatingOperator(ctx: *Context, node: u32, text: []const u8, left: Value, right: Value) Error!Value {
+    if (!ctx.types.isArithmetic(left.type) or !ctx.types.isArithmetic(right.type)) return ctx.fail(node, "invalid operands");
+    const kind = ctx.types.common(left.type, right.type);
+    const x = (try expression.convert(ctx, node, left, kind)).value;
+    const y = (try expression.convert(ctx, node, right, kind)).value;
+    const builder = ctx.function.?.builder;
+
+    const eql = std.mem.eql;
+    const predicates = [_]struct { []const u8, c_int }{
+        .{ "==", c.IG_CMP_OEQ }, .{ "!=", c.IG_CMP_OEQ }, .{ "<", c.IG_CMP_OLT },
+        .{ "<=", c.IG_CMP_OLE }, .{ ">", c.IG_CMP_OGT },  .{ ">=", c.IG_CMP_OGE },
+    };
+    for (predicates) |entry| {
+        if (!eql(u8, text, entry[0])) continue;
+        var bit = try ctx.check(node, c.ig_fcmp(builder, @intCast(entry[1]), x, y));
+        // NOTE: `!=` is true for a NaN.
+        if (eql(u8, text, "!=")) bit = try conversion.invert(ctx, node, bit);
+        const ty = try ctx.irType(node, types.int_type);
+        return .{ .type = types.int_type, .value = try ctx.check(node, c.ig_zext(builder, bit, ty)) };
+    }
+    const result = if (eql(u8, text, "+"))
+        c.ig_fadd(builder, x, y, 0)
+    else if (eql(u8, text, "-"))
+        c.ig_fsub(builder, x, y, 0)
+    else if (eql(u8, text, "*"))
+        c.ig_fmul(builder, x, y, 0)
+    else if (eql(u8, text, "/"))
+        c.ig_fdiv(builder, x, y, 0)
+    else
+        return ctx.fail(node, "invalid operands");
     return .{ .type = kind, .value = try ctx.check(node, result) };
 }
 
@@ -147,6 +182,11 @@ pub fn unary(ctx: *Context, node: u32) Error!Value {
         const builder = ctx.function.?.builder;
         const zero = try ctx.check(node, c.ig_const_int(builder, c.ig_type_int(ctx.context, 1), 0));
         return compare(ctx, node, c.IG_CMP_EQ, set, zero);
+    }
+    if (ctx.types.isFloating(value.type)) {
+        if (eql(u8, text, "+")) return value;
+        if (!eql(u8, text, "-")) return ctx.fail(node, "invalid operand");
+        return .{ .type = value.type, .value = try ctx.check(node, c.ig_fneg(ctx.function.?.builder, value.value, 0)) };
     }
     if (!ctx.types.isInteger(value.type)) return ctx.fail(node, "invalid operand");
     const kind = ctx.types.promote(value.type);

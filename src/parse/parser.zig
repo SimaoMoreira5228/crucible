@@ -77,6 +77,7 @@ pub const Parser = struct {
     tree: ast.Ast = .{},
     scopes: Scopes = .{},
     depth: u32 = 0,
+    pending: std.ArrayList(ast.Note) = .empty,
     diagnostic: Diagnostic = .{},
 
     // NOTE: `tokens` are preprocessed, and `names` is the table their identifiers were interned in.
@@ -194,7 +195,7 @@ pub const Parser = struct {
             if (self.acceptKeyword(.__attribute__)) {
                 const from = self.at;
                 try self.skipParentheses();
-                try self.keepLayoutAttribute(from);
+                try self.attribute(from);
                 continue;
             }
             if (self.is(.l_bracket) and self.peek(1).is(.l_bracket)) {
@@ -211,15 +212,53 @@ pub const Parser = struct {
         }
     }
 
-    fn keepLayoutAttribute(self: *Parser, from: u32) Error!void {
-        const names = [_][]const u8{ "packed", "aligned", "mode", "vector_size", "transparent_union" };
-        for (self.tokens[from..self.at], from..) |token, index| {
-            const bare = std.mem.trim(u8, token.text, "_");
-            for (names) |name| {
-                if (!std.mem.eql(u8, bare, name)) continue;
-                return self.add(.layout_attribute, @intCast(index), self.mark());
-            }
+    fn attribute(self: *Parser, from: u32) Error!void {
+        for (from..self.at) |index| {
+            const token = self.tokens[index];
+            if (token.kind != .identifier) continue;
+            const name = std.mem.trim(u8, token.text, "_");
+            const argument: ?Token = if (index + 2 < self.at and self.tokens[index + 1].is(.l_paren)) self.tokens[index + 2] else null;
+            var note = ast.Note{};
+            if (std.mem.eql(u8, name, "packed")) {
+                note.packed_layout = true;
+            } else if (std.mem.eql(u8, name, "aligned")) {
+                note.alignment = 16;
+                if (argument) |found| {
+                    // NOTE: `__alignof__` of a type asks for no more than a member of it already has.
+                    const natural = std.mem.startsWith(u8, std.mem.trim(u8, found.text, "_"), "alignof");
+                    note.alignment = std.fmt.parseInt(u32, found.text, 0) catch 0;
+                    note.unsupported = note.alignment == 0 and !natural;
+                }
+            } else if (std.mem.eql(u8, name, "mode")) {
+                const mode = std.mem.trim(u8, (argument orelse continue).text, "_");
+                const modes = [_]struct { []const u8, u16 }{
+                    .{ "QI", 8 }, .{ "byte", 8 }, .{ "HI", 16 }, .{ "SI", 32 }, .{ "DI", 64 }, .{ "word", 64 }, .{ "pointer", 64 },
+                };
+                note.unsupported = true;
+                for (modes) |entry| {
+                    if (!std.mem.eql(u8, mode, entry[0])) continue;
+                    note.mode = entry[1];
+                    note.unsupported = false;
+                }
+            } else if (std.mem.eql(u8, name, "vector_size") or std.mem.eql(u8, name, "transparent_union")) {
+                note.unsupported = true;
+            } else continue;
+            try self.pending.append(self.arena, note);
         }
+    }
+
+    pub fn noted(self: *const Parser) usize {
+        return self.pending.items.len;
+    }
+
+    // NOTE: gives the node just added what was noted since `from`, and keeps it for siblings if `keep` is set.
+    pub fn annotate(self: *Parser, from: usize, keep: bool) Error!void {
+        if (from >= self.pending.items.len) return;
+        const entry = try self.tree.notes.getOrPutValue(self.arena, @intCast(self.tree.nodes.len - 1), .{});
+        for (self.pending.items[from..]) |note| {
+            entry.value_ptr.merge(note);
+        }
+        if (!keep) self.pending.items.len = from;
     }
 
     pub fn fail(self: *Parser, message: []const u8) Error {
