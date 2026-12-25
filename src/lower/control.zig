@@ -14,6 +14,20 @@ pub fn newBlock(ctx: *Context, node: u32) Error!*c.ig_block {
     return block;
 }
 
+pub fn allocate(ctx: *Context, node: u32, size: u64, alignment: u32) Error!*c.ig_value {
+    const function = ctx.function.?;
+    const current = function.current.?;
+    const terminated = function.terminated;
+    at(ctx, function.entry.?);
+    const byte = try ctx.irType(node, types.char_type);
+    const long = try ctx.irType(node, types.long_type);
+    const length = try ctx.check(node, c.ig_const_int(function.builder, long, @intCast(@max(size, 1))));
+    const address = try ctx.check(node, c.ig_alloca(function.builder, byte, length, alignment));
+    at(ctx, current);
+    function.terminated = terminated;
+    return address;
+}
+
 pub fn jump(ctx: *Context, node: u32, target: *c.ig_block) Error!void {
     const function = ctx.function.?;
     if (function.terminated) return;

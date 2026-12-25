@@ -86,6 +86,8 @@ pub const Function = struct {
     // NOTE: the labels taken with `&&`, whose values are their positions here, counted from one.
     addressed_labels: std.ArrayList(Id) = .empty,
     current: ?*c.ig_block = null,
+    // NOTE: holds every stack slot, so that each dominates its uses however control reaches them.
+    entry: ?*c.ig_block = null,
     // NOTE: every `goto *` jumps here, so that the switch over labels is emitted once.
     dispatch: ?Dispatch = null,
     defined_labels: std.AutoHashMapUnmanaged(Id, void) = .empty,

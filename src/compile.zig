@@ -74,9 +74,6 @@ pub fn compile(
         else => return err,
     };
 
-    if (c.ig_module_verify(lowering.module) != c.IG_OK) {
-        return .{ .failed = .{ .message = "internal error: the lowered module does not verify" } };
-    }
     var data: [*c]u8 = null;
     var size: usize = 0;
     if (emit == .ir) {
@@ -84,14 +81,21 @@ pub fn compile(
         defer c.ig_free(data);
         return .{ .object = try arena.dupe(u8, data[0..size]) };
     }
+    const verified = c.ig_module_verify(lowering.module);
+    if (verified != c.IG_OK) return internal(arena, "the lowered module does not verify", verified);
     const target = c.ig_target_host(ig) orelse return .{ .failed = .{ .message = "unsupported host" } };
     var options = std.mem.zeroes(c.ig_options);
     options.opt_level = optimization;
-    if (c.ig_compile_object_mem(lowering.module, target, &options, &data, &size) != c.IG_OK) {
-        return .{ .failed = .{ .message = "internal error: code generation failed" } };
-    }
+    const generated = c.ig_compile_object_mem(lowering.module, target, &options, &data, &size);
+    if (generated != c.IG_OK) return internal(arena, "code generation failed", generated);
     defer c.ig_free(data);
     return .{ .object = try arena.dupe(u8, data[0..size]) };
+}
+
+fn internal(arena: std.mem.Allocator, what: []const u8, status: c.ig_status) !Result {
+    const reason = std.mem.span(c.ig_status_string(status));
+    const message = try std.fmt.allocPrint(arena, "internal error: {s}: {s}", .{ what, reason });
+    return .{ .failed = .{ .message = message } };
 }
 
 // NOTE: the x86-64 `va_list`, an array of one record so that it is passed by address.

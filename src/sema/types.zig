@@ -48,6 +48,8 @@ pub const Type = struct {
     count: ?u64 = null,
     parameters: []const Id = &.{},
     record: ?*Record = null,
+    // NOTE: what an `aligned` typedef asks for.
+    over_aligned: u32 = 0,
     variadic: bool = false,
     // NOTE: a function declared with `()`, whose calls are not checked.
     unprototyped: bool = false,
@@ -69,6 +71,8 @@ pub const unsigned_long_long: Id = 12;
 pub const float_type: Id = 13;
 pub const double_type: Id = 14;
 pub const long_double: Id = 15;
+pub const int128: Id = 16;
+pub const unsigned_int128: Id = 17;
 
 // NOTE: the LP64 sizes, with a signed plain `char` as on x86-64.
 const basic = [_]Type{
@@ -89,6 +93,8 @@ const basic = [_]Type{
     .{ .kind = .floating, .bits = 64, .signed = true },
     // NOTE: x87 extended, which may be declared but not used.
     .{ .kind = .floating, .bits = 128, .signed = true },
+    .{ .kind = .integer, .bits = 128, .signed = true },
+    .{ .kind = .integer, .bits = 128 },
 };
 
 pub const Table = struct {
@@ -119,6 +125,7 @@ pub const Table = struct {
         const y = self.get(b);
         if (x.kind != y.kind) return false;
         return switch (x.kind) {
+            .record => x.record == y.record,
             .pointer => self.same(x.child, y.child),
             .array => x.count == y.count and self.same(x.child, y.child),
             .function => {
@@ -130,6 +137,12 @@ pub const Table = struct {
             },
             else => false,
         };
+    }
+
+    pub fn aligned(self: *Table, arena: std.mem.Allocator, id: Id, over: u32) !Id {
+        var value = self.get(id);
+        value.over_aligned = over;
+        return self.add(arena, value);
     }
 
     pub fn isInteger(self: *const Table, id: Id) bool {
@@ -163,6 +176,7 @@ pub const Table = struct {
 
     pub fn alignment(self: *const Table, id: Id) u32 {
         const value = self.get(id);
+        if (value.over_aligned != 0) return value.over_aligned;
         if (value.kind == .array) return self.alignment(value.child);
         if (value.kind == .record) return value.record.?.alignment;
         return @intCast(self.size(id) orelse 1);

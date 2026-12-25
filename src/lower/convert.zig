@@ -11,7 +11,7 @@ pub fn convert(ctx: *Context, node: u32, from: Value, to: types.Id) Error!Value 
     if (target.kind == .void) return .{ .type = to };
     const value = from.value orelse return ctx.fail(node, "a void value is used");
     if (ctx.isRecord(to)) {
-        if (from.type != to) return ctx.fail(node, "incompatible struct or union");
+        if (!ctx.types.same(from.type, to)) return ctx.fail(node, "incompatible struct or union");
         return from;
     }
     const source = ctx.types.get(from.type);

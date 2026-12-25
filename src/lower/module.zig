@@ -79,8 +79,9 @@ fn fileDeclaration(ctx: *Context, node: u32) Error!void {
         declared.type = try declarations.attributed(ctx, item, declared.type);
         const id = declared.name orelse return ctx.fail(item, "a declaration without a name");
         if (specified.typedef) {
-            if (note.alignment > ctx.types.alignment(declared.type)) return ctx.fail(item, "this attribute is not supported yet");
-            try ctx.declare(id, .{ .type = declared.type, .storage = .type_name });
+            var named = declared.type;
+            if (note.alignment > ctx.types.alignment(named)) named = try ctx.types.aligned(ctx.arena, named, note.alignment);
+            try ctx.declare(id, .{ .type = named, .storage = .type_name });
         } else if (ctx.types.get(declared.type).kind == .function) {
             try declareFunction(ctx, id, declared.type, note);
         } else {
@@ -173,6 +174,7 @@ fn definition(ctx: *Context, node: u32) Error!void {
     defer ctx.function = null;
     const body = parts[parts.len - 1];
     function.current = c.ig_builder_current(function.builder);
+    function.entry = function.current;
     try findAddressed(ctx, body, &function);
 
     const scope = ctx.enterScope();
@@ -192,8 +194,10 @@ fn definition(ctx: *Context, node: u32) Error!void {
         }
         try spill(ctx, node, parameter_id, kind, &handle);
     }
+    const start = try control.newBlock(ctx, node);
+    control.at(ctx, start);
     try statement.statement(ctx, body);
-    try finish(ctx, node);
+    try finish(ctx, node, start);
     try ctx.leaveScope(scope);
 }
 
@@ -208,7 +212,7 @@ fn spill(ctx: *Context, node: u32, id: Id, kind: types.Id, handle: **c.ig_var) E
     try ctx.declare(id, .{ .type = kind, .storage = .{ .local = address } });
 }
 
-fn finish(ctx: *Context, node: u32) Error!void {
+fn finish(ctx: *Context, node: u32, start: *c.ig_block) Error!void {
     const function = ctx.function.?;
     if (!function.terminated) {
         // NOTE: falling off the end of `main` returns zero, elsewhere the value is left unspecified.
@@ -225,6 +229,8 @@ fn finish(ctx: *Context, node: u32) Error!void {
         try ctx.succeed(node, c.ig_builder_ret(function.builder, value));
     }
     try statement.finishDispatch(ctx, node);
+    control.at(ctx, function.entry.?);
+    try control.jump(ctx, node, start);
     var labels = function.labels.keyIterator();
     while (labels.next()) |label| {
         if (!function.defined_labels.contains(label.*)) return ctx.fail(node, "undefined label");

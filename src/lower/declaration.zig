@@ -34,6 +34,7 @@ const Words = struct {
     char: u8 = 0,
     short: u8 = 0,
     int: u8 = 0,
+    int128: u8 = 0,
     long: u8 = 0,
     signed: u8 = 0,
     unsigned: u8 = 0,
@@ -44,6 +45,7 @@ const Words = struct {
         if (self.float > 0) return types.float_type;
         if (self.double > 0) return if (self.long > 0) types.long_double else types.double_type;
         if (self.boolean > 0) return types.bool_type;
+        if (self.int128 > 0) return if (unsigned) types.unsigned_int128 else types.int128;
         if (self.char > 0) {
             if (unsigned) return types.unsigned_char;
             return if (self.signed > 0) types.signed_char else types.char_type;
@@ -119,7 +121,9 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
                     words.double += 1;
                 } else if (std.mem.indexOf(u8, text, "omplex") != null) {
                     return ctx.fail(node, "complex numbers are not supported yet");
-                } else if (std.mem.indexOf(u8, text, "thread") != null or std.mem.eql(u8, text, "__int128")) {
+                } else if (std.mem.eql(u8, text, "__int128")) {
+                    words.int128 += 1;
+                } else if (std.mem.indexOf(u8, text, "thread") != null) {
                     return ctx.fail(node, "unsupported specifier");
                 }
             },
@@ -137,6 +141,8 @@ fn builtinType(ctx: *const Context, name: []const u8) ?types.Id {
         .{ "__float80", types.long_double },
     };
     if (std.mem.eql(u8, name, "__builtin_va_list")) return ctx.va_list;
+    if (std.mem.eql(u8, name, "__int128_t")) return types.int128;
+    if (std.mem.eql(u8, name, "__uint128_t")) return types.unsigned_int128;
     for (known) |entry| {
         if (std.mem.eql(u8, name, entry[0])) return entry[1];
     }

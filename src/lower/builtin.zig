@@ -15,21 +15,133 @@ fn list(ctx: *Context, node: u32) Error!*c.ig_value {
     return value.value.?;
 }
 
-fn swapBytes(ctx: *Context, node: u32, argument: u32, kind: types.Id) Error!Value {
+fn argument(ctx: *Context, node: u32, kind: types.Id) Error!*c.ig_value {
+    const value = try expression.convert(ctx, node, try expression.rvalue(ctx, node), kind);
+    return value.value.?;
+}
+
+fn swapBytes(ctx: *Context, node: u32, operand: u32, kind: types.Id) Error!Value {
+    const value = try argument(ctx, operand, kind);
+    return .{ .type = kind, .value = try ctx.check(node, c.ig_byteswap(ctx.function.?.builder, value)) };
+}
+
+const Count = enum { set, leading, trailing };
+
+// NOTE: leading and trailing zeros are counted as the bits set in a mask that covers them.
+fn countBits(ctx: *Context, node: u32, operand: u32, kind: types.Id, count: Count) Error!Value {
     const b = ctx.function.?.builder;
-    const value = try expression.convert(ctx, node, try expression.rvalue(ctx, argument), kind);
+    var value = try argument(ctx, operand, kind);
     const ty = try ctx.irType(node, kind);
-    const bytes: u64 = ctx.types.size(kind).?;
-    var result = try ctx.check(node, c.ig_const_int(b, ty, 0));
-    for (0..bytes) |index| {
-        const from = try ctx.check(node, c.ig_const_int(b, ty, @intCast(index * 8)));
-        const to = try ctx.check(node, c.ig_const_int(b, ty, @intCast((bytes - 1 - index) * 8)));
-        const mask = try ctx.check(node, c.ig_const_int(b, ty, 0xff));
-        var byte = try ctx.check(node, c.ig_lshr(b, value.value, from, 0));
-        byte = try ctx.check(node, c.ig_and(b, byte, mask, 0));
-        result = try ctx.check(node, c.ig_or(b, result, try ctx.check(node, c.ig_shl(b, byte, to, 0)), 0));
+    const bits = ctx.types.get(kind).bits;
+    const ones = try ctx.check(node, c.ig_const_int(b, ty, -1));
+    switch (count) {
+        .set => {},
+        .leading => {
+            var shift: u16 = 1;
+            while (shift < bits) : (shift *= 2) {
+                const amount = try ctx.check(node, c.ig_const_int(b, ty, shift));
+                value = try ctx.check(node, c.ig_or(b, value, try ctx.check(node, c.ig_lshr(b, value, amount, 0)), 0));
+            }
+            value = try ctx.check(node, c.ig_xor(b, value, ones, 0));
+        },
+        .trailing => {
+            const below = try ctx.check(node, c.ig_add(b, value, ones, 0));
+            value = try ctx.check(node, c.ig_and(b, try ctx.check(node, c.ig_xor(b, value, ones, 0)), below, 0));
+        },
     }
-    return .{ .type = kind, .value = result };
+    const result = Value{ .type = kind, .value = try ctx.check(node, c.ig_popcount(b, value)) };
+    return expression.convert(ctx, node, result, types.int_type);
+}
+
+const Checked = enum { add, sub, mul };
+
+fn overflow(ctx: *Context, node: u32, arguments: []const u32, operation: Checked) Error!Value {
+    const b = ctx.function.?.builder;
+    const left = try expression.rvalue(ctx, arguments[0]);
+    const right = try expression.rvalue(ctx, arguments[1]);
+    const out = try expression.rvalue(ctx, arguments[2]);
+    const pointer = ctx.types.get(out.type);
+    if (pointer.kind != .pointer or !ctx.types.isInteger(pointer.child)) return ctx.fail(node, "not a pointer to an integer");
+
+    const kind = pointer.child;
+    const target = ctx.types.get(kind);
+    // TODO: operands the result type cannot hold need the sum computed wider.
+    for ([_]Value{ left, right }, arguments[0..2]) |operand, source| {
+        const found = ctx.types.get(operand.type);
+        const narrower = found.signed == target.signed and found.bits <= target.bits;
+        const small = if (constant.evaluate(ctx, source)) |known| known.value >= 0 else |err| switch (err) {
+            error.CompileFailed => false,
+            else => return err,
+        };
+        if (!ctx.types.isInteger(operand.type) or !(narrower or small)) {
+            return ctx.fail(node, "mixed types in an overflow builtin are not supported yet");
+        }
+    }
+    const x = (try expression.convert(ctx, node, left, kind)).value;
+    const y = (try expression.convert(ctx, node, right, kind)).value;
+    const signed = target.signed;
+    const pair = switch (operation) {
+        .add => if (signed) c.ig_add_ovf_s(b, x, y) else c.ig_add_ovf_u(b, x, y),
+        .sub => if (signed) c.ig_sub_ovf_s(b, x, y) else c.ig_sub_ovf_u(b, x, y),
+        .mul => if (signed) c.ig_mul_ovf_s(b, x, y) else c.ig_mul_ovf_u(b, x, y),
+    };
+    const result = try ctx.check(node, c.ig_extract(b, try ctx.check(node, pair), 0));
+    _ = try expression.write(ctx, node, .{ .type = kind, .target = .{ .address = out.value.? } }, .{ .type = kind, .value = result });
+    const flag = try ctx.check(node, c.ig_extract(b, pair, 1));
+    const ty = try ctx.irType(node, types.bool_type);
+    return .{ .type = types.bool_type, .value = try ctx.check(node, c.ig_zext(b, flag, ty)) };
+}
+
+// NOTE: the C11 orders in gcc's numbering, of which `consume` is treated as `acquire`.
+fn ordering(ctx: *Context, node: u32) Error!c.ig_ordering {
+    const orders = [_]c.ig_ordering{
+        c.IG_ORDERING_RELAXED, c.IG_ORDERING_ACQUIRE, c.IG_ORDERING_ACQUIRE,
+        c.IG_ORDERING_RELEASE, c.IG_ORDERING_ACQ_REL, c.IG_ORDERING_SEQ_CST,
+    };
+    const found = constant.evaluate(ctx, node) catch |err| switch (err) {
+        error.CompileFailed => return c.IG_ORDERING_SEQ_CST,
+        else => return err,
+    };
+    if (found.value < 0 or found.value >= orders.len) return ctx.fail(node, "invalid memory order");
+    return orders[@intCast(found.value)];
+}
+
+const Target = struct {
+    address: *c.ig_value,
+    type: types.Id,
+};
+
+fn atomicTarget(ctx: *Context, node: u32) Error!Target {
+    const value = try expression.rvalue(ctx, node);
+    const pointer = ctx.types.get(value.type);
+    if (pointer.kind != .pointer or !ctx.types.isScalar(pointer.child)) return ctx.fail(node, "not a pointer to a scalar");
+    return .{ .address = value.value.?, .type = pointer.child };
+}
+
+fn atomic(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) Error!?Value {
+    const b = ctx.function.?.builder;
+    const eql = std.mem.eql;
+    if (eql(u8, name, "__sync_synchronize")) {
+        _ = try ctx.check(node, c.ig_fence(b, c.IG_ORDERING_SEQ_CST));
+        return .{ .type = types.void_type };
+    }
+    if (eql(u8, name, "__atomic_load_n") and arguments.len == 2) {
+        const target = try atomicTarget(ctx, arguments[0]);
+        const order = try ordering(ctx, arguments[1]);
+        const size = ctx.types.alignment(target.type);
+        const ty = try ctx.irType(node, target.type);
+        const value = try ctx.check(node, c.ig_atomic_load(b, ty, target.address, order, size));
+        return .{ .type = target.type, .value = value };
+    }
+    if (eql(u8, name, "__atomic_store_n") and arguments.len == 3) {
+        const target = try atomicTarget(ctx, arguments[0]);
+        const value = try argument(ctx, arguments[1], target.type);
+        const order = try ordering(ctx, arguments[2]);
+        const size = ctx.types.alignment(target.type);
+        _ = try ctx.check(node, c.ig_atomic_store(b, target.address, value, order, size));
+        return .{ .type = types.void_type };
+    }
+    return null;
 }
 
 fn floatingConstant(ctx: *Context, node: u32, kind: types.Id, value: f64) Error!Value {
@@ -39,6 +151,7 @@ fn floatingConstant(ctx: *Context, node: u32, kind: types.Id, value: f64) Error!
 
 // NOTE: null when the name is not a builtin that is handled here.
 pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) Error!?Value {
+    if (try atomic(ctx, node, name, arguments)) |result| return result;
     if (!std.mem.startsWith(u8, name, "__builtin_")) return null;
     const rest = name["__builtin_".len..];
     const eql = std.mem.eql;
@@ -76,6 +189,22 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
         };
         return try expression.integer(ctx, node, types.int_type, @intFromBool(folded));
     }
+    const counts = [_]struct { []const u8, types.Id, Count }{
+        .{ "popcount", types.unsigned_int, .set },         .{ "popcountl", types.unsigned_long, .set },
+        .{ "popcountll", types.unsigned_long_long, .set }, .{ "clz", types.unsigned_int, .leading },
+        .{ "clzl", types.unsigned_long, .leading },        .{ "clzll", types.unsigned_long_long, .leading },
+        .{ "ctz", types.unsigned_int, .trailing },         .{ "ctzl", types.unsigned_long, .trailing },
+        .{ "ctzll", types.unsigned_long_long, .trailing },
+    };
+    for (counts) |entry| {
+        if (eql(u8, rest, entry[0])) return try countBits(ctx, node, arguments[0], entry[1], entry[2]);
+    }
+    if (arguments.len == 3) {
+        if (eql(u8, rest, "add_overflow")) return try overflow(ctx, node, arguments, .add);
+        if (eql(u8, rest, "sub_overflow")) return try overflow(ctx, node, arguments, .sub);
+        if (eql(u8, rest, "mul_overflow")) return try overflow(ctx, node, arguments, .mul);
+    }
+    if (eql(u8, rest, "prefetch")) return none;
     if (eql(u8, rest, "bswap16")) return try swapBytes(ctx, node, arguments[0], types.unsigned_short);
     if (eql(u8, rest, "bswap32")) return try swapBytes(ctx, node, arguments[0], types.unsigned_int);
     if (eql(u8, rest, "bswap64")) return try swapBytes(ctx, node, arguments[0], types.unsigned_long);

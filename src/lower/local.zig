@@ -5,6 +5,7 @@ const types = @import("../sema/types.zig");
 const declarations = @import("declaration.zig");
 const expression = @import("expression.zig");
 const global = @import("global.zig");
+const control = @import("control.zig");
 const literal = @import("literal.zig");
 
 const Context = context.Context;
@@ -52,10 +53,8 @@ fn variable(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id, 
         return;
     }
 
-    const byte = try ctx.irType(node, types.char_type);
-    const length = try expression.integer(ctx, node, types.long_type, @intCast(@max(size, 1)));
     const alignment = @max(ctx.types.alignment(kind), (try ctx.note(node)).alignment);
-    const address = try ctx.check(node, c.ig_alloca(function.builder, byte, length.value, alignment));
+    const address = try control.allocate(ctx, node, size, alignment);
     try ctx.declare(id, .{ .type = kind, .storage = .{ .local = address } });
     if (initial) |found| try initialize(ctx, found, kind, address);
 }
@@ -67,10 +66,7 @@ pub fn compoundLiteral(ctx: *Context, node: u32) Error!context.Place {
     if (ctx.function == null) return ctx.fail(node, "this compound literal is not supported yet");
     const size = ctx.types.size(kind) orelse return ctx.fail(node, "an object of incomplete type");
 
-    const byte = try ctx.irType(node, types.char_type);
-    const length = try expression.integer(ctx, node, types.long_type, @intCast(@max(size, 1)));
-    const builder = ctx.function.?.builder;
-    const address = try ctx.check(node, c.ig_alloca(builder, byte, length.value, ctx.types.alignment(kind)));
+    const address = try control.allocate(ctx, node, size, ctx.types.alignment(kind));
     try initialize(ctx, parts[1], kind, address);
     return .{ .type = kind, .target = .{ .address = address } };
 }

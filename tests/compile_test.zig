@@ -44,6 +44,13 @@ test "static addresses, computed goto, sizeof expressions and compound literals 
     try compiles("int f(int n) { static void *at[] = {&&one, &&two}; int r = 0; goto *at[n & 1]; one: r = 1; goto *at[1]; two: return r + sizeof(n + 1L) + sizeof((int[]){1, 2}) + _Generic(n, int: 1, default: 2); }");
 }
 
+test "gcc extensions that system headers and SQLite use are accepted" {
+    try compiles("typedef __signed__ __int128 s128 __attribute__((aligned(16))); struct s { s128 v; }; int f(void) { return sizeof(struct s); }");
+    try compiles("typedef struct { void *p[4]; } buf __attribute__((__aligned__)); buf b; int f(void) { buf c = b; return sizeof c; }");
+    try compiles("long f(long *p, long v) { __sync_synchronize(); __atomic_store_n(p, v, __ATOMIC_RELEASE); long r; if (__builtin_add_overflow(v, 1, &r)) return 0; return r + __atomic_load_n(p, 2) + __builtin_clzll(v) + __builtin_ctz(v) + __builtin_bswap32(v); }");
+    try compiles("int f(int n) { switch (n) { int a[2]; case 0: a[0] = 1; return a[0]; case 1: a[1] = 2; return a[1]; } if (n) goto in; { int b[3]; in: b[0] = n; return b[0]; } }");
+}
+
 test "what is not supported yet is reported, not compiled" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
