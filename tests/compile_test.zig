@@ -65,6 +65,12 @@ test "packing pragmas change the layout" {
     try compiles("#pragma pack(push, 1)\nstruct a { char c; int x; };\n#pragma pack(pop)\nstruct b { char c; int x; };\nint a[sizeof(struct a) == 5 ? 1 : -1]; int b[sizeof(struct b) == 8 ? 1 : -1];");
 }
 
+test "variable length arrays are sized where they are declared" {
+    try compiles("int f(int n) { int a[n], g[n][n + 1]; typedef int row[n]; row r; g[0][0] = a[0] = r[0] = 1; return sizeof a + sizeof g[0] + sizeof(int[n * 2]) + (&g[1] - g); }");
+    try compiles("int f(int n) { int s = 0; while (n--) { char b[n + 1]; b[n] = 1; if (n == 3) continue; if (n == 1) break; s += b[n]; } switch (s) { case 0: { int q[s + 1]; q[0] = 1; s = q[0]; break; } } return s; }");
+    try compiles("void g(int n, int a[n]); void f(int n) { int a[n]; g(n, a); }");
+}
+
 test "what is not supported yet is reported, not compiled" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();

@@ -59,6 +59,9 @@ pub const Place = struct {
 };
 
 pub const Loop = struct {
+    // NOTE: how many stack marks are held outside what `break` and `continue` leave.
+    exit_depth: usize = 0,
+    next_depth: usize = 0,
     exit: *c.ig_block,
     // NOTE: null inside a `switch` that is not itself inside a loop.
     next: ?*c.ig_block,
@@ -90,9 +93,12 @@ pub const Function = struct {
     entry: ?*c.ig_block = null,
     // NOTE: every `goto *` jumps here, so that the switch over labels is emitted once.
     dispatch: ?Dispatch = null,
-    defined_labels: std.AutoHashMapUnmanaged(Id, void) = .empty,
+    // NOTE: with how many stack marks were held where each label is.
+    defined_labels: std.AutoHashMapUnmanaged(Id, usize) = .empty,
     addressed: std.AutoHashMapUnmanaged(Id, void) = .empty,
     loop: ?Loop = null,
+    // NOTE: the stack as it was before each variable length array in a scope that is still open.
+    stack_marks: std.ArrayList(*c.ig_value) = .empty,
     switching: ?*Switch = null,
     // NOTE: whether the current block already ends in a jump or return.
     terminated: bool = false,
@@ -103,6 +109,8 @@ pub const Context = struct {
     arena: std.mem.Allocator,
     tree: *const ast.Ast,
     tokens: []const Token,
+    // NOTE: the variables holding the lengths of variable length arrays.
+    lengths: std.ArrayList(*c.ig_var) = .empty,
     packing: []const @import("../pp/pack.zig").Change = &.{},
     names: *const Identifiers,
     context: *c.ig_context,

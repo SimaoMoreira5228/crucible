@@ -5,6 +5,7 @@ const types = @import("../sema/types.zig");
 const constant = @import("constant.zig");
 const expression = @import("expression.zig");
 const control = @import("control.zig");
+const variable_array = @import("variable_array.zig");
 const local = @import("local.zig");
 
 const Context = context.Context;
@@ -24,9 +25,12 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
             const outer = function.scope;
             function.scope = scope;
             defer function.scope = outer;
+            const depth = function.stack_marks.items.len;
             for (try ctx.children(node)) |child| {
                 try statement(ctx, child);
             }
+            try variable_array.release(ctx, node, depth);
+            function.stack_marks.shrinkRetainingCapacity(depth);
             try ctx.leaveScope(scope);
         },
         .declaration => try local.declaration(ctx, node),
@@ -36,17 +40,24 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
         .@"return" => try returnStatement(ctx, node),
         .@"if" => try ifStatement(ctx, node),
         .@"while", .do_while, .@"for" => try loop(ctx, node),
-        .@"break" => try control.jump(ctx, node, (function.loop orelse return ctx.fail(node, "break outside a loop")).exit),
+        .@"break" => {
+            const found = function.loop orelse return ctx.fail(node, "break outside a loop");
+            try variable_array.release(ctx, node, found.exit_depth);
+            try control.jump(ctx, node, found.exit);
+        },
         .@"continue" => {
-            const target = if (function.loop) |found| found.next else null;
-            try control.jump(ctx, node, target orelse return ctx.fail(node, "continue outside a loop"));
+            const found = function.loop orelse return ctx.fail(node, "continue outside a loop");
+            const target = found.next orelse return ctx.fail(node, "continue outside a loop");
+            try variable_array.release(ctx, node, found.next_depth);
+            try control.jump(ctx, node, target);
         },
         .@"switch" => try switchStatement(ctx, node),
         .case, .default => try caseLabel(ctx, node),
         .label => {
             const id = ctx.token(node).id;
             const target = try labelBlock(ctx, node, id);
-            if ((try function.defined_labels.fetchPut(ctx.arena, id, {})) != null) return ctx.fail(node, "duplicate label");
+            const depth = function.stack_marks.items.len;
+            if ((try function.defined_labels.fetchPut(ctx.arena, id, depth)) != null) return ctx.fail(node, "duplicate label");
             try control.jump(ctx, node, target);
             control.at(ctx, target);
             for (try ctx.children(node)) |child| {
@@ -55,8 +66,10 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
         },
         .computed_goto => try computedGoto(ctx, node),
         .goto => {
-            const name = (try ctx.children(node))[0];
-            try control.jump(ctx, node, try labelBlock(ctx, node, ctx.token(name).id));
+            const id = ctx.token((try ctx.children(node))[0]).id;
+            // NOTE: a loop made of `goto` must not keep the arrays of each turn.
+            if (function.defined_labels.get(id)) |depth| try variable_array.release(ctx, node, depth);
+            try control.jump(ctx, node, try labelBlock(ctx, node, id));
         },
         else => return ctx.fail(node, "this statement is not supported yet"),
     }
@@ -229,7 +242,9 @@ fn loop(ctx: *Context, node: u32) Error!void {
     }
 
     const outer = function.loop;
-    function.loop = .{ .exit = exit, .next = next };
+    // TODO: a forward or computed `goto` out of a scope leaves its variable length arrays allocated.
+    const depth = function.stack_marks.items.len;
+    function.loop = .{ .exit = exit, .next = next, .exit_depth = depth, .next_depth = depth };
     control.at(ctx, inside);
     try statement(ctx, body);
     try control.jump(ctx, node, next);
@@ -259,7 +274,12 @@ fn switchStatement(ctx: *Context, node: u32) Error!void {
     const outer_switch = function.switching;
     const outer_loop = function.loop;
     function.switching = &cases;
-    function.loop = .{ .exit = exit, .next = if (outer_loop) |found| found.next else null };
+    function.loop = .{
+        .exit = exit,
+        .next = if (outer_loop) |found| found.next else null,
+        .exit_depth = function.stack_marks.items.len,
+        .next_depth = if (outer_loop) |found| found.next_depth else 0,
+    };
     control.at(ctx, try control.newBlock(ctx, node));
     try statement(ctx, parts[1]);
     try control.jump(ctx, node, exit);

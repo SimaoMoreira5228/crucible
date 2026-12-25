@@ -3,6 +3,7 @@ const c = @import("ingot");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const expression = @import("expression.zig");
+const variable_array = @import("variable_array.zig");
 const control = @import("control.zig");
 const conversion = @import("convert.zig");
 
@@ -97,8 +98,8 @@ fn compare(ctx: *Context, node: u32, predicate: c_int, x: *c.ig_value, y: *c.ig_
     return .{ .type = types.int_type, .value = try ctx.check(node, c.ig_zext(builder, bit, ty)) };
 }
 
-fn elementSize(ctx: *Context, node: u32, pointer: types.Id) Error!u64 {
-    return ctx.types.size(ctx.types.get(pointer).child) orelse ctx.fail(node, "arithmetic on an incomplete type");
+fn elementSize(ctx: *Context, node: u32, pointer: types.Id) Error!*c.ig_value {
+    return variable_array.size(ctx, node, ctx.types.get(pointer).child);
 }
 
 fn pointerOperator(ctx: *Context, node: u32, text: []const u8, left: Value, right: Value) Error!Value {
@@ -119,16 +120,15 @@ fn pointerOperator(ctx: *Context, node: u32, text: []const u8, left: Value, righ
         const x = try expression.convert(ctx, node, left, types.long_type);
         const y = try expression.convert(ctx, node, right, types.long_type);
         const difference = try ctx.check(node, c.ig_sub(builder, x.value, y.value, 0));
-        const size = try expression.integer(ctx, node, types.long_type, @intCast(try elementSize(ctx, node, left.type)));
-        return .{ .type = types.long_type, .value = try ctx.check(node, c.ig_sdiv(builder, difference, size.value, 0)) };
+        const size = try elementSize(ctx, node, left.type);
+        return .{ .type = types.long_type, .value = try ctx.check(node, c.ig_sdiv(builder, difference, size, 0)) };
     }
 
     const pointer = if (a.kind == .pointer) left else right;
     const count = if (a.kind == .pointer) right else left;
     if (!ctx.types.isInteger(count.type) or (subtracting and a.kind != .pointer)) return ctx.fail(node, "invalid operands");
     var amount = (try expression.convert(ctx, node, count, types.long_type)).value.?;
-    const size = try expression.integer(ctx, node, types.long_type, @intCast(try elementSize(ctx, node, pointer.type)));
-    amount = try ctx.check(node, c.ig_mul(builder, amount, size.value, 0));
+    amount = try ctx.check(node, c.ig_mul(builder, amount, try elementSize(ctx, node, pointer.type), 0));
     if (subtracting) {
         const zero = try expression.integer(ctx, node, types.long_type, 0);
         amount = try ctx.check(node, c.ig_sub(builder, zero.value, amount, 0));

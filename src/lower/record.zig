@@ -127,7 +127,8 @@ fn addMember(
 ) Error!void {
     const found = ctx.types.get(kind);
     // NOTE: a flexible array member takes no room.
-    const flexible = found.kind == .array and found.count == null;
+    const flexible = found.kind == .array and found.count == null and found.length == null;
+    if (found.length != null) return ctx.fail(node, "variable length members are not supported");
     const size = if (flexible) 0 else ctx.types.size(kind) orelse return ctx.fail(node, "a member of incomplete type");
     const bits: ?types.Bits = if (width) |some| .{ .shift = 0, .width = some } else null;
     try fields.append(ctx.arena, .{ .name = name, .type = kind, .offset = 0, .bits = bits });

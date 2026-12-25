@@ -3,6 +3,7 @@ const c = @import("ingot");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const constant = @import("constant.zig");
+const variable_array = @import("variable_array.zig");
 const record = @import("record.zig");
 const expression = @import("expression.zig");
 const Id = @import("../lex/identifiers.zig").Id;
@@ -224,15 +225,41 @@ pub fn declarator(ctx: *Context, node: u32, base: types.Id) Error!Declared {
     return inner;
 }
 
+fn hasEffects(ctx: *const Context, node: u32) bool {
+    switch (ctx.tag(node)) {
+        .call, .assign, .postfix => return true,
+        .unary => {
+            const text = ctx.token(node).text;
+            if (std.mem.eql(u8, text, "++") or std.mem.eql(u8, text, "--")) return true;
+        },
+        else => {},
+    }
+    var children = ctx.tree.children(node);
+    while (children.next()) |child| {
+        if (hasEffects(ctx, child)) return true;
+    }
+    return false;
+}
+
 fn array(ctx: *Context, node: u32, element: types.Id) Error!types.Id {
-    if (ctx.types.size(element) == null) return ctx.fail(node, "array of an incomplete type");
+    const variable = variable_array.isVariable(ctx, element);
+    if (ctx.types.size(element) == null and !variable) return ctx.fail(node, "array of an incomplete type");
     var count: ?u64 = null;
     for (try ctx.children(node)) |child| {
         if (ctx.tag(child) == .specifier) continue;
-        const size = try constant.evaluate(ctx, child);
+        const size = constant.evaluate(ctx, child) catch |err| switch (err) {
+            error.CompileFailed => {
+                // NOTE: a parameter's outermost length is dropped when it becomes a pointer.
+                if (ctx.function == null and !hasEffects(ctx, child)) continue;
+                if (ctx.function == null) return ctx.fail(child, "a parameter size with side effects is not supported");
+                return variable_array.declare(ctx, child, element, null);
+            },
+            else => return err,
+        };
         if (size.value < 0) return ctx.fail(node, "negative array size");
         count = @intCast(size.value);
     }
+    if (variable) return variable_array.declare(ctx, node, element, count orelse return ctx.fail(node, "array of an incomplete type"));
     return ctx.types.add(ctx.arena, .{ .kind = .array, .child = element, .count = count });
 }
 

@@ -6,6 +6,7 @@ const declarations = @import("declaration.zig");
 const expression = @import("expression.zig");
 const global = @import("global.zig");
 const control = @import("control.zig");
+const variable_array = @import("variable_array.zig");
 const literal = @import("literal.zig");
 
 const Context = context.Context;
@@ -40,6 +41,12 @@ pub fn declaration(ctx: *Context, node: u32) Error!void {
 fn variable(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id, declared: types.Id, initial: ?u32) Error!void {
     const function = ctx.function.?;
     var kind = declared;
+    if (variable_array.isVariable(ctx, kind)) {
+        if (initial != null) return ctx.fail(node, "a variable length array cannot be initialized");
+        const alignment = @max(ctx.types.alignment(kind), (try ctx.note(node)).alignment);
+        const address = try variable_array.allocate(ctx, node, kind, alignment);
+        return ctx.declare(id, .{ .type = kind, .storage = .{ .local = address } });
+    }
     if (initial) |found| kind = try global.completeArray(ctx, found, kind);
     const size = ctx.types.size(kind) orelse return ctx.fail(node, "a variable of incomplete type");
 

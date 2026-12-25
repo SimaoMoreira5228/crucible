@@ -46,6 +46,8 @@ pub const Type = struct {
     child: Id = 0,
     // NOTE: null for an array whose length is not yet known.
     count: ?u64 = null,
+    // NOTE: for a variable length array, the variable that holds its length.
+    length: ?u32 = null,
     parameters: []const Id = &.{},
     record: ?*Record = null,
     // NOTE: what an `aligned` typedef asks for.

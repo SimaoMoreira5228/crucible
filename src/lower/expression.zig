@@ -13,6 +13,7 @@ const bitfield = @import("bitfield.zig");
 const builtin = @import("builtin.zig");
 const statement = @import("statement.zig");
 const control = @import("control.zig");
+const variable_array = @import("variable_array.zig");
 const local = @import("local.zig");
 const Id = @import("../lex/identifiers.zig").Id;
 
@@ -254,6 +255,18 @@ pub fn rvalue(ctx: *Context, node: u32) Error!Value {
             return integer(ctx, node, found.type, found.value);
         },
         .size_of, .align_of => {
+            if (ctx.tag(node) == .size_of) {
+                const operand = (try ctx.children(node))[0];
+                const named = ctx.tag(operand) == .type_name;
+                const kind = if (named) try declaration.typeName(ctx, operand) else try typeOf(ctx, operand);
+                if (variable_array.isVariable(ctx, kind)) {
+                    return .{ .type = types.unsigned_long, .value = try variable_array.size(ctx, node, kind) };
+                }
+                if (named) {
+                    const known = ctx.types.size(kind) orelse return ctx.fail(node, "incomplete type");
+                    return integer(ctx, node, types.unsigned_long, @intCast(known));
+                }
+            }
             const found = try constant.evaluate(ctx, node);
             return integer(ctx, node, found.type, found.value);
         },
