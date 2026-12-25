@@ -10,7 +10,19 @@ pub fn main(init: std.process.Init) !void {
     const words = try arena.alloc([]const u8, all.len);
     for (all, words) |from, *to| to.* = from;
 
-    const arguments = try Arguments.parse(arena, words[1..]);
+    const parsed = try Arguments.parse(arena, words[1..]);
+    const arguments = switch (parsed) {
+        .parsed => |arguments| arguments,
+        .failed => |failure| {
+            const reason: []const u8 = switch (failure.reason) {
+                .missing_value => "requires a value",
+                .invalid_value => "has an invalid value",
+                .unsupported => "is not supported",
+            };
+            std.debug.print("crucible: option '{s}' {s}\n", .{ failure.option, reason });
+            std.process.exit(1);
+        },
+    };
     if (arguments.version) {
         // NOTE: configure scripts read this from the standard output.
         try std.Io.File.stdout().writeStreamingAll(init.io, "crucible, a C compiler on INGOT\n");

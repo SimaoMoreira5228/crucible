@@ -8,6 +8,16 @@ pub const Dependencies = enum {
     beside,
 };
 
+pub const ParseFailure = struct {
+    option: []const u8,
+    reason: enum { missing_value, invalid_value, unsupported },
+};
+
+pub const ParseResult = union(enum) {
+    parsed: Arguments,
+    failed: ParseFailure,
+};
+
 pub const Arguments = struct {
     inputs: std.ArrayList([]const u8) = .empty,
     // NOTE: objects, archives and libraries, handed to the linker in order.
@@ -109,7 +119,7 @@ pub const Arguments = struct {
         return true;
     }
 
-    pub fn parse(arena: std.mem.Allocator, args: []const []const u8) !Arguments {
+    pub fn parse(arena: std.mem.Allocator, args: []const []const u8) !ParseResult {
         var result = Arguments{};
         var index: usize = 0;
         while (index < args.len) : (index += 1) {
@@ -121,18 +131,38 @@ pub const Arguments = struct {
             }
 
             if (try result.word(arena, argument)) continue;
-            if (try result.valued(arena, args, &index)) continue;
-            switch (argument[1]) {
-                'c' => result.compile_only = true,
-                'E' => result.preprocess_only = true,
-                'O' => result.optimization = if (argument.len == 2) 1 else switch (argument[2]) {
-                    '0'...'3' => argument[2] - '0',
-                    else => 2,
-                },
-                // NOTE: warning and dialect options are accepted and ignored.
-                else => {},
+            const takes_value = result.valued(arena, args, &index) catch |err| {
+                if (err == error.MissingValue) {
+                    return .{ .failed = .{ .option = argument, .reason = .missing_value } };
+                }
+                return err;
+            };
+            if (takes_value) continue;
+
+            if (std.mem.eql(u8, argument, "-c")) {
+                result.compile_only = true;
+            } else if (std.mem.eql(u8, argument, "-E")) {
+                result.preprocess_only = true;
+            } else if (argument[1] == 'O') {
+                if (argument.len == 2) {
+                    result.optimization = 1;
+                } else if (argument.len == 3 and argument[2] >= '0' and argument[2] <= '3') {
+                    result.optimization = argument[2] - '0';
+                } else {
+                    return .{ .failed = .{ .option = argument, .reason = .invalid_value } };
+                }
+            } else if (std.mem.startsWith(u8, argument, "-W") and
+                !oneOf(argument, &.{ "-Werror", "-Wfatal-errors", "-Wno-error" }) and
+                !std.mem.startsWith(u8, argument, "-Werror=") and
+                !std.mem.startsWith(u8, argument, "-Wno-error="))
+            {
+                continue;
+            } else if (oneOf(argument, &.{ "-pipe", "-w" })) {
+                continue;
+            } else {
+                return .{ .failed = .{ .option = argument, .reason = .unsupported } };
             }
         }
-        return result;
+        return .{ .parsed = result };
     }
 };
