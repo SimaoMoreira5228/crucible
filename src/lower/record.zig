@@ -97,7 +97,7 @@ fn define(ctx: *Context, node: u32, record: *types.Record, parts: []const u32) E
         members.items.len,
         flags,
         note.alignment,
-        0,
+        ctx.packAlignment(node),
         offsets.ptr,
         &size,
         &alignment,

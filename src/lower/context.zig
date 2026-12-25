@@ -103,6 +103,7 @@ pub const Context = struct {
     arena: std.mem.Allocator,
     tree: *const ast.Ast,
     tokens: []const Token,
+    packing: []const @import("../pp/pack.zig").Change = &.{},
     names: *const Identifiers,
     context: *c.ig_context,
     module: *c.ig_module,
@@ -141,6 +142,17 @@ pub const Context = struct {
 
     pub fn token(self: *const Context, node: u32) Token {
         return self.tokens[self.tree.nodes.items(.token)[node]];
+    }
+
+    // NOTE: what `#pragma pack` asks for where `node` is written.
+    pub fn packAlignment(self: *const Context, node: u32) u32 {
+        const position = self.tree.nodes.items(.token)[node];
+        var alignment: u32 = 0;
+        for (self.packing) |change| {
+            if (change.position > position) break;
+            alignment = change.alignment;
+        }
+        return alignment;
     }
 
     pub fn children(self: *Context, node: u32) Error![]const u32 {

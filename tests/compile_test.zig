@@ -61,11 +61,14 @@ test "old style C, gcc builtins and odd widths are accepted" {
     try compiles("void g(long a, long b, long c, long d, long e, long f, long h, ...) { } void f(void) { g(1, 2, 3, 4, 5, 6, 7, 8); }");
 }
 
+test "packing pragmas change the layout" {
+    try compiles("#pragma pack(push, 1)\nstruct a { char c; int x; };\n#pragma pack(pop)\nstruct b { char c; int x; };\nint a[sizeof(struct a) == 5 ? 1 : -1]; int b[sizeof(struct b) == 8 ? 1 : -1];");
+}
+
 test "what is not supported yet is reported, not compiled" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const sources = [_][]const u8{
-        "#pragma pack(1)\nstruct s { char c; int x; } v;",
         "long double f(long double x) { return x; }",
         "_Complex double z;",
         "struct s { int x; } v; int f(void) { return v.y; }",

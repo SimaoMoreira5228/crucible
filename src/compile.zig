@@ -1,4 +1,5 @@
 const std = @import("std");
+const pack = @import("pp/pack.zig");
 const c = @import("ingot");
 const Preprocessor = @import("pp/preprocessor.zig").Preprocessor;
 const Options = @import("pp/preprocessor.zig").Options;
@@ -49,11 +50,8 @@ pub fn compile(
         if (token.kind == .end) break;
         try tokens.append(arena, token);
     }
-    for (pp.pragmas.items) |pragma| {
-        if (pragma.tokens.len > 0 and std.mem.eql(u8, pragma.tokens[0].text, "pack")) {
-            return at(&pp, pragma.tokens[0].file, pragma.tokens[0].line, "#pragma pack is not supported yet");
-        }
-    }
+    var packing: std.ArrayList(pack.Change) = .empty;
+    if (try pack.changes(arena, &pp, &packing)) |bad| return at(&pp, bad.file, bad.line, "unsupported #pragma pack");
     var parser = try Parser.init(gpa, arena, &pp.identifiers, tokens.items);
     const tree = parser.parse() catch return at(&pp, parser.diagnostic.file, parser.diagnostic.line, parser.diagnostic.message);
 
@@ -63,6 +61,7 @@ pub fn compile(
         .arena = arena,
         .tree = &tree,
         .tokens = tokens.items,
+        .packing = packing.items,
         .names = &pp.identifiers,
         .context = ig,
         .module = c.ig_module_new(ig, "crucible") orelse return error.OutOfMemory,
