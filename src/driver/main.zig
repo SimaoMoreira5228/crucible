@@ -50,7 +50,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (arguments.preprocess_only or arguments.dependencies == .instead) {
         for (arguments.inputs.items) |path| {
-            if (!try preprocessOne(init.gpa, arena, init.io, path, options, system, arguments)) std.process.exit(1);
+            if (!try preprocessOne(init.gpa, init.io, path, options, system, arguments)) std.process.exit(1);
         }
         return;
     }
@@ -132,13 +132,15 @@ fn emitText(io: std.Io, output: ?[]const u8, text: []const u8) !void {
 
 fn preprocessOne(
     gpa: std.mem.Allocator,
-    arena: std.mem.Allocator,
     io: std.Io,
     path: []const u8,
     options: crucible.Options,
     system: toolchain.Toolchain,
     arguments: Arguments,
 ) !bool {
+    var unit: std.heap.ArenaAllocator = .init(gpa);
+    defer unit.deinit();
+    const arena = unit.allocator();
     var includes: std.ArrayList([]const u8) = .empty;
     const settings = crucible.Settings{ .emit = .preprocessed, .includes = &includes };
     const text = try run(gpa, arena, io, path, options, settings) orelse return false;
