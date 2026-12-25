@@ -1,0 +1,99 @@
+const c = @import("ingot");
+const context = @import("context.zig");
+const types = @import("../sema/types.zig");
+const expression = @import("expression.zig");
+
+const Context = context.Context;
+const Error = context.Error;
+const Value = context.Value;
+
+pub fn newBlock(ctx: *Context, node: u32) Error!*c.ig_block {
+    const function = ctx.function.?;
+    const block = try ctx.check(node, c.ig_block_new(function.builder));
+    try function.blocks.append(ctx.arena, block);
+    return block;
+}
+
+pub fn jump(ctx: *Context, node: u32, target: *c.ig_block) Error!void {
+    const function = ctx.function.?;
+    if (function.terminated) return;
+    try ctx.succeed(node, c.ig_builder_br(function.builder, target));
+    function.terminated = true;
+}
+
+pub fn branch(ctx: *Context, node: u32, bit: *c.ig_value, then: *c.ig_block, otherwise: *c.ig_block) Error!void {
+    const function = ctx.function.?;
+    try ctx.succeed(node, c.ig_builder_brif(function.builder, bit, then, otherwise));
+    function.terminated = true;
+}
+
+pub fn at(ctx: *Context, block: *c.ig_block) void {
+    const function = ctx.function.?;
+    c.ig_builder_at(function.builder, block);
+    function.terminated = false;
+}
+
+// NOTE: a value chosen by control flow travels through a variable, which SSA construction turns into a
+// block parameter.
+pub fn shortCircuit(ctx: *Context, node: u32, parts: []const u32) Error!Value {
+    const builder = ctx.function.?.builder;
+    const is_and = ctx.token(node).text[0] == '&';
+    const result = try ctx.check(node, c.ig_builder_var(builder, try ctx.irType(node, types.int_type)));
+    const first = try expression.integer(ctx, node, types.int_type, @intFromBool(!is_and));
+    try ctx.succeed(node, c.ig_builder_def(builder, result, first.value));
+
+    const rest = try newBlock(ctx, node);
+    const done = try newBlock(ctx, node);
+    const left = try expression.condition(ctx, parts[0]);
+    try branch(ctx, node, left, if (is_and) rest else done, if (is_and) done else rest);
+
+    at(ctx, rest);
+    const right = try expression.condition(ctx, parts[1]);
+    const widened = try ctx.check(node, c.ig_zext(builder, right, try ctx.irType(node, types.int_type)));
+    try ctx.succeed(node, c.ig_builder_def(builder, result, widened));
+    try jump(ctx, node, done);
+
+    at(ctx, done);
+    return .{ .type = types.int_type, .value = try ctx.check(node, c.ig_builder_use(builder, result)) };
+}
+
+pub fn select(ctx: *Context, node: u32, parts: []const u32) Error!Value {
+    const builder = ctx.function.?.builder;
+    const then = try newBlock(ctx, node);
+    const otherwise = try newBlock(ctx, node);
+    const done = try newBlock(ctx, node);
+    try branch(ctx, node, try expression.condition(ctx, parts[0]), then, otherwise);
+
+    at(ctx, then);
+    const first = try expression.rvalue(ctx, parts[1]);
+    // NOTE: the type depends on both arms, so the first is converted once the second is known.
+    const then_end = try newBlock(ctx, node);
+    try jump(ctx, node, then_end);
+
+    at(ctx, otherwise);
+    const second = try expression.rvalue(ctx, parts[2]);
+    var kind = first.type;
+    if (ctx.types.isInteger(first.type) and ctx.types.isInteger(second.type)) {
+        kind = ctx.types.common(first.type, second.type);
+    } else if (ctx.types.get(second.type).kind == .pointer) {
+        kind = second.type;
+    }
+    const result = if (kind == types.void_type)
+        null
+    else
+        try ctx.check(node, c.ig_builder_var(builder, try ctx.irType(node, kind)));
+    if (result) |variable| {
+        try ctx.succeed(node, c.ig_builder_def(builder, variable, (try expression.convert(ctx, node, second, kind)).value));
+    }
+    try jump(ctx, node, done);
+
+    at(ctx, then_end);
+    if (result) |variable| {
+        try ctx.succeed(node, c.ig_builder_def(builder, variable, (try expression.convert(ctx, node, first, kind)).value));
+    }
+    try jump(ctx, node, done);
+
+    at(ctx, done);
+    if (result) |variable| return .{ .type = kind, .value = try ctx.check(node, c.ig_builder_use(builder, variable)) };
+    return .{ .type = types.void_type };
+}

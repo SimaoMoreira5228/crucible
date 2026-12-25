@@ -1,0 +1,158 @@
+const std = @import("std");
+const c = @import("ingot");
+const Token = @import("../pp/token.zig").Token;
+const Identifiers = @import("../lex/identifiers.zig").Identifiers;
+const Id = @import("../lex/identifiers.zig").Id;
+const ast = @import("../parse/ast.zig");
+const types = @import("../sema/types.zig");
+
+pub const Error = error{ CompileFailed, OutOfMemory };
+
+pub const Diagnostic = struct {
+    line: u32 = 0,
+    message: []const u8 = "",
+};
+
+pub const Storage = union(enum) {
+    // NOTE: a local whose address is never taken, kept in SSA form.
+    variable: *c.ig_var,
+    local: *c.ig_value,
+    global: *c.ig_global,
+    function,
+    type_name,
+    constant: i64,
+};
+
+pub const Symbol = struct {
+    type: types.Id,
+    storage: Storage,
+};
+
+const Shadowed = struct {
+    id: Id,
+    symbol: ?Symbol,
+};
+
+pub const Value = struct {
+    type: types.Id,
+    // NOTE: null only for an expression of type `void`.
+    value: ?*c.ig_value = null,
+};
+
+pub const Place = struct {
+    type: types.Id,
+    target: union(enum) {
+        variable: *c.ig_var,
+        address: *c.ig_value,
+    },
+};
+
+pub const Loop = struct {
+    exit: *c.ig_block,
+    // NOTE: null inside a `switch` that is not itself inside a loop.
+    next: ?*c.ig_block,
+};
+
+pub const Switch = struct {
+    selector: types.Id,
+    values: std.ArrayList(u64) = .empty,
+    blocks: std.ArrayList(*c.ig_block) = .empty,
+    fallback: ?*c.ig_block = null,
+};
+
+pub const Function = struct {
+    builder: *c.ig_builder,
+    result: types.Id,
+    // NOTE: sealed only at the end, when every predecessor is known.
+    blocks: std.ArrayList(*c.ig_block) = .empty,
+    labels: std.AutoHashMapUnmanaged(Id, *c.ig_block) = .empty,
+    defined_labels: std.AutoHashMapUnmanaged(Id, void) = .empty,
+    addressed: std.AutoHashMapUnmanaged(Id, void) = .empty,
+    loop: ?Loop = null,
+    switching: ?*Switch = null,
+    // NOTE: whether the current block already ends in a jump or return.
+    terminated: bool = false,
+};
+
+pub const Context = struct {
+    arena: std.mem.Allocator,
+    tree: *const ast.Ast,
+    tokens: []const Token,
+    names: *const Identifiers,
+    context: *c.ig_context,
+    module: *c.ig_module,
+    types: types.Table,
+    symbols: std.AutoHashMapUnmanaged(Id, Symbol) = .empty,
+    shadowed: std.ArrayList(Shadowed) = .empty,
+    function: ?*Function = null,
+    strings: u32 = 0,
+    diagnostic: Diagnostic = .{},
+
+    pub fn fail(self: *Context, node: u32, message: []const u8) Error {
+        const index = self.tree.nodes.items(.token)[node];
+        const line = if (index < self.tokens.len) self.tokens[index].line else 0;
+        self.diagnostic = .{ .line = line, .message = message };
+        return error.CompileFailed;
+    }
+
+    pub fn tag(self: *const Context, node: u32) ast.Tag {
+        return self.tree.nodes.items(.tag)[node];
+    }
+
+    pub fn token(self: *const Context, node: u32) Token {
+        return self.tokens[self.tree.nodes.items(.token)[node]];
+    }
+
+    pub fn children(self: *Context, node: u32) Error![]const u32 {
+        var count: usize = 0;
+        var counting = self.tree.children(node);
+        while (counting.next()) |_| count += 1;
+
+        const result = try self.arena.alloc(u32, count);
+        var each = self.tree.children(node);
+        while (each.next()) |child| {
+            count -= 1;
+            result[count] = child;
+        }
+        return result;
+    }
+
+    pub fn declare(self: *Context, id: Id, symbol: Symbol) Error!void {
+        try self.shadowed.append(self.arena, .{ .id = id, .symbol = self.symbols.get(id) });
+        try self.symbols.put(self.arena, id, symbol);
+    }
+
+    pub fn enterScope(self: *const Context) usize {
+        return self.shadowed.items.len;
+    }
+
+    pub fn leaveScope(self: *Context, mark: usize) Error!void {
+        while (self.shadowed.items.len > mark) {
+            const entry = self.shadowed.pop().?;
+            if (entry.symbol) |symbol| {
+                try self.symbols.put(self.arena, entry.id, symbol);
+            } else {
+                _ = self.symbols.remove(entry.id);
+            }
+        }
+    }
+
+    pub fn irType(self: *Context, node: u32, id: types.Id) Error!*c.ig_type {
+        const value = self.types.get(id);
+        const result = switch (value.kind) {
+            .void => c.ig_type_void(self.context),
+            .boolean, .integer => c.ig_type_int(self.context, value.bits),
+            .pointer, .function, .array => c.ig_type_ptr(self.context),
+        };
+        return result orelse self.fail(node, "out of types");
+    }
+
+    // NOTE: the builder returns null when it rejects an instruction, which is a bug in the lowering.
+    pub fn check(self: *Context, node: u32, value: anytype) Error!@typeInfo(@TypeOf(value)).optional.child {
+        return value orelse self.fail(node, "internal error: INGOT rejected an instruction");
+    }
+
+    pub fn succeed(self: *Context, node: u32, status: anytype) Error!void {
+        if (status != c.IG_OK) return self.fail(node, "internal error: INGOT rejected an instruction");
+    }
+};

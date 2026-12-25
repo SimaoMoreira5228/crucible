@@ -1,0 +1,122 @@
+const std = @import("std");
+
+pub const Id = u32;
+
+pub const Kind = enum {
+    void,
+    boolean,
+    integer,
+    pointer,
+    array,
+    function,
+};
+
+pub const Type = struct {
+    kind: Kind,
+    bits: u16 = 0,
+    signed: bool = false,
+    // NOTE: what a pointer points to, what an array holds or what a function returns.
+    child: Id = 0,
+    // NOTE: null for an array whose length is not yet known.
+    count: ?u64 = null,
+    parameters: []const Id = &.{},
+    variadic: bool = false,
+    // NOTE: a function declared with `()`, whose calls are not checked.
+    unprototyped: bool = false,
+};
+
+pub const void_type: Id = 0;
+pub const bool_type: Id = 1;
+pub const char_type: Id = 2;
+pub const signed_char: Id = 3;
+pub const unsigned_char: Id = 4;
+pub const short_type: Id = 5;
+pub const unsigned_short: Id = 6;
+pub const int_type: Id = 7;
+pub const unsigned_int: Id = 8;
+pub const long_type: Id = 9;
+pub const unsigned_long: Id = 10;
+pub const long_long: Id = 11;
+pub const unsigned_long_long: Id = 12;
+
+// NOTE: the LP64 sizes, with a signed plain `char` as on x86-64.
+const basic = [_]Type{
+    .{ .kind = .void },
+    .{ .kind = .boolean, .bits = 8 },
+    .{ .kind = .integer, .bits = 8, .signed = true },
+    .{ .kind = .integer, .bits = 8, .signed = true },
+    .{ .kind = .integer, .bits = 8 },
+    .{ .kind = .integer, .bits = 16, .signed = true },
+    .{ .kind = .integer, .bits = 16 },
+    .{ .kind = .integer, .bits = 32, .signed = true },
+    .{ .kind = .integer, .bits = 32 },
+    .{ .kind = .integer, .bits = 64, .signed = true },
+    .{ .kind = .integer, .bits = 64 },
+    .{ .kind = .integer, .bits = 64, .signed = true },
+    .{ .kind = .integer, .bits = 64 },
+};
+
+pub const Table = struct {
+    entries: std.ArrayList(Type) = .empty,
+
+    pub fn init(arena: std.mem.Allocator) !Table {
+        var self = Table{};
+        try self.entries.appendSlice(arena, &basic);
+        return self;
+    }
+
+    pub fn get(self: *const Table, id: Id) Type {
+        return self.entries.items[id];
+    }
+
+    pub fn add(self: *Table, arena: std.mem.Allocator, value: Type) !Id {
+        try self.entries.append(arena, value);
+        return @intCast(self.entries.items.len - 1);
+    }
+
+    pub fn pointer(self: *Table, arena: std.mem.Allocator, child: Id) !Id {
+        return self.add(arena, .{ .kind = .pointer, .bits = 64, .child = child });
+    }
+
+    pub fn isInteger(self: *const Table, id: Id) bool {
+        const kind = self.get(id).kind;
+        return kind == .integer or kind == .boolean;
+    }
+
+    pub fn isScalar(self: *const Table, id: Id) bool {
+        return self.isInteger(id) or self.get(id).kind == .pointer;
+    }
+
+    // NOTE: null for an incomplete or function type, and `void` counts as one byte, as GNU C has it.
+    pub fn size(self: *const Table, id: Id) ?u64 {
+        const value = self.get(id);
+        return switch (value.kind) {
+            .void => 1,
+            .boolean, .integer, .pointer => value.bits / 8,
+            .array => std.math.mul(u64, value.count orelse return null, self.size(value.child) orelse return null) catch null,
+            .function => null,
+        };
+    }
+
+    pub fn alignment(self: *const Table, id: Id) u32 {
+        const value = self.get(id);
+        if (value.kind == .array) return self.alignment(value.child);
+        return @intCast(self.size(id) orelse 1);
+    }
+
+    pub fn promote(self: *const Table, id: Id) Id {
+        const value = self.get(id);
+        if (!self.isInteger(id) or value.bits >= 32) return id;
+        return int_type;
+    }
+
+    pub fn common(self: *const Table, a: Id, b: Id) Id {
+        const left = self.promote(a);
+        const right = self.promote(b);
+        const x = self.get(left);
+        const y = self.get(right);
+        if (x.bits != y.bits) return if (x.bits > y.bits) left else right;
+        if (x.signed == y.signed) return @max(left, right);
+        return if (x.signed) right else left;
+    }
+};

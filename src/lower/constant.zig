@@ -1,0 +1,122 @@
+const std = @import("std");
+const context = @import("context.zig");
+const types = @import("../sema/types.zig");
+const declaration = @import("declaration.zig");
+const literal = @import("literal.zig");
+
+const Context = context.Context;
+const Error = context.Error;
+
+pub const Constant = struct {
+    value: i64,
+    type: types.Id,
+};
+
+pub fn fit(ctx: *const Context, type_id: types.Id, value: i64) i64 {
+    const found = ctx.types.get(type_id);
+    if (found.kind == .boolean) return @intFromBool(value != 0);
+    if (found.bits == 0 or found.bits >= 64) return value;
+    const shift: u6 = @intCast(64 - found.bits);
+    const high = value << shift;
+    if (found.signed) return high >> shift;
+    return @bitCast(@as(u64, @bitCast(high)) >> shift);
+}
+
+pub fn evaluate(ctx: *Context, node: u32) Error!Constant {
+    switch (ctx.tag(node)) {
+        .number, .character => return literal.integer(ctx, node),
+        .identifier => {
+            const symbol = ctx.symbols.get(ctx.token(node).id) orelse return ctx.fail(node, "undeclared name");
+            if (symbol.storage != .constant) return ctx.fail(node, "not a constant expression");
+            return .{ .value = symbol.storage.constant, .type = types.int_type };
+        },
+        .size_of, .align_of => {
+            const operand = (try ctx.children(node))[0];
+            if (ctx.tag(operand) != .type_name) return ctx.fail(node, "sizeof an expression is not a constant yet");
+            const kind = try declaration.typeName(ctx, operand);
+            const size = ctx.types.size(kind) orelse return ctx.fail(node, "incomplete type");
+            const value = if (ctx.tag(node) == .size_of) size else ctx.types.alignment(kind);
+            return .{ .value = @intCast(value), .type = types.unsigned_long };
+        },
+        .cast => {
+            const parts = try ctx.children(node);
+            const kind = try declaration.typeName(ctx, parts[0]);
+            if (!ctx.types.isInteger(kind)) return ctx.fail(node, "not an integer constant expression");
+            return .{ .value = fit(ctx, kind, (try evaluate(ctx, parts[1])).value), .type = kind };
+        },
+        .unary => {
+            const operand = try evaluate(ctx, (try ctx.children(node))[0]);
+            const kind = ctx.types.promote(operand.type);
+            const text = ctx.token(node).text;
+            if (std.mem.eql(u8, text, "-")) return .{ .value = fit(ctx, kind, 0 -% operand.value), .type = kind };
+            if (std.mem.eql(u8, text, "~")) return .{ .value = fit(ctx, kind, ~operand.value), .type = kind };
+            if (std.mem.eql(u8, text, "+")) return .{ .value = operand.value, .type = kind };
+            if (std.mem.eql(u8, text, "!")) return .{ .value = @intFromBool(operand.value == 0), .type = types.int_type };
+            return ctx.fail(node, "not a constant expression");
+        },
+        .conditional => {
+            const parts = try ctx.children(node);
+            const condition = try evaluate(ctx, parts[0]);
+            if (parts.len != 3) return ctx.fail(node, "not a constant expression");
+            return evaluate(ctx, if (condition.value != 0) parts[1] else parts[2]);
+        },
+        .binary => return binary(ctx, node),
+        else => return ctx.fail(node, "not a constant expression"),
+    }
+}
+
+fn binary(ctx: *Context, node: u32) Error!Constant {
+    const parts = try ctx.children(node);
+    const left = try evaluate(ctx, parts[0]);
+    const text = ctx.token(node).text;
+    const truth = struct {
+        fn of(value: bool) Constant {
+            return .{ .value = @intFromBool(value), .type = types.int_type };
+        }
+    }.of;
+    if (std.mem.eql(u8, text, "&&")) return truth(left.value != 0 and (try evaluate(ctx, parts[1])).value != 0);
+    if (std.mem.eql(u8, text, "||")) return truth(left.value != 0 or (try evaluate(ctx, parts[1])).value != 0);
+
+    const right = try evaluate(ctx, parts[1]);
+    const shifting = std.mem.eql(u8, text, "<<") or std.mem.eql(u8, text, ">>");
+    const kind = if (shifting) ctx.types.promote(left.type) else ctx.types.common(left.type, right.type);
+    const signed = ctx.types.get(kind).signed;
+    const a = fit(ctx, kind, left.value);
+    const b = if (shifting) right.value else fit(ctx, kind, right.value);
+    const ua: u64 = @bitCast(a);
+    const ub: u64 = @bitCast(b);
+
+    if (std.mem.eql(u8, text, "==")) return truth(a == b);
+    if (std.mem.eql(u8, text, "!=")) return truth(a != b);
+    if (std.mem.eql(u8, text, "<")) return truth(if (signed) a < b else ua < ub);
+    if (std.mem.eql(u8, text, ">")) return truth(if (signed) a > b else ua > ub);
+    if (std.mem.eql(u8, text, "<=")) return truth(if (signed) a <= b else ua <= ub);
+    if (std.mem.eql(u8, text, ">=")) return truth(if (signed) a >= b else ua >= ub);
+
+    var value: i64 = 0;
+    if (std.mem.eql(u8, text, "<<")) {
+        value = a << @truncate(ub);
+    } else if (std.mem.eql(u8, text, ">>")) {
+        value = if (signed) a >> @truncate(ub) else @bitCast(ua >> @truncate(ub));
+    } else switch (text[0]) {
+        '+' => value = a +% b,
+        '-' => value = a -% b,
+        '*' => value = a *% b,
+        '&' => value = a & b,
+        '|' => value = a | b,
+        '^' => value = a ^ b,
+        '/', '%' => {
+            if (b == 0) return ctx.fail(node, "division by zero in a constant expression");
+            const quotient = text[0] == '/';
+            if (!signed) {
+                value = @bitCast(if (quotient) ua / ub else ua % ub);
+            } else if (b == -1) {
+                value = if (quotient) 0 -% a else 0;
+            } else {
+                value = if (quotient) @divTrunc(a, b) else @rem(a, b);
+            }
+        },
+        else => return ctx.fail(node, "not a constant expression"),
+    }
+    return .{ .value = fit(ctx, kind, value), .type = kind };
+}

@@ -1,0 +1,217 @@
+const std = @import("std");
+const c = @import("ingot");
+const context = @import("context.zig");
+const types = @import("../sema/types.zig");
+const constant = @import("constant.zig");
+const expression = @import("expression.zig");
+const control = @import("control.zig");
+const local = @import("local.zig");
+
+const Context = context.Context;
+const Error = context.Error;
+
+pub fn statement(ctx: *Context, node: u32) Error!void {
+    const function = ctx.function.?;
+    switch (ctx.tag(node)) {
+        .label, .case, .default, .case_range => {},
+        // NOTE: code after a jump goes into a block of its own, which nothing reaches unless it holds a label.
+        else => if (function.terminated) control.at(ctx, try control.newBlock(ctx, node)),
+    }
+
+    switch (ctx.tag(node)) {
+        .compound => {
+            const scope = ctx.enterScope();
+            for (try ctx.children(node)) |child| {
+                try statement(ctx, child);
+            }
+            try ctx.leaveScope(scope);
+        },
+        .declaration => try local.declaration(ctx, node),
+        .static_assert, .empty_statement => {},
+        .expression_statement => _ = try expression.rvalue(ctx, (try ctx.children(node))[0]),
+        .@"return" => try returnStatement(ctx, node),
+        .@"if" => try ifStatement(ctx, node),
+        .@"while", .do_while, .@"for" => try loop(ctx, node),
+        .@"break" => try control.jump(ctx, node, (function.loop orelse return ctx.fail(node, "break outside a loop")).exit),
+        .@"continue" => {
+            const target = if (function.loop) |found| found.next else null;
+            try control.jump(ctx, node, target orelse return ctx.fail(node, "continue outside a loop"));
+        },
+        .@"switch" => try switchStatement(ctx, node),
+        .case, .default => try caseLabel(ctx, node),
+        .label => {
+            const id = ctx.token(node).id;
+            const target = try labelBlock(ctx, node, id);
+            if ((try function.defined_labels.fetchPut(ctx.arena, id, {})) != null) return ctx.fail(node, "duplicate label");
+            try control.jump(ctx, node, target);
+            control.at(ctx, target);
+            for (try ctx.children(node)) |child| {
+                try statement(ctx, child);
+            }
+        },
+        .goto => {
+            const name = (try ctx.children(node))[0];
+            try control.jump(ctx, node, try labelBlock(ctx, node, ctx.token(name).id));
+        },
+        else => return ctx.fail(node, "this statement is not supported yet"),
+    }
+}
+
+fn labelBlock(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id) Error!*c.ig_block {
+    const entry = try ctx.function.?.labels.getOrPut(ctx.arena, id);
+    if (!entry.found_existing) entry.value_ptr.* = try control.newBlock(ctx, node);
+    return entry.value_ptr.*;
+}
+
+fn returnStatement(ctx: *Context, node: u32) Error!void {
+    const function = ctx.function.?;
+    const parts = try ctx.children(node);
+    var value: ?*c.ig_value = null;
+    if (parts.len > 0) {
+        const found = try expression.rvalue(ctx, parts[0]);
+        if (function.result != types.void_type) {
+            value = (try expression.convert(ctx, node, found, function.result)).value;
+        }
+    } else if (function.result != types.void_type) {
+        return ctx.fail(node, "return without a value");
+    }
+    try ctx.succeed(node, c.ig_builder_ret(function.builder, value));
+    function.terminated = true;
+}
+
+fn ifStatement(ctx: *Context, node: u32) Error!void {
+    const parts = try ctx.children(node);
+    const then = try control.newBlock(ctx, node);
+    const done = try control.newBlock(ctx, node);
+    const otherwise = if (parts.len > 2) try control.newBlock(ctx, node) else done;
+    try control.branch(ctx, node, try expression.condition(ctx, parts[0]), then, otherwise);
+
+    control.at(ctx, then);
+    try statement(ctx, parts[1]);
+    try control.jump(ctx, node, done);
+    if (parts.len > 2) {
+        control.at(ctx, otherwise);
+        try statement(ctx, parts[2]);
+        try control.jump(ctx, node, done);
+    }
+    control.at(ctx, done);
+}
+
+fn loop(ctx: *Context, node: u32) Error!void {
+    const function = ctx.function.?;
+    const parts = try ctx.children(node);
+    const kind = ctx.tag(node);
+    const scope = ctx.enterScope();
+
+    var test_node: ?u32 = null;
+    var step: ?u32 = null;
+    var body = parts[1];
+    switch (kind) {
+        .@"while" => test_node = parts[0],
+        .do_while => {
+            body = parts[0];
+            test_node = parts[1];
+        },
+        else => {
+            if (ctx.tag(parts[0]) == .declaration) {
+                try local.declaration(ctx, parts[0]);
+            } else if (ctx.tag(parts[0]) != .for_omitted) {
+                _ = try expression.rvalue(ctx, parts[0]);
+            }
+            if (ctx.tag(parts[1]) != .for_omitted) test_node = parts[1];
+            if (ctx.tag(parts[2]) != .for_omitted) step = parts[2];
+            body = parts[3];
+        },
+    }
+
+    const header = try control.newBlock(ctx, node);
+    const inside = try control.newBlock(ctx, node);
+    const next = try control.newBlock(ctx, node);
+    const exit = try control.newBlock(ctx, node);
+    try control.jump(ctx, node, if (kind == .do_while) inside else header);
+
+    control.at(ctx, header);
+    if (test_node) |found| {
+        try control.branch(ctx, node, try expression.condition(ctx, found), inside, exit);
+    } else {
+        try control.jump(ctx, node, inside);
+    }
+
+    const outer = function.loop;
+    function.loop = .{ .exit = exit, .next = next };
+    control.at(ctx, inside);
+    try statement(ctx, body);
+    try control.jump(ctx, node, next);
+    function.loop = outer;
+
+    control.at(ctx, next);
+    if (step) |found| _ = try expression.rvalue(ctx, found);
+    try control.jump(ctx, node, header);
+
+    control.at(ctx, exit);
+    try ctx.leaveScope(scope);
+}
+
+fn switchStatement(ctx: *Context, node: u32) Error!void {
+    const function = ctx.function.?;
+    const parts = try ctx.children(node);
+    var selector = try expression.rvalue(ctx, parts[0]);
+    if (!ctx.types.isInteger(selector.type)) return ctx.fail(node, "switch needs an integer");
+    selector = try expression.convert(ctx, node, selector, ctx.types.promote(selector.type));
+
+    // NOTE: the cases are only known after the body, so the dispatch is emitted last.
+    const dispatch = try control.newBlock(ctx, node);
+    const exit = try control.newBlock(ctx, node);
+    try control.jump(ctx, node, dispatch);
+
+    var cases = context.Switch{ .selector = selector.type };
+    const outer_switch = function.switching;
+    const outer_loop = function.loop;
+    function.switching = &cases;
+    function.loop = .{ .exit = exit, .next = if (outer_loop) |found| found.next else null };
+    control.at(ctx, try control.newBlock(ctx, node));
+    try statement(ctx, parts[1]);
+    try control.jump(ctx, node, exit);
+    function.switching = outer_switch;
+    function.loop = outer_loop;
+
+    control.at(ctx, dispatch);
+    try ctx.succeed(node, c.ig_builder_switch(
+        function.builder,
+        selector.value,
+        cases.fallback orelse exit,
+        cases.values.items.ptr,
+        @ptrCast(cases.blocks.items.ptr),
+        cases.values.items.len,
+    ));
+    function.terminated = true;
+    control.at(ctx, exit);
+}
+
+fn caseLabel(ctx: *Context, node: u32) Error!void {
+    const function = ctx.function.?;
+    const cases = function.switching orelse return ctx.fail(node, "case outside a switch");
+    const parts = try ctx.children(node);
+    const block = try control.newBlock(ctx, node);
+    try control.jump(ctx, node, block);
+
+    var body = parts;
+    if (ctx.tag(node) == .case) {
+        const found = try constant.evaluate(ctx, parts[0]);
+        const bits = ctx.types.get(cases.selector).bits;
+        const mask: u64 = if (bits >= 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(bits)) - 1;
+        const value = @as(u64, @bitCast(constant.fit(ctx, cases.selector, found.value))) & mask;
+        if (std.mem.findScalar(u64, cases.values.items, value) != null) return ctx.fail(node, "duplicate case");
+        try cases.values.append(ctx.arena, value);
+        try cases.blocks.append(ctx.arena, block);
+        body = parts[1..];
+    } else {
+        if (cases.fallback != null) return ctx.fail(node, "duplicate default");
+        cases.fallback = block;
+    }
+
+    control.at(ctx, block);
+    for (body) |child| {
+        try statement(ctx, child);
+    }
+}

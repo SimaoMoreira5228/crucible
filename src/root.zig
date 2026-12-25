@@ -8,3 +8,5 @@ pub const Options = @import("pp/preprocessor.zig").Options;
 pub const Parser = @import("parse/parser.zig").Parser;
 pub const ast = @import("parse/ast.zig");
 pub const Token = @import("pp/token.zig").Token;
+pub const compile = @import("compile.zig").compile;
+pub const Result = @import("compile.zig").Result;

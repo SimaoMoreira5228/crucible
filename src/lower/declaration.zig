@@ -1,0 +1,207 @@
+const std = @import("std");
+const c = @import("ingot");
+const context = @import("context.zig");
+const types = @import("../sema/types.zig");
+const constant = @import("constant.zig");
+const Id = @import("../lex/identifiers.zig").Id;
+
+const Context = context.Context;
+const Error = context.Error;
+
+pub const Specified = struct {
+    type: types.Id,
+    typedef: bool = false,
+    static: bool = false,
+    external: bool = false,
+    // NOTE: how many leading children of the declaration were specifiers.
+    count: usize,
+};
+
+pub const Declared = struct {
+    type: types.Id,
+    name: ?Id = null,
+    // NOTE: the parameter names, when the declarator declares a function.
+    parameters: []const ?Id = &.{},
+};
+
+const Words = struct {
+    void: u8 = 0,
+    boolean: u8 = 0,
+    char: u8 = 0,
+    short: u8 = 0,
+    int: u8 = 0,
+    long: u8 = 0,
+    signed: u8 = 0,
+    unsigned: u8 = 0,
+
+    fn resolve(self: Words) types.Id {
+        const unsigned = self.unsigned > 0;
+        if (self.void > 0) return types.void_type;
+        if (self.boolean > 0) return types.bool_type;
+        if (self.char > 0) {
+            if (unsigned) return types.unsigned_char;
+            return if (self.signed > 0) types.signed_char else types.char_type;
+        }
+        if (self.short > 0) return if (unsigned) types.unsigned_short else types.short_type;
+        if (self.long > 1) return if (unsigned) types.unsigned_long_long else types.long_long;
+        if (self.long > 0) return if (unsigned) types.unsigned_long else types.long_type;
+        return if (unsigned) types.unsigned_int else types.int_type;
+    }
+};
+
+fn isSpecifier(ctx: *const Context, node: u32) bool {
+    return switch (ctx.tag(node)) {
+        .specifier, .typedef_name, .typeof, .alignment, .record, .enumeration => true,
+        else => false,
+    };
+}
+
+pub fn specifiers(ctx: *Context, parts: []const u32) Error!Specified {
+    var result = Specified{ .type = types.int_type, .count = 0 };
+    var words = Words{};
+    var named: ?types.Id = null;
+    for (parts) |node| {
+        if (!isSpecifier(ctx, node)) break;
+        result.count += 1;
+        switch (ctx.tag(node)) {
+            .typedef_name => {
+                const symbol = ctx.symbols.get(ctx.token(node).id) orelse return ctx.fail(node, "unsupported built in type");
+                named = symbol.type;
+            },
+            .enumeration => named = try enumeration(ctx, node),
+            .record => return ctx.fail(node, "structures and unions are not supported yet"),
+            .typeof => return ctx.fail(node, "typeof is not supported yet"),
+            .alignment => return ctx.fail(node, "_Alignas is not supported yet"),
+            else => {
+                const text = ctx.token(node).text;
+                if (std.mem.eql(u8, text, "typedef")) {
+                    result.typedef = true;
+                } else if (std.mem.eql(u8, text, "static")) {
+                    result.static = true;
+                } else if (std.mem.eql(u8, text, "extern")) {
+                    result.external = true;
+                } else if (std.mem.eql(u8, text, "void")) {
+                    words.void += 1;
+                } else if (std.mem.eql(u8, text, "_Bool") or std.mem.eql(u8, text, "bool")) {
+                    words.boolean += 1;
+                } else if (std.mem.eql(u8, text, "char")) {
+                    words.char += 1;
+                } else if (std.mem.eql(u8, text, "short")) {
+                    words.short += 1;
+                } else if (std.mem.eql(u8, text, "int")) {
+                    words.int += 1;
+                } else if (std.mem.eql(u8, text, "long")) {
+                    words.long += 1;
+                } else if (std.mem.indexOf(u8, text, "unsigned") != null) {
+                    words.unsigned += 1;
+                } else if (std.mem.indexOf(u8, text, "signed") != null) {
+                    words.signed += 1;
+                } else if (std.mem.eql(u8, text, "float") or std.mem.eql(u8, text, "double")) {
+                    return ctx.fail(node, "floating point is not supported yet");
+                } else if (std.mem.indexOf(u8, text, "thread") != null or std.mem.eql(u8, text, "__int128")) {
+                    return ctx.fail(node, "unsupported specifier");
+                }
+            },
+        }
+    }
+    result.type = named orelse words.resolve();
+    return result;
+}
+
+fn enumeration(ctx: *Context, node: u32) Error!types.Id {
+    var next: i64 = 0;
+    for (try ctx.children(node)) |child| {
+        if (ctx.tag(child) != .enumerator) continue;
+        const inner = try ctx.children(child);
+        if (inner.len > 0) next = (try constant.evaluate(ctx, inner[0])).value;
+        try ctx.declare(ctx.token(child).id, .{ .type = types.int_type, .storage = .{ .constant = next } });
+        next +%= 1;
+    }
+    return types.int_type;
+}
+
+pub fn declarator(ctx: *Context, node: u32, base: types.Id) Error!Declared {
+    const parts = try ctx.children(node);
+    var current = base;
+    var at: usize = 0;
+    while (at < parts.len and ctx.tag(parts[at]) == .pointer) : (at += 1) {
+        current = try ctx.types.pointer(ctx.arena, current);
+    }
+
+    var core: ?u32 = null;
+    if (at < parts.len and (ctx.tag(parts[at]) == .name or ctx.tag(parts[at]) == .declarator)) {
+        core = parts[at];
+        at += 1;
+    }
+
+    var names: []const ?Id = &.{};
+    var suffix = parts.len;
+    while (suffix > at) {
+        suffix -= 1;
+        const part = parts[suffix];
+        if (ctx.tag(part) == .array) {
+            current = try array(ctx, part, current);
+        } else {
+            const found = try parameters(ctx, part, current);
+            current = found.type;
+            names = found.parameters;
+        }
+    }
+
+    const found = core orelse return .{ .type = current, .parameters = names };
+    if (ctx.tag(found) == .name) return .{ .type = current, .name = ctx.token(found).id, .parameters = names };
+    var inner = try declarator(ctx, found, current);
+    if (inner.parameters.len == 0) inner.parameters = names;
+    return inner;
+}
+
+fn array(ctx: *Context, node: u32, element: types.Id) Error!types.Id {
+    if (ctx.types.size(element) == null) return ctx.fail(node, "array of an incomplete type");
+    var count: ?u64 = null;
+    for (try ctx.children(node)) |child| {
+        if (ctx.tag(child) == .specifier) continue;
+        const size = try constant.evaluate(ctx, child);
+        if (size.value < 0) return ctx.fail(node, "negative array size");
+        count = @intCast(size.value);
+    }
+    return ctx.types.add(ctx.arena, .{ .kind = .array, .child = element, .count = count });
+}
+
+fn parameters(ctx: *Context, node: u32, result: types.Id) Error!Declared {
+    var kinds: std.ArrayList(types.Id) = .empty;
+    var names: std.ArrayList(?Id) = .empty;
+    var variadic = false;
+    const parts = try ctx.children(node);
+    for (parts) |part| {
+        if (ctx.tag(part) == .variadic) {
+            variadic = true;
+            continue;
+        }
+        if (ctx.tag(part) != .parameter) return ctx.fail(node, "old style parameter lists are not supported yet");
+
+        const inner = try ctx.children(part);
+        const specified = try specifiers(ctx, inner);
+        const declared = try declarator(ctx, inner[specified.count], specified.type);
+        var kind = declared.type;
+        const found = ctx.types.get(kind);
+        if (found.kind == .void and declared.name == null) continue;
+        if (found.kind == .array) kind = try ctx.types.pointer(ctx.arena, found.child);
+        if (found.kind == .function) kind = try ctx.types.pointer(ctx.arena, kind);
+        try kinds.append(ctx.arena, kind);
+        try names.append(ctx.arena, declared.name);
+    }
+    const function = try ctx.types.add(ctx.arena, .{
+        .kind = .function,
+        .child = result,
+        .parameters = kinds.items,
+        .variadic = variadic,
+        .unprototyped = parts.len == 0,
+    });
+    return .{ .type = function, .parameters = names.items };
+}
+
+pub fn typeName(ctx: *Context, node: u32) Error!types.Id {
+    const parts = try ctx.children(node);
+    const specified = try specifiers(ctx, parts);
+    return (try declarator(ctx, parts[specified.count], specified.type)).type;
+}
