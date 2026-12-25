@@ -288,8 +288,8 @@ pub fn define(
     const handle = try ctx.check(node, c.ig_global_new(ctx.module, name.ptr, ty, @intFromBool(attributes.external)));
     const result = context.Global{ .handle = handle, .name = name };
     if (attributes.thread_local) try ctx.succeed(node, c.ig_global_set_thread_local(handle, 1));
-    if (attributes.external) return result;
     if (attributes.weak) try ctx.succeed(node, c.ig_global_set_linkage(handle, c.IG_LINKAGE_WEAK));
+    if (attributes.external) return result;
 
     const alignment = @max(ctx.types.alignment(kind), attributes.alignment);
     try ctx.succeed(node, c.ig_global_set_alignment(handle, alignment));
@@ -326,13 +326,23 @@ pub fn declare(
         if (initial) |found| return constantObject(ctx, id, kind, found);
     }
     const external = specified.external and initial == null;
+    const note = try ctx.note(node);
     // NOTE: a tentative definition completes an `extern` declaration but never replaces a definition.
     if (ctx.function == null and initial == null and ctx.symbols.contains(id)) {
+        if (note.weak) {
+            try ctx.weak.put(ctx.arena, id, node);
+            const previous = ctx.symbols.get(id).?;
+            if (previous.storage == .global) {
+                try ctx.succeed(
+                    node,
+                    c.ig_global_set_linkage(previous.storage.global.handle, c.IG_LINKAGE_WEAK),
+                );
+            }
+        }
         if (external or ctx.defined.contains(id)) return;
     }
     if (ctx.function == null and !external) try ctx.defined.put(ctx.arena, id, {});
 
-    const note = try ctx.note(node);
     var name = try ctx.linkName(id, note);
     if (ctx.function != null and !external) {
         name = try std.fmt.allocPrintSentinel(ctx.arena, "{s}.{d}", .{ name, ctx.strings }, 0);
@@ -342,7 +352,11 @@ pub fn declare(
     const local = specified.static;
     if (note.weak) try ctx.weak.put(ctx.arena, id, node);
     const thread_local = specified.thread_local;
-    const forward = try define(ctx, node, name, kind, .{ .external = true, .thread_local = thread_local }, null);
+    const forward = try define(ctx, node, name, kind, .{
+        .external = true,
+        .thread_local = thread_local,
+        .weak = note.weak,
+    }, null);
     try ctx.declare(id, .{ .type = kind, .storage = .{ .global = forward } });
     if (external) return;
     const weak = ctx.weak.swapRemove(id);

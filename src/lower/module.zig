@@ -41,9 +41,15 @@ pub fn translationUnit(ctx: *Context) Error!void {
         }
     }
 
-    // TODO: using something weak that is defined elsewhere needs an undefined weak symbol.
     for (ctx.weak.keys(), ctx.weak.values()) |id, node| {
-        if (ctx.referenced.contains(id)) return ctx.fail(node, "weak references are not supported yet");
+        if (!ctx.referenced.contains(id)) continue;
+        const symbol = ctx.symbols.get(id) orelse continue;
+        if (symbol.storage != .function) continue;
+
+        const name = symbol.storage.function;
+        const byte = try ctx.irType(node, types.unsigned_char);
+        const global = try ctx.check(node, c.ig_global_new(ctx.module, name.ptr, byte, 1));
+        try ctx.succeed(node, c.ig_global_set_linkage(global, c.IG_LINKAGE_WEAK));
     }
 }
 

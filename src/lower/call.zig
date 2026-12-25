@@ -17,6 +17,9 @@ pub fn address(ctx: *Context, node: u32, symbol: context.Symbol) Error!Value {
     try ctx.referenced.put(ctx.arena, ctx.token(node).id, {});
     const byte = try ctx.irType(node, types.char_type);
     const global = try ctx.check(node, c.ig_global_new(ctx.module, symbol.storage.function.ptr, byte, 1));
+    if (ctx.weak.contains(ctx.token(node).id)) {
+        try ctx.succeed(node, c.ig_global_set_linkage(global, c.IG_LINKAGE_WEAK));
+    }
     const value = try ctx.check(node, c.ig_global_addr(ctx.function.?.builder, global));
     return .{ .type = try ctx.types.pointer(ctx.arena, symbol.type), .value = value };
 }

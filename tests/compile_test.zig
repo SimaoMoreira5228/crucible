@@ -55,6 +55,11 @@ test "generic selection preserves pointed-to qualifiers and enum identity" {
     );
 }
 
+test "referenced weak functions and objects remain undefined weak symbols" {
+    try compiles("extern int optional_data __attribute__((weak)); int read_optional(void) { return optional_data; }");
+    try compiles("extern int optional_call(void) __attribute__((weak)); int call_optional(void) { return optional_call ? optional_call() : 0; }");
+}
+
 test "gcc extensions that system headers and SQLite use are accepted" {
     try compiles("typedef __signed__ __int128 s128 __attribute__((aligned(16))); struct s { s128 v; }; int f(void) { return sizeof(struct s); }");
     try compiles("typedef struct { void *p[4]; } buf __attribute__((__aligned__)); buf b; int f(void) { buf c = b; return sizeof c; }");
