@@ -1,0 +1,71 @@
+#ifndef CRUCIBLE_H
+#define CRUCIBLE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum cr_status {
+    CR_OK = 0,
+    CR_INVALID_ARGUMENT = 1,
+    CR_OUT_OF_MEMORY = 2,
+    CR_COMPILE_ERROR = 3
+} cr_status;
+
+typedef enum cr_emit {
+    CR_EMIT_OBJECT = 0,
+    CR_EMIT_IR = 1,
+    CR_EMIT_PREPROCESSED = 2
+} cr_emit;
+
+enum {
+    CR_FLAG_PIC = 1,
+    CR_FLAG_DEBUG = 2
+};
+
+typedef struct cr_options {
+    uint32_t struct_size;
+    uint32_t abi_version;
+    uint8_t optimization;
+    uint8_t emit;
+    uint16_t flags;
+    const char *const *include_dirs;
+    size_t include_dir_count;
+} cr_options;
+
+typedef struct cr_session cr_session;
+
+typedef struct cr_result {
+    uint8_t *data;
+    size_t data_len;
+    char *diagnostic_path;
+    uint32_t diagnostic_line;
+    char *diagnostic_message;
+} cr_result;
+
+#define CR_ABI_VERSION 1u
+
+cr_status cr_session_create(cr_session **output);
+
+/* Calls using one session must be sequential. */
+cr_status cr_compile(
+    cr_session *session,
+    const char *path,
+    const uint8_t *source,
+    size_t source_len,
+    const cr_options *options,
+    cr_result *output);
+
+void cr_session_destroy(cr_session *session);
+
+/* Destroy a result before reusing its output struct. */
+void cr_result_destroy(cr_result *result);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

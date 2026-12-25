@@ -34,6 +34,38 @@ pub fn build(b: *std.Build) void {
     });
     b.installArtifact(driver);
 
+    const static_capi_mod = b.createModule(.{
+        .root_source_file = b.path("src/capi.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    static_capi_mod.addImport("crucible", crucible_mod);
+    static_capi_mod.addObjectFile(b.graph.cwdRelativePath(library_path));
+    const static_library = b.addLibrary(.{
+        .name = "crucible",
+        .linkage = .static,
+        .root_module = static_capi_mod,
+    });
+    static_library.installHeader(b.path("include/crucible.h"), "crucible.h");
+    b.installArtifact(static_library);
+
+    const shared_capi_mod = b.createModule(.{
+        .root_source_file = b.path("src/capi.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    shared_capi_mod.addImport("crucible", crucible_mod);
+    shared_capi_mod.addObjectFile(b.graph.cwdRelativePath(library_path));
+    const shared_library = b.addLibrary(.{
+        .name = "crucible",
+        .linkage = .dynamic,
+        .root_module = shared_capi_mod,
+    });
+    shared_library.installHeader(b.path("include/crucible.h"), "crucible.h");
+    b.installArtifact(shared_library);
+
     const arguments_mod = b.createModule(.{
         .root_source_file = b.path("src/driver/arguments.zig"),
         .target = target,
@@ -58,4 +90,22 @@ pub fn build(b: *std.Build) void {
         const tests = b.addTest(.{ .root_module = test_mod });
         test_step.dependOn(&b.addRunArtifact(tests).step);
     }
+
+    const capi_test_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    capi_test_mod.addIncludePath(b.path("include"));
+    capi_test_mod.addObjectFile(b.graph.cwdRelativePath(library_path));
+    capi_test_mod.addCSourceFile(.{
+        .file = b.path("tests/capi_test.c"),
+        .flags = &.{ "-std=c11", "-Wall", "-Wextra" },
+    });
+    capi_test_mod.linkLibrary(static_library);
+    const capi_test = b.addExecutable(.{
+        .name = "crucible_capi_test",
+        .root_module = capi_test_mod,
+    });
+    test_step.dependOn(&b.addRunArtifact(capi_test).step);
 }
