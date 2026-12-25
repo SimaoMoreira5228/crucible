@@ -71,6 +71,12 @@ test "variable length arrays are sized where they are declared" {
     try compiles("void g(int n, int a[n]); void f(int n) { int a[n]; g(n, a); }");
 }
 
+// NOTE: the loop leaves a trivial block parameter behind, and its blocks are built out of dominance order.
+test "128 bit integers live through loops and branches" {
+    try compiles("extern float f; int main(void) { __int128 i = f; if (i <= 10) do { ++i; } while (i != 11); return 0; }");
+    try compiles("__int128 f(__int128 x, unsigned n) { __int128 r = 1; for (; n; n--) { r *= x; x *= x; } return r; }");
+}
+
 test "what is not supported yet is reported, not compiled" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
