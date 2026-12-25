@@ -112,9 +112,9 @@ fn lvalueAddress(ctx: *Context, node: u32) Error!Address {
             }
         },
         .string => {
-            const bytes = try literal.string(ctx, node);
-            const made = try expression.stringGlobal(ctx, node, bytes);
-            const kind = try ctx.types.add(ctx.arena, .{ .kind = .array, .child = types.char_type, .count = bytes.len });
+            const text = try literal.string(ctx, node);
+            const made = try expression.stringGlobal(ctx, node, text.bytes, text.width);
+            const kind = try ctx.types.add(ctx.arena, .{ .kind = .array, .child = text.element, .count = text.count() });
             return .{ .symbol = made.name, .type = kind };
         },
         .compound_literal => {

@@ -16,6 +16,11 @@ pub const Specified = struct {
     typedef: bool = false,
     static: bool = false,
     external: bool = false,
+    thread_local: bool = false,
+    // NOTE: the type is that of the initializer.
+    deduced: bool = false,
+    // NOTE: `constexpr`, whose integers are constant expressions.
+    constant: bool = false,
     // NOTE: how many leading children of the declaration were specifiers.
     count: usize,
 };
@@ -74,6 +79,10 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
     var result = Specified{ .type = types.int_type, .count = 0 };
     var words = Words{};
     var named: ?types.Id = null;
+    var qualified_atomic = false;
+    var alignment: u32 = 0;
+    var automatic = false;
+    var deduced = false;
     for (parts) |node| {
         if (!isSpecifier(ctx, node)) break;
         result.count += 1;
@@ -90,8 +99,17 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
             .typeof => {
                 const operand = (try ctx.children(node))[0];
                 named = if (ctx.tag(operand) == .type_name) try typeName(ctx, operand) else try expression.typeOf(ctx, operand);
+                if (std.mem.eql(u8, ctx.token(node).text, "_Atomic")) qualified_atomic = true;
             },
-            .alignment => return ctx.fail(node, "_Alignas is not supported yet"),
+            .alignment => {
+                const operand = (try ctx.children(node))[0];
+                const value: u64 = if (ctx.tag(operand) == .type_name)
+                    ctx.types.alignment(try typeName(ctx, operand))
+                else
+                    @intCast(@max((try constant.evaluate(ctx, operand)).value, 0));
+                if (value > 4096 or (value != 0 and !std.math.isPowerOfTwo(value))) return ctx.fail(node, "invalid alignment");
+                alignment = @max(alignment, @as(u32, @intCast(value)));
+            },
             else => {
                 const text = ctx.token(node).text;
                 if (std.mem.eql(u8, text, "typedef")) {
@@ -124,13 +142,27 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
                     return ctx.fail(node, "complex numbers are not supported yet");
                 } else if (std.mem.eql(u8, text, "__int128")) {
                     words.int128 += 1;
-                } else if (std.mem.indexOf(u8, text, "thread") != null) {
-                    return ctx.fail(node, "unsupported specifier");
+                } else if (std.mem.eql(u8, text, "_Thread_local") or std.mem.eql(u8, text, "__thread") or
+                    std.mem.eql(u8, text, "thread_local"))
+                {
+                    result.thread_local = true;
+                } else if (std.mem.eql(u8, text, "__auto_type")) {
+                    deduced = true;
+                } else if (std.mem.eql(u8, text, "auto")) {
+                    automatic = true;
+                } else if (std.mem.eql(u8, text, "_Atomic")) {
+                    qualified_atomic = true;
+                } else if (std.mem.eql(u8, text, "constexpr")) {
+                    result.constant = true;
                 }
             },
         }
     }
+    // NOTE: C23 `auto` with nothing else to say what the type is takes it from the initializer.
+    result.deduced = deduced or (automatic and named == null and std.meta.eql(words, Words{}));
     result.type = named orelse words.resolve();
+    if (qualified_atomic) result.type = try ctx.types.atomicOf(ctx.arena, result.type);
+    if (alignment > ctx.types.alignment(result.type)) result.type = try ctx.types.aligned(ctx.arena, result.type, alignment);
     return result;
 }
 

@@ -83,3 +83,114 @@ pub fn include(pp: *Preprocessor, tokens: []const Token, line: u32, next: bool) 
     }
     try pp.enterFile(file);
 }
+
+const spellings = blk: {
+    @setEvalBranchQuota(1_000_000);
+    var table: [256][]const u8 = undefined;
+    for (&table, 0..) |*text, value| {
+        text.* = std.fmt.comptimePrint("{d}", .{value});
+    }
+    break :blk table;
+};
+
+fn readResource(pp: *Preprocessor, path: []const u8) Error!?[]const u8 {
+    const bytes = std.Io.Dir.cwd().readFileAlloc(pp.io, path, pp.arena, .limited(max_file_bytes)) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        return null;
+    };
+    try pp.embedded.append(pp.arena, try pp.arena.dupe(u8, path));
+    return bytes;
+}
+
+// NOTE: searched as a header of the same spelling would be.
+fn findResource(pp: *Preprocessor, header: Header) Error!?[]const u8 {
+    if (std.fs.path.isAbsolute(header.name)) return readResource(pp, header.name);
+    if (!header.angled) {
+        const includer = pp.includes.items[pp.includes.items.len - 1].file;
+        const folder = std.fs.path.dirname(includer.path) orelse ".";
+        if (try readResource(pp, try std.fs.path.join(pp.arena, &.{ folder, header.name }))) |found| return found;
+        for (pp.options.quote_directories) |quoted| {
+            if (try readResource(pp, try std.fs.path.join(pp.arena, &.{ quoted, header.name }))) |found| return found;
+        }
+    }
+    for (pp.options.directories) |directory| {
+        if (try readResource(pp, try std.fs.path.join(pp.arena, &.{ directory, header.name }))) |found| return found;
+    }
+    return null;
+}
+
+const Parameters = struct {
+    limit: ?usize = null,
+    prefix: []const Token = &.{},
+    suffix: []const Token = &.{},
+    if_empty: []const Token = &.{},
+};
+
+fn embedParameters(pp: *Preprocessor, tokens: []const Token, line: u32) Error!Parameters {
+    var result = Parameters{};
+    var at: usize = 0;
+    while (at < tokens.len) {
+        const name = std.mem.trim(u8, tokens[at].text, "_");
+        if (at + 1 >= tokens.len or !tokens[at + 1].is(.l_paren)) return pp.fail(line, "bad #embed parameter");
+        var depth: usize = 0;
+        var end = at + 1;
+        while (end < tokens.len) : (end += 1) {
+            if (tokens[end].is(.l_paren)) depth += 1;
+            if (!tokens[end].is(.r_paren)) continue;
+            depth -= 1;
+            if (depth == 0) break;
+        }
+        if (end == tokens.len) return pp.fail(line, "unterminated #embed parameter");
+
+        const value = tokens[at + 2 .. end];
+        if (std.mem.eql(u8, name, "limit")) {
+            const expanded = try expand.expandList(pp, value);
+            if (expanded.len != 1) return pp.fail(line, "bad #embed limit");
+            result.limit = std.fmt.parseInt(usize, expanded[0].text, 0) catch return pp.fail(line, "bad #embed limit");
+        } else if (std.mem.eql(u8, name, "prefix")) {
+            result.prefix = value;
+        } else if (std.mem.eql(u8, name, "suffix")) {
+            result.suffix = value;
+        } else if (std.mem.eql(u8, name, "if_empty")) {
+            result.if_empty = value;
+        } else return pp.fail(line, "unsupported #embed parameter");
+        at = end + 1;
+    }
+    return result;
+}
+
+// NOTE: `#embed` stands for the bytes of a file, written as numbers between commas.
+pub fn embed(pp: *Preprocessor, tokens: []const Token, line: u32) Error!void {
+    if (tokens.len == 0) return pp.fail(line, "missing resource name");
+    var name_end: usize = 1;
+    if (tokens[0].is(.less)) {
+        while (name_end < tokens.len and !tokens[name_end - 1].is(.greater)) : (name_end += 1) {}
+    }
+    const header = try headerName(pp, tokens[0..name_end], line);
+    var bytes = try findResource(pp, header) orelse return pp.fail(line, "resource not found");
+    const parameters = try embedParameters(pp, tokens[name_end..], line);
+    if (parameters.limit) |limit| bytes = bytes[0..@min(limit, bytes.len)];
+
+    var result: std.ArrayList(Token) = .empty;
+    if (bytes.len == 0) {
+        try result.appendSlice(pp.arena, parameters.if_empty);
+    } else {
+        try result.appendSlice(pp.arena, parameters.prefix);
+        for (bytes, 0..) |byte, index| {
+            var token = tokens[0];
+            token.flags = .{ .after_space = true };
+            if (index > 0) {
+                token.kind = .punctuator;
+                token.punctuator = .comma;
+                token.text = ",";
+                try result.append(pp.arena, token);
+            }
+            token.kind = .number;
+            token.punctuator = .none;
+            token.text = spellings[byte];
+            try result.append(pp.arena, token);
+        }
+        try result.appendSlice(pp.arena, parameters.suffix);
+    }
+    try pp.contexts.append(pp.arena, .{ .tokens = result.items });
+}

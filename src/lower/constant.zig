@@ -35,7 +35,7 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Constant {
                 return .{ .value = @intFromBool(truth), .type = types.bool_type };
             };
             if (symbol.storage != .constant) return ctx.fail(node, "not a constant expression");
-            return .{ .value = symbol.storage.constant, .type = types.int_type };
+            return .{ .value = symbol.storage.constant, .type = ctx.types.promote(symbol.type) };
         },
         .size_of, .align_of => {
             const operand = (try ctx.children(node))[0];

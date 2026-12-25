@@ -22,14 +22,30 @@ pub fn declaration(ctx: *Context, node: u32) Error!void {
         const note = try ctx.note(item);
         const inner = try ctx.children(item);
         var declared = try declarations.declarator(ctx, inner[0], specified.type);
+        if (specified.deduced) {
+            if (inner.len < 2 or specified.static or specified.external) {
+                return ctx.fail(item, "a type cannot be deduced here");
+            }
+            var found = try expression.typeOf(ctx, inner[1]);
+            const kind = ctx.types.get(found);
+            if (kind.kind == .array) found = try ctx.types.pointer(ctx.arena, kind.child);
+            if (kind.kind == .function) found = try ctx.types.pointer(ctx.arena, found);
+            declared.type = ctx.types.plain(found);
+        }
         declared.type = try declarations.attributed(ctx, item, declared.type);
         const id = declared.name orelse return ctx.fail(item, "a declaration without a name");
         const initial: ?u32 = if (inner.len > 1) inner[1] else null;
 
+        if (specified.thread_local and !specified.static and !specified.external) {
+            return ctx.fail(item, "a thread local variable must be static or extern");
+        }
         if (specified.typedef) {
             try ctx.declare(id, .{ .type = declared.type, .storage = .type_name });
         } else if (ctx.types.get(declared.type).kind == .function) {
+            if (note.weak) try ctx.weak.put(ctx.arena, id, item);
             try ctx.declare(id, .{ .type = declared.type, .storage = .{ .function = try ctx.linkName(id, note) } });
+        } else if (specified.constant and ctx.types.isInteger(declared.type) and initial != null) {
+            try global.constantObject(ctx, id, declared.type, initial.?);
         } else if (specified.static or specified.external) {
             try global.declare(ctx, item, id, declared.type, specified, initial);
         } else {
@@ -82,7 +98,7 @@ fn initialize(ctx: *Context, initial: u32, kind: types.Id, address: *c.ig_value)
     const node = try global.unbraced(ctx, initial, kind);
     const found = ctx.types.get(kind);
     const listed = ctx.tag(node) == .initializer_list;
-    const text = found.kind == .array and ctx.tag(node) == .string and ctx.types.get(found.child).bits == 8;
+    const text = try global.holds(ctx, kind, node);
     if (!listed and !text) {
         if (found.kind == .array) return ctx.fail(node, "braces around this initializer are needed");
         const value = try expression.rvalue(ctx, node);
@@ -97,10 +113,10 @@ fn initialize(ctx: *Context, initial: u32, kind: types.Id, address: *c.ig_value)
     const zero = try expression.integer(ctx, node, types.int_type, 0);
     try expression.memory(ctx, node, "memset", address, zero.value.?, ctx.types.size(kind).?);
     if (text) {
-        const bytes = try literal.string(ctx, node);
-        for (bytes[0..@min(bytes.len, found.count.?)], 0..) |byte, index| {
-            const value = try expression.integer(ctx, node, types.char_type, @as(i8, @bitCast(byte)));
-            const target = try expression.offset(ctx, node, address, index);
+        const string = try literal.string(ctx, node);
+        for (0..@min(string.count(), found.count.?)) |index| {
+            const value = try expression.integer(ctx, node, found.child, string.at(index));
+            const target = try expression.offset(ctx, node, address, index * string.width);
             _ = try expression.write(ctx, node, .{ .type = found.child, .target = .{ .address = target } }, value);
         }
         return;

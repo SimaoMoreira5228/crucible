@@ -95,11 +95,22 @@ test "debug information gives the object a line table" {
     try std.testing.expect(std.mem.find(u8, result.object, ".debug_line") != null);
 }
 
+test "atomics, thread locals, weak definitions and newer C are accepted" {
+    try compiles("_Atomic int a; _Atomic(long) b; int f(void) { a += 2; a *= 3; b++; return a-- + __atomic_load_n(&a, 5); }");
+    try compiles("static _Thread_local int t; extern __thread long u; __attribute__((weak)) int w(void) { return t + (int)u; }");
+    try compiles("int f(int x) { switch (x) { case 1 ... 9: return 1; default: return 0; } } constexpr int n = 3; int a[n]; _Alignas(64) char c;");
+    try compiles("int f(void) { __auto_type x = 1.5; auto y = &x; return (int)*y; }");
+    try compiles("unsigned short u[] = u\"ab\"; int w[] = L\"cd\"; int q = U'e' + L'f'; int n[sizeof u == 6 && sizeof w == 12 ? 1 : -1];");
+}
+
 test "what is not supported yet is reported, not compiled" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const sources = [_][]const u8{
         "long double f(long double x) { return x; }",
+        "extern int missing __attribute__((weak)); int f(void) { return missing; }",
+        "int x __attribute__((section(\".s\")));",
+        "int * _Atomic p;",
         "_Complex double z;",
         "struct s { int x; } v; int f(void) { return v.y; }",
         "int f(void) { return y; }",

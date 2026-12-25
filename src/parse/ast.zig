@@ -90,6 +90,7 @@ pub const Note = struct {
     // NOTE: the token of the string that renames the symbol.
     symbol: ?u32 = null,
     unsupported: bool = false,
+    weak: bool = false,
 
     pub fn merge(self: *Note, other: Note) void {
         self.packed_layout = self.packed_layout or other.packed_layout;
@@ -97,6 +98,7 @@ pub const Note = struct {
         if (other.mode != 0) self.mode = other.mode;
         if (other.symbol != null) self.symbol = other.symbol;
         self.unsupported = self.unsupported or other.unsupported;
+        self.weak = self.weak or other.weak;
     }
 };
 

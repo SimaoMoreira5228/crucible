@@ -1,6 +1,7 @@
 const std = @import("std");
 const pack = @import("pp/pack.zig");
 const print = @import("pp/print.zig");
+const support = @import("support.zig");
 const c = @import("ingot");
 const Preprocessor = @import("pp/preprocessor.zig").Preprocessor;
 const Options = @import("pp/preprocessor.zig").Options;
@@ -46,7 +47,10 @@ pub fn compile(
     preprocessor_options: Options,
     settings: Settings,
 ) !Result {
-    var pp = try Preprocessor.init(gpa, arena, io, preprocessor_options);
+    var supported = preprocessor_options;
+    supported.attributes = &support.attributes;
+    supported.builtins = &support.builtins;
+    var pp = try Preprocessor.init(gpa, arena, io, supported);
     defer pp.deinit();
     var tokens: std.ArrayList(Token) = .empty;
     const at = struct {
@@ -66,6 +70,7 @@ pub fn compile(
         while (paths.next()) |found| {
             try includes.append(arena, found.*);
         }
+        try includes.appendSlice(arena, pp.embedded.items);
     }
     if (settings.emit == .preprocessed) {
         var text: std.Io.Writer.Allocating = .init(arena);

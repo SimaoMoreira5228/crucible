@@ -48,6 +48,8 @@ pub const Type = struct {
     count: ?u64 = null,
     // NOTE: for a variable length array, the variable that holds its length.
     length: ?u32 = null,
+    // NOTE: for an `_Atomic` type, the same type without it.
+    atomic: ?Id = null,
     parameters: []const Id = &.{},
     record: ?*Record = null,
     // NOTE: what an `aligned` typedef asks for.
@@ -123,7 +125,7 @@ pub const Table = struct {
 
     // TODO: qualifiers and the identity of an enum are not kept, so `_Generic` cannot tell those apart.
     pub fn same(self: *const Table, a: Id, b: Id) bool {
-        if (a == b) return true;
+        if (self.plain(a) == self.plain(b)) return true;
         const x = self.get(a);
         const y = self.get(b);
         if (x.kind != y.kind) return false;
@@ -141,6 +143,18 @@ pub const Table = struct {
             },
             else => false,
         };
+    }
+
+    pub fn atomicOf(self: *Table, arena: std.mem.Allocator, id: Id) !Id {
+        var value = self.get(id);
+        if (value.atomic != null) return id;
+        value.atomic = id;
+        return self.add(arena, value);
+    }
+
+    // NOTE: the type of a value read from an object of type `id`.
+    pub fn plain(self: *const Table, id: Id) Id {
+        return self.get(id).atomic orelse id;
     }
 
     pub fn aligned(self: *Table, arena: std.mem.Allocator, id: Id, over: u32) !Id {

@@ -14,11 +14,17 @@ const Id = @import("../lex/identifiers.zig").Id;
 
 // NOTE: a string initializing a character array may have braces of its own.
 pub fn unbraced(ctx: *Context, initial: u32, kind: types.Id) Error!u32 {
-    const found = ctx.types.get(kind);
-    if (found.kind != .array or ctx.types.get(found.child).bits != 8) return initial;
-    if (ctx.tag(initial) != .initializer_list) return initial;
+    if (ctx.types.get(kind).kind != .array or ctx.tag(initial) != .initializer_list) return initial;
     const items = try ctx.children(initial);
-    return if (items.len == 1 and ctx.tag(items[0]) == .string) items[0] else initial;
+    return if (items.len == 1 and try holds(ctx, kind, items[0])) items[0] else initial;
+}
+
+// NOTE: whether `node` is a string literal that initializes the array `kind` element by element.
+pub fn holds(ctx: *Context, kind: types.Id, node: u32) Error!bool {
+    const found = ctx.types.get(kind);
+    if (found.kind != .array or ctx.tag(node) != .string or !ctx.types.isInteger(found.child)) return false;
+    const text = try literal.string(ctx, node);
+    return ctx.types.size(found.child).? == text.width;
 }
 
 pub fn completeArray(ctx: *Context, initial: u32, kind: types.Id) Error!types.Id {
@@ -27,7 +33,7 @@ pub fn completeArray(ctx: *Context, initial: u32, kind: types.Id) Error!types.Id
     var count: u64 = 0;
     const node = try unbraced(ctx, initial, kind);
     if (ctx.tag(node) == .string) {
-        count = (try literal.string(ctx, node)).len;
+        count = (try literal.string(ctx, node)).count();
     } else if (ctx.tag(initial) == .initializer_list) {
         const stride = ctx.types.size(found.child) orelse return ctx.fail(initial, "array of an incomplete type");
         for (try elements(ctx, initial, kind)) |element| {
@@ -146,7 +152,7 @@ const Walk = struct {
         const found = ctx.types.get(part);
         if (found.kind != .array and found.kind != .record) return false;
         if (ctx.tag(item) == .initializer_list) return false;
-        if (ctx.tag(item) == .string) return !(found.kind == .array and ctx.types.get(found.child).bits == 8);
+        if (ctx.tag(item) == .string) return !try holds(ctx, part, item);
         if (found.kind == .array) return true;
         // TODO: a constant is taken to start the members, anything else to be a whole struct.
         _ = constant.evaluate(ctx, item) catch |err| switch (err) {
@@ -172,10 +178,10 @@ fn encode(ctx: *Context, initial: u32, kind: types.Id, image: *Image, at: usize)
     const node = try unbraced(ctx, initial, kind);
     const found = ctx.types.get(kind);
     const size: usize = @intCast(ctx.types.size(kind) orelse 0);
-    if (found.kind == .array and ctx.tag(node) == .string and ctx.types.get(found.child).bits == 8) {
+    if (try holds(ctx, kind, node)) {
         const text = try literal.string(ctx, node);
-        const length = @min(text.len, size);
-        @memcpy(image.bytes[at..][0..length], text[0..length]);
+        const length = @min(text.bytes.len, size);
+        @memcpy(image.bytes[at..][0..length], text.bytes[0..length]);
         return;
     }
     if (found.kind == .array or found.kind == .record) {
@@ -244,6 +250,8 @@ fn extent(ctx: *Context, initial: u32, kind: types.Id, size: u64) Error!u64 {
 
 pub const Attributes = struct {
     external: bool = false,
+    thread_local: bool = false,
+    weak: bool = false,
     local: bool = false,
     alignment: u32 = 0,
 };
@@ -263,7 +271,9 @@ pub fn define(
     const ty = try ctx.check(node, c.ig_type_vector(ctx.context, @intCast(@max(size, 1)), byte, 0));
     const handle = try ctx.check(node, c.ig_global_new(ctx.module, name.ptr, ty, @intFromBool(attributes.external)));
     const result = context.Global{ .handle = handle, .name = name };
+    if (attributes.thread_local) try ctx.succeed(node, c.ig_global_set_thread_local(handle, 1));
     if (attributes.external) return result;
+    if (attributes.weak) try ctx.succeed(node, c.ig_global_set_linkage(handle, c.IG_LINKAGE_WEAK));
 
     const alignment = @max(ctx.types.alignment(kind), attributes.alignment);
     try ctx.succeed(node, c.ig_global_set_alignment(handle, alignment));
@@ -279,6 +289,12 @@ pub fn define(
     return result;
 }
 
+// NOTE: a `constexpr` integer is its value, and takes no storage.
+pub fn constantObject(ctx: *Context, id: Id, kind: types.Id, initial: u32) Error!void {
+    const value = constant.fit(ctx, kind, (try constant.evaluate(ctx, initial)).value);
+    try ctx.declare(id, .{ .type = kind, .storage = .{ .constant = value } });
+}
+
 pub fn declare(
     ctx: *Context,
     node: u32,
@@ -289,6 +305,9 @@ pub fn declare(
 ) Error!void {
     var kind = declared;
     if (initial) |found| kind = try completeArray(ctx, found, kind);
+    if (specified.constant and ctx.types.isInteger(kind)) {
+        if (initial) |found| return constantObject(ctx, id, kind, found);
+    }
     const external = specified.external and initial == null;
     // NOTE: a tentative definition completes an `extern` declaration but never replaces a definition.
     if (ctx.function == null and initial == null and ctx.symbols.contains(id)) {
@@ -304,8 +323,12 @@ pub fn declare(
     }
     // NOTE: the initializer may refer to the object it initializes.
     const local = specified.static;
-    const forward = try define(ctx, node, name, kind, .{ .external = true }, null);
+    if (note.weak) try ctx.weak.put(ctx.arena, id, node);
+    const thread_local = specified.thread_local;
+    const forward = try define(ctx, node, name, kind, .{ .external = true, .thread_local = thread_local }, null);
     try ctx.declare(id, .{ .type = kind, .storage = .{ .global = forward } });
     if (external) return;
-    _ = try define(ctx, node, name, kind, .{ .local = local, .alignment = note.alignment }, initial);
+    const weak = ctx.weak.swapRemove(id);
+    const attributes = Attributes{ .local = local, .alignment = note.alignment, .thread_local = thread_local, .weak = weak };
+    _ = try define(ctx, node, name, kind, attributes, initial);
 }

@@ -225,7 +225,9 @@ fn declarator(p: *Parser) Error!Declarator {
         while (true) {
             try p.skipAttributes();
             const keyword = p.keyword(0) orelse break;
-            if (keyword != .@"const" and keyword != .@"volatile" and keyword != .restrict and keyword != ._Atomic) break;
+            // NOTE: ignoring it here would give accesses that are not atomic.
+            if (keyword == ._Atomic) return p.fail("_Atomic after * is not supported yet, use _Atomic(type)");
+            if (keyword != .@"const" and keyword != .@"volatile" and keyword != .restrict) break;
             try p.leaf(.specifier);
         }
         try p.add(.pointer, pointer, qualifiers);

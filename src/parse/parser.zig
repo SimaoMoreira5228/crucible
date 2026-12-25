@@ -218,7 +218,7 @@ pub const Parser = struct {
         const names = [_][]const u8{
             "vector_size", "transparent_union", "scalar_storage_order", "cleanup",    "constructor",
             "destructor",  "alias",             "ifunc",                "ms_abi",     "weakref",
-            "naked",       "regparm",           "ms_struct",            "gcc_struct",
+            "naked",       "regparm",           "ms_struct",            "gcc_struct", "section",
         };
         for (names) |known| {
             if (std.mem.eql(u8, name, known)) return true;
@@ -233,7 +233,9 @@ pub const Parser = struct {
             const name = std.mem.trim(u8, token.text, "_");
             const argument: ?Token = if (index + 2 < self.at and self.tokens[index + 1].is(.l_paren)) self.tokens[index + 2] else null;
             var note = ast.Note{};
-            if (std.mem.eql(u8, name, "packed")) {
+            if (std.mem.eql(u8, name, "weak")) {
+                note.weak = true;
+            } else if (std.mem.eql(u8, name, "packed")) {
                 note.packed_layout = true;
             } else if (std.mem.eql(u8, name, "aligned")) {
                 note.alignment = 16;

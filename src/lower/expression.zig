@@ -13,6 +13,7 @@ const bitfield = @import("bitfield.zig");
 const builtin = @import("builtin.zig");
 const statement = @import("statement.zig");
 const control = @import("control.zig");
+const atomic = @import("atomic.zig");
 const variable_array = @import("variable_array.zig");
 const local = @import("local.zig");
 const Id = @import("../lex/identifiers.zig").Id;
@@ -42,27 +43,31 @@ pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
     if (place.bits != null) return bitfield.read(ctx, node, place);
     const b = builder(ctx);
     const found = ctx.types.get(place.type);
+    const plain = ctx.types.plain(place.type);
     switch (place.target) {
-        .variable => |variable| return .{ .type = place.type, .value = try ctx.check(node, c.ig_builder_use(b, variable)) },
+        .variable => |variable| return .{ .type = plain, .value = try ctx.check(node, c.ig_builder_use(b, variable)) },
         .address => |address| {
             // NOTE: arrays and functions turn into pointers where a value is wanted.
             if (found.kind == .array) return .{ .type = try ctx.types.pointer(ctx.arena, found.child), .value = address };
             if (found.kind == .function) return .{ .type = try ctx.types.pointer(ctx.arena, place.type), .value = address };
             if (found.kind == .record) return .{ .type = place.type, .value = address };
-            const ty = try ctx.irType(node, place.type);
-            return .{ .type = place.type, .value = try ctx.check(node, c.ig_load(b, ty, address, 0, 0)) };
+            if (found.atomic != null) return atomic.load(ctx, node, address, plain, c.IG_ORDERING_SEQ_CST);
+            const ty = try ctx.irType(node, plain);
+            return .{ .type = plain, .value = try ctx.check(node, c.ig_load(b, ty, address, 0, 0)) };
         },
     }
 }
 
 pub fn write(ctx: *Context, node: u32, place: Place, value: Value) Error!Value {
     if (place.bits != null) return bitfield.write(ctx, node, place, value);
-    const converted = try convert(ctx, node, value, place.type);
+    const converted = try convert(ctx, node, value, ctx.types.plain(place.type));
     const b = builder(ctx);
     switch (place.target) {
         .variable => |variable| try ctx.succeed(node, c.ig_builder_def(b, variable, converted.value)),
         .address => |address| if (ctx.isRecord(place.type)) {
             try copy(ctx, node, address, converted.value.?, ctx.types.size(place.type).?);
+        } else if (ctx.types.get(place.type).atomic != null) {
+            try atomic.store(ctx, node, address, converted, c.IG_ORDERING_SEQ_CST);
         } else {
             _ = try ctx.check(node, c.ig_store(b, address, converted.value, 0, 0));
         },
@@ -98,7 +103,7 @@ fn isFunctionName(name: []const u8) bool {
 }
 
 // NOTE: `bytes` ends in the zero that C gives a string.
-pub fn stringGlobal(ctx: *Context, node: u32, bytes: []const u8) Error!context.Global {
+pub fn stringGlobal(ctx: *Context, node: u32, bytes: []const u8, alignment: u32) Error!context.Global {
     var name: [32]u8 = undefined;
     const text = std.fmt.bufPrintSentinel(&name, ".Lstr{d}", .{ctx.strings}, 0) catch unreachable;
     ctx.strings += 1;
@@ -108,14 +113,14 @@ pub fn stringGlobal(ctx: *Context, node: u32, bytes: []const u8) Error!context.G
     const global = try ctx.check(node, c.ig_global_new(ctx.module, text.ptr, ty, 0));
     try ctx.succeed(node, c.ig_global_set_initializer(global, bytes.ptr, bytes.len));
     try ctx.succeed(node, c.ig_global_set_const(global, 1));
+    try ctx.succeed(node, c.ig_global_set_alignment(global, alignment));
     try ctx.succeed(node, c.ig_global_set_linkage(global, c.IG_LINKAGE_LOCAL));
     return .{ .handle = global, .name = try ctx.arena.dupeSentinel(u8, text, 0) };
 }
 
-fn stringPlace(ctx: *Context, node: u32, text: [:0]const u8) Error!Place {
-    const bytes = text.ptr[0 .. text.len + 1];
-    const global = try stringGlobal(ctx, node, bytes);
-    const kind = try ctx.types.add(ctx.arena, .{ .kind = .array, .child = types.char_type, .count = bytes.len });
+fn stringPlace(ctx: *Context, node: u32, text: literal.String) Error!Place {
+    const global = try stringGlobal(ctx, node, text.bytes, text.width);
+    const kind = try ctx.types.add(ctx.arena, .{ .kind = .array, .child = text.element, .count = text.count() });
     return globalPlace(ctx, node, kind, global.handle);
 }
 
@@ -124,7 +129,9 @@ pub fn lvalue(ctx: *Context, node: u32) Error!Place {
         .identifier => {
             const symbol = ctx.symbols.get(ctx.token(node).id) orelse {
                 if (!isFunctionName(ctx.token(node).text)) return ctx.undeclared(node);
-                return stringPlace(ctx, node, try ctx.arena.dupeSentinel(u8, ctx.function.?.name, 0));
+                const name = try ctx.arena.dupeSentinel(u8, ctx.function.?.name, 0);
+                const bytes = name.ptr[0 .. name.len + 1];
+                return stringPlace(ctx, node, .{ .bytes = bytes, .element = types.char_type, .width = 1 });
             };
             switch (symbol.storage) {
                 .variable => |variable| return .{ .type = symbol.type, .target = .{ .variable = variable } },
@@ -145,8 +152,7 @@ pub fn lvalue(ctx: *Context, node: u32) Error!Place {
             return dereference(ctx, node, try operator.apply(ctx, node, "+", base, index));
         },
         .string => {
-            const bytes = try literal.string(ctx, node);
-            return stringPlace(ctx, node, bytes[0 .. bytes.len - 1 :0]);
+            return stringPlace(ctx, node, try literal.string(ctx, node));
         },
         .member_access => return member(ctx, node),
         .compound_literal => return local.compoundLiteral(ctx, node),

@@ -67,7 +67,15 @@ pub const Loop = struct {
     next: ?*c.ig_block,
 };
 
+pub const Range = struct {
+    low: i64,
+    // NOTE: how far above `low` the last value is.
+    span: u64,
+    block: *c.ig_block,
+};
+
 pub const Switch = struct {
+    ranges: std.ArrayList(Range) = .empty,
     selector: types.Id,
     values: std.ArrayList(u64) = .empty,
     blocks: std.ArrayList(*c.ig_block) = .empty,
@@ -113,6 +121,8 @@ pub const Context = struct {
     lengths: std.ArrayList(*c.ig_var) = .empty,
     // NOTE: what INGOT numbers each of the preprocessor's files, when debug information is wanted.
     debug_files: []const u32 = &.{},
+    // NOTE: what was declared `weak`, with where, until a definition takes it off.
+    weak: std.AutoArrayHashMapUnmanaged(Id, u32) = .empty,
     packing: []const @import("../pp/pack.zig").Change = &.{},
     names: *const Identifiers,
     context: *c.ig_context,

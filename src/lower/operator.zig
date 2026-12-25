@@ -3,6 +3,7 @@ const c = @import("ingot");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const expression = @import("expression.zig");
+const atomic = @import("atomic.zig");
 const variable_array = @import("variable_array.zig");
 const control = @import("control.zig");
 const conversion = @import("convert.zig");
@@ -150,6 +151,9 @@ pub fn assignment(ctx: *Context, node: u32) Error!Value {
     const place = try expression.lvalue(ctx, parts[0]);
     const right = try expression.rvalue(ctx, parts[1]);
     if (std.mem.eql(u8, text, "=")) return expression.write(ctx, node, place, right);
+    if (ctx.types.get(place.type).atomic) |plain| {
+        if (place.target == .address) return (try atomic.assign(ctx, node, place, plain, text[0 .. text.len - 1], right)).new;
+    }
 
     const current = try expression.read(ctx, node, place);
     return expression.write(ctx, node, place, try apply(ctx, node, text[0 .. text.len - 1], current, right));
@@ -157,9 +161,15 @@ pub fn assignment(ctx: *Context, node: u32) Error!Value {
 
 pub fn step(ctx: *Context, node: u32, operand: u32, after: bool) Error!Value {
     const place = try expression.lvalue(ctx, operand);
-    const old = try expression.read(ctx, node, place);
     const one = try expression.integer(ctx, node, types.int_type, 1);
     const text = ctx.token(node).text[0..1];
+    if (ctx.types.get(place.type).atomic) |plain| {
+        if (place.target == .address) {
+            const updated = try atomic.assign(ctx, node, place, plain, text, one);
+            return if (after) updated.old else updated.new;
+        }
+    }
+    const old = try expression.read(ctx, node, place);
     const new = try expression.write(ctx, node, place, try apply(ctx, node, text, old, one));
     return if (after) old else new;
 }

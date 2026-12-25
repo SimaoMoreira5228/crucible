@@ -6,73 +6,159 @@ const constant = @import("constant.zig");
 const Context = context.Context;
 const Error = context.Error;
 
-fn element(body: []const u8, at: *usize) ?u8 {
+// NOTE: how a literal's prefix says it is stored: `char`, `wchar_t`, `char16_t` or `char32_t`.
+const Encoding = struct {
+    type: types.Id,
+    width: u8,
+};
+
+fn encodingOf(text: []const u8) Encoding {
+    return switch (text[0]) {
+        'L' => .{ .type = types.int_type, .width = 4 },
+        'U' => .{ .type = types.unsigned_int, .width = 4 },
+        'u' => if (text[1] == '8') .{ .type = types.char_type, .width = 1 } else .{ .type = types.unsigned_short, .width = 2 },
+        else => .{ .type = types.char_type, .width = 1 },
+    };
+}
+
+const Unit = struct {
+    value: u32,
+    // NOTE: a character, to be encoded, rather than a number an escape gave.
+    character: bool,
+};
+
+fn digits(body: []const u8, at: *usize, base: u8, limit: usize) u32 {
+    var value: u32 = 0;
+    var count: usize = 0;
+    while (at.* < body.len and count < limit) : (count += 1) {
+        const digit = std.fmt.charToDigit(body[at.*], base) catch break;
+        value = value *% base +% digit;
+        at.* += 1;
+    }
+    return value;
+}
+
+// NOTE: the next character or escape. Source characters are UTF-8, which a narrow literal keeps byte by byte.
+fn unit(body: []const u8, at: *usize, wide: bool) ?Unit {
     const first = body[at.*];
+    if (first != '\\') {
+        if (!wide or first < 0x80) {
+            at.* += 1;
+            return .{ .value = first, .character = false };
+        }
+        const length = std.unicode.utf8ByteSequenceLength(first) catch return null;
+        if (at.* + length > body.len) return null;
+        const value = std.unicode.utf8Decode(body[at.*..][0..length]) catch return null;
+        at.* += length;
+        return .{ .value = value, .character = true };
+    }
     at.* += 1;
-    if (first != '\\') return first;
     if (at.* >= body.len) return null;
     const escape = body[at.*];
     at.* += 1;
-    switch (escape) {
-        'n' => return '\n',
-        't' => return '\t',
-        'r' => return '\r',
-        'a' => return 7,
-        'b' => return 8,
-        'f' => return 12,
-        'v' => return 11,
-        'e' => return 27,
-        '\\', '\'', '"', '?' => return escape,
-        'x', '0'...'7' => {
-            const base: u8 = if (escape == 'x') 16 else 8;
-            if (escape != 'x') at.* -= 1;
-            var value: u8 = 0;
-            var count: usize = 0;
-            while (at.* < body.len and (base == 16 or count < 3)) : (count += 1) {
-                const digit = std.fmt.charToDigit(body[at.*], base) catch break;
-                value = value *% base +% digit;
-                at.* += 1;
-            }
-            return value;
+    const value: u32 = switch (escape) {
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        'a' => 7,
+        'b' => 8,
+        'f' => 12,
+        'v' => 11,
+        'e' => 27,
+        '\\', '\'', '"', '?' => escape,
+        'x' => digits(body, at, 16, body.len),
+        '0'...'7' => blk: {
+            at.* -= 1;
+            break :blk digits(body, at, 8, 3);
         },
+        'u', 'U' => return .{ .value = digits(body, at, 16, if (escape == 'u') 4 else 8), .character = true },
         else => return null,
+    };
+    return .{ .value = value, .character = false };
+}
+
+fn append(ctx: *Context, bytes: *std.ArrayList(u8), value: u32, width: u8) Error!void {
+    for (0..width) |index| {
+        try bytes.append(ctx.arena, @truncate(value >> @intCast(index * 8)));
     }
 }
 
-pub fn string(ctx: *Context, node: u32) Error![]const u8 {
+pub const String = struct {
+    // NOTE: the elements in memory order, the terminating one included.
+    bytes: []const u8,
+    element: types.Id,
+    width: u8,
+
+    pub fn count(self: String) usize {
+        return self.bytes.len / self.width;
+    }
+
+    pub fn at(self: String, index: usize) u32 {
+        var value: u32 = 0;
+        for (self.bytes[index * self.width ..][0..self.width], 0..) |byte, shift| {
+            value |= @as(u32, byte) << @intCast(shift * 8);
+        }
+        return value;
+    }
+};
+
+pub fn string(ctx: *Context, node: u32) Error!String {
+    const start = ctx.tree.nodes.items(.token)[node];
+    // NOTE: one wide literal among those written together makes the whole string wide.
+    var encoding = encodingOf("\"");
+    var index = start;
+    while (index < ctx.tokens.len and ctx.tokens[index].kind == .string) : (index += 1) {
+        const found = encodingOf(ctx.tokens[index].text);
+        if (found.width > encoding.width) encoding = found;
+    }
+
     var bytes: std.ArrayList(u8) = .empty;
-    var index = ctx.tree.nodes.items(.token)[node];
+    index = start;
     while (index < ctx.tokens.len and ctx.tokens[index].kind == .string) : (index += 1) {
         const text = ctx.tokens[index].text;
-        if (text[0] != '"' and !std.mem.startsWith(u8, text, "u8\"")) return ctx.fail(node, "wide strings are not supported yet");
         const body = text[std.mem.findScalar(u8, text, '"').? + 1 .. text.len - 1];
         var at: usize = 0;
         while (at < body.len) {
-            const byte = element(body, &at) orelse return ctx.fail(node, "unsupported escape");
-            try bytes.append(ctx.arena, byte);
+            const found = unit(body, &at, encoding.width > 1) orelse return ctx.fail(node, "unsupported escape");
+            if (found.character and encoding.width == 1) {
+                var encoded: [4]u8 = undefined;
+                const code = std.math.cast(u21, found.value) orelse return ctx.fail(node, "invalid character");
+                const length = std.unicode.utf8Encode(code, &encoded) catch return ctx.fail(node, "invalid character");
+                try bytes.appendSlice(ctx.arena, encoded[0..length]);
+            } else if (found.character and encoding.width == 2 and found.value > 0xFFFF) {
+                const rest = found.value - 0x10000;
+                try append(ctx, &bytes, 0xD800 + (rest >> 10), 2);
+                try append(ctx, &bytes, 0xDC00 + (rest & 0x3FF), 2);
+            } else try append(ctx, &bytes, found.value, encoding.width);
         }
     }
-    try bytes.append(ctx.arena, 0);
-    return bytes.items;
+    try append(ctx, &bytes, 0, encoding.width);
+    return .{ .bytes = bytes.items, .element = encoding.type, .width = encoding.width };
+}
+
+fn character(ctx: *Context, node: u32, text: []const u8) Error!constant.Constant {
+    const encoding = encodingOf(text);
+    const open = std.mem.findScalar(u8, text, '\'').?;
+    const body = text[open + 1 .. text.len - 1];
+    if (body.len == 0) return ctx.fail(node, "empty character constant");
+    var at: usize = 0;
+    const found = unit(body, &at, open > 0) orelse return ctx.fail(node, "unsupported escape");
+    if (at != body.len) return ctx.fail(node, "multiple character constants are not supported yet");
+    // NOTE: a plain character constant is an `int` holding a `char`, which is signed here.
+    if (open == 0) return .{ .value = @as(i8, @bitCast(@as(u8, @truncate(found.value)))), .type = types.int_type };
+    const value: i64 = if (encoding.type == types.int_type) @as(i32, @bitCast(found.value)) else found.value;
+    return .{ .value = value, .type = if (encoding.width == 1) types.unsigned_char else encoding.type };
 }
 
 pub fn integer(ctx: *Context, node: u32) Error!constant.Constant {
     const text = ctx.token(node).text;
-    if (ctx.tag(node) == .character) {
-        if (text[0] != '\'') return ctx.fail(node, "wide characters are not supported yet");
-        const body = text[1 .. text.len - 1];
-        var at: usize = 0;
-        if (body.len == 0) return ctx.fail(node, "empty character constant");
-        const byte = element(body, &at) orelse return ctx.fail(node, "unsupported escape");
-        if (at != body.len) return ctx.fail(node, "multiple character constants are not supported yet");
-        return .{ .value = @as(i8, @bitCast(byte)), .type = types.int_type };
-    }
+    if (ctx.tag(node) == .character) return character(ctx, node, text);
 
-    var digits: std.ArrayList(u8) = .empty;
+    var spelled: std.ArrayList(u8) = .empty;
     for (text) |byte| {
-        if (byte != '\'') try digits.append(ctx.arena, byte);
+        if (byte != '\'') try spelled.append(ctx.arena, byte);
     }
-    var rest: []const u8 = digits.items;
+    var rest: []const u8 = spelled.items;
     var unsigned = false;
     var longs: u8 = 0;
     while (rest.len > 0) {

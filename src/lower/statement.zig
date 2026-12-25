@@ -53,7 +53,7 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
             try control.jump(ctx, node, target);
         },
         .@"switch" => try switchStatement(ctx, node),
-        .case, .default => try caseLabel(ctx, node),
+        .case, .case_range, .default => try caseLabel(ctx, node),
         .label => {
             const id = ctx.token(node).id;
             const target = try labelBlock(ctx, node, id);
@@ -292,6 +292,18 @@ fn switchStatement(ctx: *Context, node: u32) Error!void {
     function.loop = outer_loop;
 
     control.at(ctx, dispatch);
+    // NOTE: ranges are compared for one after the other, ahead of the table of single values.
+    for (cases.ranges.items) |range| {
+        const b = function.builder;
+        const low = try expression.integer(ctx, node, selector.type, range.low);
+        const span = try expression.integer(ctx, node, selector.type, @bitCast(range.span));
+        const above = try ctx.check(node, c.ig_sub(b, selector.value, low.value, 0));
+        const inside = try ctx.check(node, c.ig_icmp(b, c.IG_CMP_ULE, above, span.value));
+        const next = try control.newBlock(ctx, node);
+        try control.branch(ctx, node, inside, range.block, next);
+        control.at(ctx, next);
+        function.terminated = false;
+    }
     try ctx.succeed(node, c.ig_builder_switch(
         function.builder,
         selector.value,
@@ -312,7 +324,15 @@ fn caseLabel(ctx: *Context, node: u32) Error!void {
     try control.jump(ctx, node, block);
 
     var body = parts;
-    if (ctx.tag(node) == .case) {
+    if (ctx.tag(node) == .case_range) {
+        const low = constant.fit(ctx, cases.selector, (try constant.evaluate(ctx, parts[0])).value);
+        const high = constant.fit(ctx, cases.selector, (try constant.evaluate(ctx, parts[1])).value);
+        const signed = ctx.types.get(cases.selector).signed;
+        const empty = if (signed) high < low else @as(u64, @bitCast(high)) < @as(u64, @bitCast(low));
+        // NOTE: a range that runs backwards matches nothing.
+        if (!empty) try cases.ranges.append(ctx.arena, .{ .low = low, .span = @bitCast(high -% low), .block = block });
+        body = parts[2..];
+    } else if (ctx.tag(node) == .case) {
         const found = try constant.evaluate(ctx, parts[0]);
         const bits = ctx.types.get(cases.selector).bits;
         const mask: u64 = if (bits >= 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(bits)) - 1;

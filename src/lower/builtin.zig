@@ -4,6 +4,7 @@ const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const expression = @import("expression.zig");
 const constant = @import("constant.zig");
+const atomic = @import("atomic.zig");
 const library = @import("library.zig");
 
 const Context = context.Context;
@@ -102,58 +103,6 @@ fn overflow(ctx: *Context, node: u32, arguments: []const u32, operation: Checked
     return .{ .type = types.bool_type, .value = try ctx.check(node, c.ig_zext(b, flag, ty)) };
 }
 
-// NOTE: the C11 orders in gcc's numbering, of which `consume` is treated as `acquire`.
-fn ordering(ctx: *Context, node: u32) Error!c.ig_ordering {
-    const orders = [_]c.ig_ordering{
-        c.IG_ORDERING_RELAXED, c.IG_ORDERING_ACQUIRE, c.IG_ORDERING_ACQUIRE,
-        c.IG_ORDERING_RELEASE, c.IG_ORDERING_ACQ_REL, c.IG_ORDERING_SEQ_CST,
-    };
-    const found = constant.evaluate(ctx, node) catch |err| switch (err) {
-        error.CompileFailed => return c.IG_ORDERING_SEQ_CST,
-        else => return err,
-    };
-    if (found.value < 0 or found.value >= orders.len) return ctx.fail(node, "invalid memory order");
-    return orders[@intCast(found.value)];
-}
-
-const Target = struct {
-    address: *c.ig_value,
-    type: types.Id,
-};
-
-fn atomicTarget(ctx: *Context, node: u32) Error!Target {
-    const value = try expression.rvalue(ctx, node);
-    const pointer = ctx.types.get(value.type);
-    if (pointer.kind != .pointer or !ctx.types.isScalar(pointer.child)) return ctx.fail(node, "not a pointer to a scalar");
-    return .{ .address = value.value.?, .type = pointer.child };
-}
-
-fn atomic(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) Error!?Value {
-    const b = ctx.function.?.builder;
-    const eql = std.mem.eql;
-    if (eql(u8, name, "__sync_synchronize")) {
-        _ = try ctx.check(node, c.ig_fence(b, c.IG_ORDERING_SEQ_CST));
-        return .{ .type = types.void_type };
-    }
-    if (eql(u8, name, "__atomic_load_n") and arguments.len == 2) {
-        const target = try atomicTarget(ctx, arguments[0]);
-        const order = try ordering(ctx, arguments[1]);
-        const size = ctx.types.alignment(target.type);
-        const ty = try ctx.irType(node, target.type);
-        const value = try ctx.check(node, c.ig_atomic_load(b, ty, target.address, order, size));
-        return .{ .type = target.type, .value = value };
-    }
-    if (eql(u8, name, "__atomic_store_n") and arguments.len == 3) {
-        const target = try atomicTarget(ctx, arguments[0]);
-        const value = try argument(ctx, arguments[1], target.type);
-        const order = try ordering(ctx, arguments[2]);
-        const size = ctx.types.alignment(target.type);
-        _ = try ctx.check(node, c.ig_atomic_store(b, target.address, value, order, size));
-        return .{ .type = types.void_type };
-    }
-    return null;
-}
-
 fn floatingConstant(ctx: *Context, node: u32, kind: types.Id, value: f64) Error!Value {
     const ty = try ctx.irType(node, kind);
     return .{ .type = kind, .value = try ctx.check(node, c.ig_const_float(ctx.function.?.builder, ty, value)) };
@@ -161,7 +110,7 @@ fn floatingConstant(ctx: *Context, node: u32, kind: types.Id, value: f64) Error!
 
 // NOTE: null when the name is not a builtin that is handled here.
 pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) Error!?Value {
-    if (try atomic(ctx, node, name, arguments)) |result| return result;
+    if (try atomic.builtin(ctx, node, name, arguments)) |result| return result;
     if (!std.mem.startsWith(u8, name, "__builtin_")) return null;
     const rest = name["__builtin_".len..];
     const eql = std.mem.eql;

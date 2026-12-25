@@ -71,6 +71,8 @@ pub const Preprocessor = struct {
     diagnostic: Diagnostic = .{},
     warnings: std.ArrayList(Diagnostic) = .empty,
     pragmas: std.ArrayList(Pragma) = .empty,
+    // NOTE: the files `#embed` has read.
+    embedded: std.ArrayList([]const u8) = .empty,
     returned: u64 = 0,
     counter: u32 = 0,
     file_names: std.ArrayList([]const u8) = .empty,
@@ -165,6 +167,8 @@ pub const Preprocessor = struct {
             include.next += 1;
             if (token.isDirectiveStart()) {
                 try directive.run(self, token.line);
+                // NOTE: `#embed` leaves tokens to be read before the file goes on.
+                if (self.contexts.items.len > 0) return self.raw();
                 continue;
             }
             var numbered = token;

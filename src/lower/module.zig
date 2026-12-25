@@ -40,6 +40,9 @@ pub fn translationUnit(ctx: *Context) Error!void {
             progress = true;
         }
     }
+
+    // TODO: a weak reference to something defined elsewhere needs an undefined weak symbol.
+    if (ctx.weak.count() > 0) return ctx.fail(ctx.weak.values()[0], "weak references are not supported yet");
 }
 
 fn isOptional(ctx: *Context, node: u32) Error!bool {
@@ -201,6 +204,8 @@ fn definition(ctx: *Context, node: u32) Error!void {
         result,
     ));
     if (specified.static) try ctx.succeed(node, c.ig_func_set_linkage(emitted, c.IG_LINKAGE_LOCAL));
+    const declared_weak = ctx.weak.swapRemove(header.id);
+    if (declared_weak or (try ctx.note(node)).weak) try ctx.succeed(node, c.ig_func_set_linkage(emitted, c.IG_LINKAGE_WEAK));
     for (signature.parameters, 0..) |kind, index| {
         if (!ctx.isRecord(kind)) continue;
         const layout = try record.layout(ctx, node, kind);
