@@ -111,3 +111,38 @@ test "a guarded header is read once and `#include_next` goes further down the pa
         try std.testing.expectEqualStrings(expected, (try pp.next()).text);
     }
 }
+
+test "`#line` renumbers what follows and renames the file" {
+    try expectExpansion(
+        \\a __LINE__
+        \\#line 100 "other.c"
+        \\__LINE__ __FILE__
+        \\__LINE__
+        \\#line 7
+        \\__LINE__ __FILE__
+    , "a 1 100 \"other.c\" 101 7 \"other.c\"");
+}
+
+test "character constants in `#if` have their C values" {
+    try expectExpansion(
+        \\#if '\xff' < 0 && 'ab' == 'a' * 256 + 'b' && '\101' == 65 && u'\u00e9' == 233 && L'é' == 233
+        \\right
+        \\#endif
+    , "right");
+}
+
+test "pragmas are kept with their place in the output" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var pp = try crucible.Preprocessor.init(gpa, arena.allocator(), std.testing.io, .{ .timestamp = 86400 + 3661 });
+    defer pp.deinit();
+    try pp.start("main.c", "a\n#pragma pack(1)\nb _Pragma(\"pack()\") __DATE__ __TIME__\n");
+
+    for ([_][]const u8{ "a", "b", "\"Jan  2 1970\"", "\"01:01:01\"" }) |expected| {
+        try std.testing.expectEqualStrings(expected, (try pp.next()).text);
+    }
+    try std.testing.expectEqual(2, pp.pragmas.items.len);
+    try std.testing.expectEqual(1, pp.pragmas.items[0].position);
+    try std.testing.expectEqual(2, pp.pragmas.items[1].position);
+    try std.testing.expectEqualStrings("pack", pp.pragmas.items[1].tokens[0].text);
+}

@@ -64,11 +64,29 @@ pub fn run(pp: *Preprocessor, line: u32) Error!void {
         .elif, .elifdef, .elifndef, .@"else" => try alternative(pp, name, line),
         .endif => _ = current(pp).conditionals.pop() orelse return pp.fail(line, "#endif without #if"),
         .pragma => {
-            if (rest.len > 0 and std.mem.eql(u8, rest[0].text, "once")) current(pp).file.once = true;
+            if (rest.len > 0 and std.mem.eql(u8, rest[0].text, "once")) {
+                current(pp).file.once = true;
+            } else {
+                try pp.addPragma(rest);
+            }
         },
         .@"error" => return pp.fail(line, "#error"),
-        // TODO: report warnings, and apply `#line` to `__LINE__` and `__FILE__`.
-        .warning, .line, .ident => {},
+        .warning => try pp.warnings.append(pp.arena, .{ .path = current(pp).name, .line = line, .message = "#warning" }),
+        .line => try renumber(pp, rest, line),
+        .ident => {},
+    }
+}
+
+fn renumber(pp: *Preprocessor, tokens: []const Token, line: u32) Error!void {
+    const expanded = try expand.expandList(pp, tokens);
+    if (expanded.len == 0) return pp.fail(line, "bad #line");
+    const number = std.fmt.parseInt(u31, expanded[0].text, 10) catch return pp.fail(line, "bad #line");
+
+    const include = current(pp);
+    // NOTE: the number is that of the line after the directive.
+    include.line_offset = @as(i64, number) - line - 1;
+    if (expanded.len > 1 and expanded[1].kind == .string) {
+        include.name = expanded[1].text[1 .. expanded[1].text.len - 1];
     }
 }
 

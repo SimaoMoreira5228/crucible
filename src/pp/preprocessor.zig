@@ -24,6 +24,8 @@ pub const Options = struct {
     attributes: []const []const u8 = &.{},
     builtins: []const []const u8 = &.{},
     predefines: []const u8 = "",
+    // NOTE: seconds since 1970 behind `__DATE__` and `__TIME__`, so that output can be reproducible.
+    timestamp: u64 = 0,
 };
 
 pub const Conditional = struct {
@@ -31,9 +33,18 @@ pub const Conditional = struct {
     seen_else: bool = false,
 };
 
+pub const Pragma = struct {
+    // NOTE: how many tokens `next` had returned before the pragma.
+    position: u64,
+    tokens: []const Token,
+};
+
 pub const Include = struct {
     file: *File,
     next: usize = 0,
+    // NOTE: set by `#line`, which renumbers what follows and may rename the file.
+    line_offset: i64 = 0,
+    name: []const u8,
     conditionals: std.ArrayList(Conditional) = .empty,
 };
 
@@ -51,6 +62,9 @@ pub const Preprocessor = struct {
     includes: std.ArrayList(Include) = .empty,
     loaded: std.StringHashMapUnmanaged(*File) = .empty,
     diagnostic: Diagnostic = .{},
+    warnings: std.ArrayList(Diagnostic) = .empty,
+    pragmas: std.ArrayList(Pragma) = .empty,
+    returned: u64 = 0,
     counter: u32 = 0,
     // NOTE: the line of the last token read from a file.
     line: u32 = 1,
@@ -91,22 +105,34 @@ pub const Preprocessor = struct {
             var token = try self.raw();
             if (try expand.enter(self, &token)) continue;
             if (token.kind == .identifier and std.mem.eql(u8, token.text, "_Pragma")) {
-                try self.skipPragmaOperator();
+                try self.pragmaOperator();
                 continue;
             }
+            self.returned += 1;
             return token;
         }
     }
 
-    // TODO: hand `#pragma pack` and friends on to the parser.
-    fn skipPragmaOperator(self: *Preprocessor) Error!void {
-        var depth: usize = 0;
-        while (true) {
-            const token = try self.raw();
-            if (token.is(.l_paren)) depth += 1;
-            if (token.is(.r_paren)) depth -|= 1;
-            if (depth == 0 or token.kind == .end) return;
+    // NOTE: `_Pragma("...")` is the directive spelled as an operator, so its string is lexed again.
+    fn pragmaOperator(self: *Preprocessor) Error!void {
+        const open = try self.raw();
+        const string = try self.raw();
+        const close = try self.raw();
+        if (!open.is(.l_paren) or string.kind != .string or !close.is(.r_paren)) {
+            return self.fail(string.line, "bad _Pragma");
         }
+        var text: std.ArrayList(u8) = .empty;
+        const quoted = string.text[std.mem.findScalar(u8, string.text, '"').? + 1 .. string.text.len - 1];
+        var at: usize = 0;
+        while (at < quoted.len) : (at += 1) {
+            if (quoted[at] == '\\' and at + 1 < quoted.len) at += 1;
+            try text.append(self.arena, quoted[at]);
+        }
+        try self.addPragma(try files.tokenize(self.arena, &self.identifiers, self.gpa, text.items));
+    }
+
+    pub fn addPragma(self: *Preprocessor, tokens: []const Token) Error!void {
+        try self.pragmas.append(self.arena, .{ .position = self.returned, .tokens = tokens });
     }
 
     pub fn raw(self: *Preprocessor) Error!Token {
@@ -133,8 +159,10 @@ pub const Preprocessor = struct {
                 try directive.run(self, token.line);
                 continue;
             }
-            self.line = token.line;
-            return token;
+            var numbered = token;
+            numbered.line = @intCast(@max(0, @as(i64, token.line) + include.line_offset));
+            self.line = numbered.line;
+            return numbered;
         }
         return .{ .kind = .end };
     }
@@ -171,7 +199,7 @@ pub const Preprocessor = struct {
 
     pub fn enterFile(self: *Preprocessor, file: *File) Error!void {
         if (self.includes.items.len >= max_include_depth) return self.fail(self.line, "includes nested too deeply");
-        try self.includes.append(self.arena, .{ .file = file });
+        try self.includes.append(self.arena, .{ .file = file, .name = file.path });
     }
 
     pub fn builtinTokens(self: *Preprocessor, builtin: macros_mod.Builtin, name: Token) Error![]const Token {
@@ -183,17 +211,38 @@ pub const Preprocessor = struct {
                 break :blk try std.fmt.allocPrint(self.arena, "{d}", .{self.counter - 1});
             },
             .file => blk: {
-                const path = self.includes.items[self.includes.items.len - 1].file.path;
+                const path = self.includes.items[self.includes.items.len - 1].name;
                 break :blk try std.fmt.allocPrint(self.arena, "\"{s}\"", .{path});
             },
-            // TODO: the time of translation, or `SOURCE_DATE_EPOCH`.
-            .date => "\"Jan  1 1970\"",
-            .time => "\"00:00:00\"",
+            .date => try self.date(),
+            .time => try self.time(),
         };
         const tokens = try self.arena.alloc(Token, 1);
         const kind: @TypeOf(name.kind) = if (text[0] == '"') .string else .number;
         tokens[0] = .{ .kind = kind, .text = text, .line = name.line, .flags = .{ .after_space = name.flags.after_space } };
         return tokens;
+    }
+
+    fn date(self: *Preprocessor) Error![]const u8 {
+        const months = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+        const epoch = std.time.epoch.EpochSeconds{ .secs = self.options.timestamp };
+        const year_day = epoch.getEpochDay().calculateYearDay();
+        const month_day = year_day.calculateMonthDay();
+        return std.fmt.allocPrint(self.arena, "\"{s} {d: >2} {d}\"", .{
+            months[month_day.month.numeric() - 1],
+            month_day.day_index + 1,
+            year_day.year,
+        });
+    }
+
+    fn time(self: *Preprocessor) Error![]const u8 {
+        const epoch = std.time.epoch.EpochSeconds{ .secs = self.options.timestamp };
+        const clock = epoch.getDaySeconds();
+        return std.fmt.allocPrint(self.arena, "\"{d:0>2}:{d:0>2}:{d:0>2}\"", .{
+            clock.getHoursIntoDay(),
+            clock.getMinutesIntoHour(),
+            clock.getSecondsIntoMinute(),
+        });
     }
 
     pub fn fail(self: *Preprocessor, line: u32, message: []const u8) Error {

@@ -200,30 +200,70 @@ fn number(text: []const u8) ?Value {
     return .{ .bits = bits, .unsigned = unsigned or bits > std.math.maxInt(i64) };
 }
 
-// TODO: multiple characters, wide prefixes and universal character names.
+fn element(body: []const u8, at: *usize) u64 {
+    const first = body[at.*];
+    at.* += 1;
+    if (first != '\\' or at.* >= body.len) {
+        if (first < 0x80) return first;
+        const length = std.unicode.utf8ByteSequenceLength(first) catch return first;
+        if (at.* - 1 + length > body.len) return first;
+        const point = std.unicode.utf8Decode(body[at.* - 1 ..][0..length]) catch return first;
+        at.* += length - 1;
+        return point;
+    }
+
+    const escape = body[at.*];
+    at.* += 1;
+    const base: u8, const limit: usize = switch (escape) {
+        'x' => .{ 16, body.len },
+        'u' => .{ 16, 4 },
+        'U' => .{ 16, 8 },
+        '0'...'7' => blk: {
+            at.* -= 1;
+            break :blk .{ 8, 3 };
+        },
+        'n' => return '\n',
+        't' => return '\t',
+        'r' => return '\r',
+        'a' => return 7,
+        'b' => return 8,
+        'f' => return 12,
+        'v' => return 11,
+        'e' => return 27,
+        else => return escape,
+    };
+    var value: u64 = 0;
+    var count: usize = 0;
+    while (at.* < body.len and count < limit) : (count += 1) {
+        const digit = std.fmt.charToDigit(body[at.*], base) catch break;
+        value = value *% base +% digit;
+        at.* += 1;
+    }
+    return value;
+}
+
 fn character(text: []const u8) Value {
     const open = std.mem.findScalar(u8, text, '\'') orelse return .{ .bits = 0 };
     const body = text[open + 1 .. text.len - 1];
-    if (body.len == 0) return .{ .bits = 0 };
-    if (body[0] != '\\' or body.len == 1) return .{ .bits = body[0] };
-    const escaped: u64 = switch (body[1]) {
-        'n' => '\n',
-        't' => '\t',
-        'r' => '\r',
-        'a' => 7,
-        'b' => 8,
-        'f' => 12,
-        'v' => 11,
-        'e' => 27,
-        'x' => std.fmt.parseInt(u64, body[2..], 16) catch 0,
-        '0'...'7' => std.fmt.parseInt(u64, body[1..], 8) catch 0,
-        else => body[1],
-    };
-    // NOTE: plain `char` is signed on the targets so far.
-    if (open == 0 and escaped > 0x7f and escaped <= 0xff) {
-        return .{ .bits = escaped | ~@as(u64, 0xff) };
+    var at: usize = 0;
+    if (open > 0) {
+        const value = if (body.len > 0) element(body, &at) else 0;
+        // NOTE: `char16_t` and `char32_t` are unsigned, and so is `char8_t`; `wchar_t` is not on these targets.
+        return .{ .bits = value, .unsigned = text[0] != 'L' };
     }
-    return .{ .bits = escaped };
+
+    // NOTE: GCC packs several characters into an `int`, the first one highest.
+    var packed_value: u64 = 0;
+    var count: usize = 0;
+    while (at < body.len) : (count += 1) {
+        packed_value = (packed_value << 8) | (element(body, &at) & 0xff);
+    }
+    // NOTE: plain `char` is signed on the targets so far.
+    const narrowed: i64 = if (count == 1)
+        @as(i8, @bitCast(@as(u8, @truncate(packed_value))))
+    else
+        @as(i32, @bitCast(@as(u32, @truncate(packed_value))));
+    return .{ .bits = @bitCast(narrowed) };
 }
 
 // NOTE: `tokens` are the directive's, after `defined` and macros have been dealt with.
