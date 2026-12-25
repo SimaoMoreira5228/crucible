@@ -44,6 +44,17 @@ test "static addresses, computed goto, sizeof expressions and compound literals 
     try compiles("int f(int n) { static void *at[] = {&&one, &&two}; int r = 0; goto *at[n & 1]; one: r = 1; goto *at[1]; two: return r + sizeof(n + 1L) + sizeof((int[]){1, 2}) + _Generic(n, int: 1, default: 2); }");
 }
 
+test "generic selection preserves pointed-to qualifiers and enum identity" {
+    try compiles(
+        "enum alpha { A }; enum beta { B }; enum gamma; enum gamma *g; enum gamma { G }; " ++
+            "const int *p; int * const q; " ++
+            "_Static_assert(_Generic(p, const int *: 1, int *: 0), \"pointee qualifier\"); " ++
+            "_Static_assert(_Generic(q, int *: 1, default: 0), \"top qualifier\"); " ++
+            "_Static_assert(_Generic((enum alpha)0, enum beta: 0, enum alpha: 1), \"enum identity\"); " ++
+            "_Static_assert(_Generic((enum gamma)0, enum gamma: 1), \"forward enum identity\");",
+    );
+}
+
 test "gcc extensions that system headers and SQLite use are accepted" {
     try compiles("typedef __signed__ __int128 s128 __attribute__((aligned(16))); struct s { s128 v; }; int f(void) { return sizeof(struct s); }");
     try compiles("typedef struct { void *p[4]; } buf __attribute__((__aligned__)); buf b; int f(void) { buf c = b; return sizeof c; }");

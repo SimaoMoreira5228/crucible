@@ -282,7 +282,7 @@ pub fn rvalue(ctx: *Context, node: u32) Error!Value {
 
 fn generic(ctx: *Context, node: u32) Error!u32 {
     const parts = try ctx.children(node);
-    var controlling = try typeOf(ctx, parts[0]);
+    var controlling = ctx.types.plain(try typeOf(ctx, parts[0]));
     const found = ctx.types.get(controlling);
     if (found.kind == .array) controlling = try ctx.types.pointer(ctx.arena, found.child);
     var fallback: ?u32 = null;

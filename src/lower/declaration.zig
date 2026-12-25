@@ -81,6 +81,7 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
     var words = Words{};
     var named: ?types.Id = null;
     var qualified_atomic = false;
+    var qualifiers: u8 = 0;
     var alignment: u32 = 0;
     var automatic = false;
     var deduced = false;
@@ -112,6 +113,7 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
                 alignment = @max(alignment, @as(u32, @intCast(value)));
             },
             else => {
+                qualifiers |= qualifier(ctx, node);
                 const text = ctx.token(node).text;
                 if (std.mem.eql(u8, text, "typedef")) {
                     result.typedef = true;
@@ -162,9 +164,19 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
     // NOTE: C23 `auto` with nothing else to say what the type is takes it from the initializer.
     result.deduced = deduced or (automatic and named == null and std.meta.eql(words, Words{}));
     result.type = named orelse words.resolve();
+    result.type = try ctx.types.qualified(ctx.arena, result.type, qualifiers);
     if (qualified_atomic) result.type = try ctx.types.atomicOf(ctx.arena, result.type);
     if (alignment > ctx.types.alignment(result.type)) result.type = try ctx.types.aligned(ctx.arena, result.type, alignment);
     return result;
+}
+
+fn qualifier(ctx: *const Context, node: u32) u8 {
+    return switch (ctx.token(node).id.keyword() orelse return 0) {
+        .@"const", .__const, .__const__ => types.const_qualifier,
+        .@"volatile", .__volatile, .__volatile__ => types.volatile_qualifier,
+        .restrict, .__restrict, .__restrict__ => types.restrict_qualifier,
+        else => 0,
+    };
 }
 
 fn builtinType(ctx: *const Context, name: []const u8) ?types.Id {
@@ -260,10 +272,23 @@ fn enumeration(ctx: *Context, node: u32) Error!types.Id {
         negative = negative or next < 0;
         next +%= 1;
     }
-    if (!listed) return if (tag) |id| ctx.tags.get(id) orelse types.int_type else types.int_type;
+    if (!listed) {
+        if (tag) |id| {
+            if (ctx.tags.get(id)) |kind| return kind;
+            const kind = try ctx.types.enumeration(ctx.arena, types.int_type, null);
+            try ctx.declareTag(id, kind);
+            return kind;
+        }
+        return types.int_type;
+    }
     const kind = if (negative) types.int_type else types.unsigned_int;
-    if (tag) |id| try ctx.declareTag(id, kind);
-    return kind;
+    const identity = if (tag) |id| blk: {
+        const previous = ctx.tags.get(id) orelse break :blk null;
+        break :blk ctx.types.get(previous).enum_identity;
+    } else null;
+    const enumeration = try ctx.types.enumeration(ctx.arena, kind, identity);
+    if (tag) |id| try ctx.declareTag(id, enumeration);
+    return enumeration;
 }
 
 pub fn declarator(ctx: *Context, node: u32, base: types.Id) Error!Declared {
@@ -272,6 +297,9 @@ pub fn declarator(ctx: *Context, node: u32, base: types.Id) Error!Declared {
     var at: usize = 0;
     while (at < parts.len and ctx.tag(parts[at]) == .pointer) : (at += 1) {
         current = try ctx.types.pointer(ctx.arena, current);
+        var qualifiers: u8 = 0;
+        for (try ctx.children(parts[at])) |child| qualifiers |= qualifier(ctx, child);
+        current = try ctx.types.qualified(ctx.arena, current, qualifiers);
     }
 
     var core: ?u32 = null;

@@ -14,6 +14,10 @@ pub const Kind = enum {
     floating,
 };
 
+pub const const_qualifier: u8 = 1;
+pub const volatile_qualifier: u8 = 2;
+pub const restrict_qualifier: u8 = 4;
+
 pub const Field = struct {
     // NOTE: null for an anonymous struct or union, whose members are looked up as if they were here.
     name: ?NameId,
@@ -44,6 +48,9 @@ pub const Type = struct {
     kind: Kind,
     bits: u16 = 0,
     signed: bool = false,
+    qualifiers: u8 = 0,
+    unqualified: ?Id = null,
+    enum_identity: ?Id = null,
     // NOTE: what a pointer points to, what an array holds or what a function returns.
     child: Id = 0,
     // NOTE: null for an array whose length is not yet known.
@@ -125,13 +132,47 @@ pub const Table = struct {
         return self.add(arena, .{ .kind = .pointer, .bits = 64, .child = child });
     }
 
-    // TODO: qualifiers and the identity of an enum are not kept, so `_Generic` cannot tell those apart.
+    pub fn qualified(self: *Table, arena: std.mem.Allocator, id: Id, qualifiers: u8) !Id {
+        if (qualifiers == 0) return id;
+        var value = self.get(id);
+        value.qualifiers |= qualifiers;
+        value.unqualified = self.plain(id);
+        return self.add(arena, value);
+    }
+
+    pub fn enumeration(
+        self: *Table,
+        arena: std.mem.Allocator,
+        base: Id,
+        identity: ?Id,
+    ) !Id {
+        const underlying = self.get(base);
+        const enumeration_id = try self.add(arena, .{
+            .kind = .integer,
+            .bits = underlying.bits,
+            .signed = underlying.signed,
+            .enum_identity = identity,
+        });
+        if (identity == null) self.entries.items[enumeration_id].enum_identity = enumeration_id;
+        return enumeration_id;
+    }
+
     pub fn same(self: *const Table, a: Id, b: Id) bool {
-        if (self.plain(a) == self.plain(b)) return true;
+        if (a == b) return true;
         const x = self.get(a);
         const y = self.get(b);
+        if (x.qualifiers != y.qualifiers) return false;
+        if (x.atomic != null or y.atomic != null) {
+            if (x.atomic) |atomic| return if (y.atomic) |other| self.same(atomic, other) else false;
+            return false;
+        }
         if (x.kind != y.kind) return false;
         return switch (x.kind) {
+            .void, .boolean, .floating => self.unqualifiedId(a) == self.unqualifiedId(b),
+            .integer => if (x.enum_identity != null or y.enum_identity != null)
+                x.enum_identity == y.enum_identity
+            else
+                self.unqualifiedId(a) == self.unqualifiedId(b),
             .record => x.record == y.record,
             .pointer => self.same(x.child, y.child),
             // NOTE: an array of unknown length is compatible with any length.
@@ -139,12 +180,15 @@ pub const Table = struct {
             .function => {
                 if (x.parameters.len != y.parameters.len or !self.same(x.child, y.child)) return false;
                 for (x.parameters, y.parameters) |p, q| {
-                    if (!self.same(p, q)) return false;
+                    if (!self.same(self.plain(p), self.plain(q))) return false;
                 }
                 return true;
             },
-            else => false,
         };
+    }
+
+    fn unqualifiedId(self: *const Table, id: Id) Id {
+        return self.get(id).unqualified orelse id;
     }
 
     pub fn atomicOf(self: *Table, arena: std.mem.Allocator, id: Id) !Id {
@@ -156,7 +200,9 @@ pub const Table = struct {
 
     // NOTE: the type of a value read from an object of type `id`.
     pub fn plain(self: *const Table, id: Id) Id {
-        return self.get(id).atomic orelse id;
+        const value = self.get(id);
+        if (value.atomic) |atomic| return self.plain(atomic);
+        return value.unqualified orelse id;
     }
 
     pub fn aligned(self: *Table, arena: std.mem.Allocator, id: Id, over: u32) !Id {
@@ -223,3 +269,30 @@ pub const Table = struct {
         return if (x.signed) right else left;
     }
 };
+
+test "qualified and enumerated types keep their identities" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var table = try Table.init(allocator);
+
+    const const_int = try table.qualified(allocator, int_type, const_qualifier);
+    try std.testing.expect(!table.same(const_int, int_type));
+    try std.testing.expectEqual(int_type, table.plain(const_int));
+
+    const pointer_to_const = try table.pointer(allocator, const_int);
+    const pointer_to_int = try table.pointer(allocator, int_type);
+    try std.testing.expect(!table.same(pointer_to_const, pointer_to_int));
+
+    const const_pointer = try table.qualified(allocator, pointer_to_int, const_qualifier);
+    try std.testing.expect(table.same(table.plain(const_pointer), pointer_to_int));
+
+    const first_enum = try table.enumeration(allocator, unsigned_int, null);
+    const second_enum = try table.enumeration(allocator, unsigned_int, null);
+    try std.testing.expect(!table.same(first_enum, second_enum));
+
+    const first_identity = table.get(first_enum).enum_identity;
+    const completed_enum = try table.enumeration(allocator, int_type, first_identity);
+    try std.testing.expect(table.same(first_enum, completed_enum));
+    try std.testing.expect(!table.same(first_enum, unsigned_int));
+}

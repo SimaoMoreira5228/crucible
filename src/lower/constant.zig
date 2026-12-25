@@ -75,7 +75,10 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Constant {
             const parts = try ctx.children(node);
             const left = try declaration.typeName(ctx, parts[0]);
             const right = try declaration.typeName(ctx, parts[1]);
-            return .{ .value = @intFromBool(ctx.types.same(left, right)), .type = types.int_type };
+            return .{
+                .value = @intFromBool(ctx.types.same(ctx.types.plain(left), ctx.types.plain(right))),
+                .type = types.int_type,
+            };
         },
         .call => {
             const chosen = try chosenExpression(ctx, node) orelse return ctx.fail(node, "not a constant expression");
