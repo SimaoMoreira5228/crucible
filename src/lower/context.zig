@@ -30,7 +30,10 @@ pub const Symbol = struct {
 
 const Shadowed = struct {
     id: Id,
-    symbol: ?Symbol,
+    previous: union(enum) {
+        symbol: ?Symbol,
+        tag: ?types.Id,
+    },
 };
 
 pub const Value = struct {
@@ -72,6 +75,7 @@ pub const Function = struct {
     switching: ?*Switch = null,
     // NOTE: whether the current block already ends in a jump or return.
     terminated: bool = false,
+    scope: usize = 0,
 };
 
 pub const Context = struct {
@@ -83,7 +87,10 @@ pub const Context = struct {
     module: *c.ig_module,
     types: types.Table,
     symbols: std.AutoHashMapUnmanaged(Id, Symbol) = .empty,
+    // NOTE: struct, union and enum tags have a namespace of their own.
+    tags: std.AutoHashMapUnmanaged(Id, types.Id) = .empty,
     shadowed: std.ArrayList(Shadowed) = .empty,
+    records: u32 = 0,
     function: ?*Function = null,
     strings: u32 = 0,
     diagnostic: Diagnostic = .{},
@@ -118,22 +125,54 @@ pub const Context = struct {
     }
 
     pub fn declare(self: *Context, id: Id, symbol: Symbol) Error!void {
-        try self.shadowed.append(self.arena, .{ .id = id, .symbol = self.symbols.get(id) });
+        try self.shadowed.append(self.arena, .{ .id = id, .previous = .{ .symbol = self.symbols.get(id) } });
         try self.symbols.put(self.arena, id, symbol);
+    }
+
+    pub fn declareTag(self: *Context, id: Id, kind: types.Id) Error!void {
+        try self.shadowed.append(self.arena, .{ .id = id, .previous = .{ .tag = self.tags.get(id) } });
+        try self.tags.put(self.arena, id, kind);
     }
 
     pub fn enterScope(self: *const Context) usize {
         return self.shadowed.items.len;
     }
 
+    pub fn declaredSince(self: *const Context, mark: usize, id: Id) bool {
+        for (self.shadowed.items[mark..]) |entry| {
+            if (entry.id == id and entry.previous == .tag) return true;
+        }
+        return false;
+    }
+
     pub fn leaveScope(self: *Context, mark: usize) Error!void {
         while (self.shadowed.items.len > mark) {
             const entry = self.shadowed.pop().?;
-            if (entry.symbol) |symbol| {
-                try self.symbols.put(self.arena, entry.id, symbol);
-            } else {
-                _ = self.symbols.remove(entry.id);
+            switch (entry.previous) {
+                .symbol => |symbol| if (symbol) |found| {
+                    try self.symbols.put(self.arena, entry.id, found);
+                } else {
+                    _ = self.symbols.remove(entry.id);
+                },
+                .tag => |tag_type| if (tag_type) |found| {
+                    try self.tags.put(self.arena, entry.id, found);
+                } else {
+                    _ = self.tags.remove(entry.id);
+                },
             }
+        }
+    }
+
+    // NOTE: a struct or union value is carried as the address of an object holding it.
+    pub fn isRecord(self: *const Context, id: types.Id) bool {
+        return self.types.get(id).kind == .record;
+    }
+
+    pub fn rejectLayoutAttributes(self: *Context, node: u32) Error!void {
+        const size = self.tree.nodes.items(.size)[node];
+        var index = node + 1 - size;
+        while (index <= node) : (index += 1) {
+            if (self.tag(index) == .layout_attribute) return self.fail(index, "this attribute is not supported yet");
         }
     }
 
@@ -142,7 +181,7 @@ pub const Context = struct {
         const result = switch (value.kind) {
             .void => c.ig_type_void(self.context),
             .boolean, .integer => c.ig_type_int(self.context, value.bits),
-            .pointer, .function, .array => c.ig_type_ptr(self.context),
+            .pointer, .function, .array, .record => c.ig_type_ptr(self.context),
         };
         return result orelse self.fail(node, "out of types");
     }

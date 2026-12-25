@@ -22,21 +22,100 @@ pub fn completeArray(ctx: *Context, initial: u32, kind: types.Id) Error!types.Id
     return ctx.types.add(ctx.arena, .{ .kind = .array, .child = found.child, .count = count });
 }
 
+pub const Element = struct {
+    node: u32,
+    type: types.Id,
+    offset: u64,
+};
+
+pub fn elements(ctx: *Context, node: u32, kind: types.Id) Error![]const Element {
+    var walk = Walk{ .ctx = ctx, .items = try ctx.children(node) };
+    try walk.fill(kind, 0, true);
+    if (walk.at < walk.items.len) return ctx.fail(walk.items[walk.at], "too many initializers");
+    return walk.result.items;
+}
+
+const Walk = struct {
+    ctx: *Context,
+    items: []const u32,
+    at: usize = 0,
+    result: std.ArrayList(Element) = .empty,
+
+    // NOTE: takes items for the parts of `kind`. Without braces of its own it stops when it is full.
+    fn fill(self: *Walk, kind: types.Id, base: u64, braced: bool) Error!void {
+        const ctx = self.ctx;
+        const found = ctx.types.get(kind);
+        const length: u64 = if (found.kind == .array)
+            found.count.?
+        else if (found.record.?.is_union)
+            @min(1, found.record.?.fields.len)
+        else
+            found.record.?.fields.len;
+
+        var index: u64 = 0;
+        while (self.at < self.items.len) {
+            var item = self.items[self.at];
+            if (ctx.tag(item) == .designation) {
+                if (!braced) return;
+                const pieces = try ctx.children(item);
+                if (pieces.len != 2 or ctx.tag(pieces[0]) != .field_designator or found.kind != .record) {
+                    return ctx.fail(item, "this designator is not supported yet");
+                }
+                const name = ctx.token(pieces[0]).id;
+                index = for (found.record.?.fields, 0..) |field, position| {
+                    if (field.name == name) break position;
+                } else return ctx.fail(item, "no such member");
+                item = pieces[1];
+            } else if (index >= length) return;
+
+            var part: types.Id = found.child;
+            var offset: u64 = 0;
+            if (found.kind == .array) {
+                offset = index * ctx.types.size(part).?;
+            } else {
+                const field = found.record.?.fields[@intCast(index)];
+                part = field.type;
+                offset = field.offset;
+            }
+            if (try self.elided(item, part)) {
+                try self.fill(part, base + offset, false);
+            } else {
+                try self.result.append(ctx.arena, .{ .node = item, .type = part, .offset = base + offset });
+                self.at += 1;
+            }
+            index += 1;
+        }
+    }
+
+    fn elided(self: *Walk, item: u32, part: types.Id) Error!bool {
+        const ctx = self.ctx;
+        const found = ctx.types.get(part);
+        if (found.kind != .array and found.kind != .record) return false;
+        if (ctx.tag(item) == .initializer_list) return false;
+        if (ctx.tag(item) == .string) return !(found.kind == .array and ctx.types.get(found.child).bits == 8);
+        if (found.kind == .array) return true;
+        // TODO: a constant is taken to start the members, anything else to be a whole struct.
+        _ = constant.evaluate(ctx, item) catch |err| switch (err) {
+            error.CompileFailed => return false,
+            else => return err,
+        };
+        return true;
+    }
+};
+
 fn encode(ctx: *Context, node: u32, kind: types.Id, bytes: []u8) Error!void {
     const found = ctx.types.get(kind);
-    if (found.kind == .array) {
-        if (ctx.tag(node) == .string and ctx.types.get(found.child).bits == 8) {
-            const text = try literal.string(ctx, node);
-            const length = @min(text.len, bytes.len);
-            @memcpy(bytes[0..length], text[0..length]);
-            return;
-        }
-        if (ctx.tag(node) != .initializer_list) return ctx.fail(node, "unsupported array initializer");
-        const stride: usize = @intCast(ctx.types.size(found.child).?);
-        for (try ctx.children(node), 0..) |item, index| {
-            if (ctx.tag(item) == .designation) return ctx.fail(item, "designated initializers are not supported yet");
-            if (index >= found.count.?) return ctx.fail(item, "too many initializers");
-            try encode(ctx, item, found.child, bytes[index * stride ..][0..stride]);
+    if (found.kind == .array and ctx.tag(node) == .string and ctx.types.get(found.child).bits == 8) {
+        const text = try literal.string(ctx, node);
+        const length = @min(text.len, bytes.len);
+        @memcpy(bytes[0..length], text[0..length]);
+        return;
+    }
+    if (found.kind == .array or found.kind == .record) {
+        if (ctx.tag(node) != .initializer_list) return ctx.fail(node, "braces around this initializer are needed");
+        for (try elements(ctx, node, kind)) |element| {
+            const size: usize = @intCast(ctx.types.size(element.type).?);
+            try encode(ctx, element.node, element.type, bytes[@intCast(element.offset)..][0..size]);
         }
         return;
     }

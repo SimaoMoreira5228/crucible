@@ -21,6 +21,9 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
     switch (ctx.tag(node)) {
         .compound => {
             const scope = ctx.enterScope();
+            const outer = function.scope;
+            function.scope = scope;
+            defer function.scope = outer;
             for (try ctx.children(node)) |child| {
                 try statement(ctx, child);
             }

@@ -38,6 +38,11 @@ pub fn compile(
         if (token.kind == .end) break;
         try tokens.append(arena, token);
     }
+    for (pp.pragmas.items) |pragma| {
+        if (pragma.tokens.len > 0 and std.mem.eql(u8, pragma.tokens[0].text, "pack")) {
+            return .{ .failed = .{ .line = pragma.tokens[0].line, .message = "#pragma pack is not supported yet" } };
+        }
+    }
     var parser = try Parser.init(gpa, arena, &pp.identifiers, tokens.items);
     const tree = parser.parse() catch return .{ .failed = .{ .line = parser.diagnostic.line, .message = parser.diagnostic.message } };
 

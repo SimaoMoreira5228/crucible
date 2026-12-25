@@ -3,6 +3,7 @@ const c = @import("ingot");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const constant = @import("constant.zig");
+const record = @import("record.zig");
 const Id = @import("../lex/identifiers.zig").Id;
 
 const Context = context.Context;
@@ -51,12 +52,17 @@ const Words = struct {
 
 fn isSpecifier(ctx: *const Context, node: u32) bool {
     return switch (ctx.tag(node)) {
-        .specifier, .typedef_name, .typeof, .alignment, .record, .enumeration => true,
+        .specifier, .typedef_name, .typeof, .alignment, .record, .enumeration, .layout_attribute => true,
         else => false,
     };
 }
 
 pub fn specifiers(ctx: *Context, parts: []const u32) Error!Specified {
+    return scopedSpecifiers(ctx, parts, 0, false);
+}
+
+// NOTE: `alone` is set when no declarator follows, as in `struct s;`.
+pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: bool) Error!Specified {
     var result = Specified{ .type = types.int_type, .count = 0 };
     var words = Words{};
     var named: ?types.Id = null;
@@ -69,7 +75,8 @@ pub fn specifiers(ctx: *Context, parts: []const u32) Error!Specified {
                 named = symbol.type;
             },
             .enumeration => named = try enumeration(ctx, node),
-            .record => return ctx.fail(node, "structures and unions are not supported yet"),
+            .record => named = try record.specifier(ctx, node, scope, alone),
+            .layout_attribute => return ctx.fail(node, "this attribute is not supported yet"),
             .typeof => return ctx.fail(node, "typeof is not supported yet"),
             .alignment => return ctx.fail(node, "_Alignas is not supported yet"),
             else => {

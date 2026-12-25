@@ -5,15 +5,19 @@ const types = @import("../sema/types.zig");
 const declarations = @import("declaration.zig");
 const expression = @import("expression.zig");
 const global = @import("global.zig");
+const literal = @import("literal.zig");
 
 const Context = context.Context;
 const Error = context.Error;
 
 pub fn declaration(ctx: *Context, node: u32) Error!void {
     const parts = try ctx.children(node);
-    const specified = try declarations.specifiers(ctx, parts);
+    const scope = if (ctx.function) |function| function.scope else 0;
+    const alone = parts.len > 0 and ctx.tag(parts[parts.len - 1]) != .init_declarator;
+    const specified = try declarations.scopedSpecifiers(ctx, parts, scope, alone);
     for (parts[specified.count..]) |item| {
         if (ctx.tag(item) != .init_declarator) return ctx.fail(item, "unsupported declaration");
+        try ctx.rejectLayoutAttributes(item);
         const inner = try ctx.children(item);
         const declared = try declarations.declarator(ctx, inner[0], specified.type);
         const id = declared.name orelse return ctx.fail(item, "a declaration without a name");
@@ -37,7 +41,7 @@ fn variable(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id, 
     if (initial) |found| kind = try global.completeArray(ctx, found, kind);
     const size = ctx.types.size(kind) orelse return ctx.fail(node, "a variable of incomplete type");
 
-    if (ctx.types.get(kind).kind != .array and !function.addressed.contains(id)) {
+    if (ctx.types.get(kind).kind != .array and !ctx.isRecord(kind) and !function.addressed.contains(id)) {
         const handle = try ctx.check(node, c.ig_builder_var(function.builder, try ctx.irType(node, kind)));
         try ctx.declare(id, .{ .type = kind, .storage = .{ .variable = handle } });
         if (initial) |found| {
@@ -56,51 +60,32 @@ fn variable(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id, 
 
 fn initialize(ctx: *Context, node: u32, kind: types.Id, address: *c.ig_value) Error!void {
     const found = ctx.types.get(kind);
-    if (found.kind != .array) {
-        var value = node;
-        if (ctx.tag(node) == .initializer_list) value = (try ctx.children(node))[0];
-        const result = try expression.rvalue(ctx, value);
-        _ = try expression.write(ctx, node, .{ .type = kind, .target = .{ .address = address } }, result);
-        return;
-    }
-
-    const element = found.child;
-    const stride = ctx.types.size(element).?;
-    const count = found.count.?;
-    var filled: u64 = 0;
-    if (ctx.tag(node) == .string and ctx.types.get(element).bits == 8) {
-        const bytes = try @import("literal.zig").string(ctx, node);
-        for (bytes[0..@min(bytes.len, count)], 0..) |byte, index| {
-            const value = try expression.integer(ctx, node, types.char_type, @as(i8, @bitCast(byte)));
-            const target = try expression.offset(ctx, node, address, index);
-            _ = try expression.write(ctx, node, .{ .type = element, .target = .{ .address = target } }, value);
-        }
-        filled = @min(bytes.len, count);
-    } else {
-        if (ctx.tag(node) != .initializer_list) return ctx.fail(node, "unsupported array initializer");
-        for (try ctx.children(node)) |item| {
-            if (ctx.tag(item) == .designation) return ctx.fail(item, "designated initializers are not supported yet");
-            if (filled >= count) return ctx.fail(item, "too many initializers");
-            try initialize(ctx, item, element, try expression.offset(ctx, item, address, filled * stride));
-            filled += 1;
-        }
-    }
-    // NOTE: the elements left out are zero.
-    while (filled < count) : (filled += 1) {
-        const target = try expression.offset(ctx, node, address, filled * stride);
-        try zero(ctx, node, element, target);
-    }
-}
-
-fn zero(ctx: *Context, node: u32, kind: types.Id, address: *c.ig_value) Error!void {
-    const found = ctx.types.get(kind);
-    if (found.kind != .array) {
-        const value = try expression.integer(ctx, node, types.int_type, 0);
+    const listed = ctx.tag(node) == .initializer_list;
+    const text = found.kind == .array and ctx.tag(node) == .string and ctx.types.get(found.child).bits == 8;
+    if (!listed and !text) {
+        if (found.kind == .array) return ctx.fail(node, "braces around this initializer are needed");
+        const value = try expression.rvalue(ctx, node);
         _ = try expression.write(ctx, node, .{ .type = kind, .target = .{ .address = address } }, value);
         return;
     }
-    const stride = ctx.types.size(found.child).?;
-    for (0..found.count.?) |index| {
-        try zero(ctx, node, found.child, try expression.offset(ctx, node, address, index * stride));
+    if (found.kind != .array and found.kind != .record) {
+        return initialize(ctx, (try ctx.children(node))[0], kind, address);
+    }
+
+    // NOTE: what the initializer leaves out is zero.
+    const zero = try expression.integer(ctx, node, types.int_type, 0);
+    try expression.memory(ctx, node, "memset", address, zero.value.?, ctx.types.size(kind).?);
+    if (text) {
+        const bytes = try literal.string(ctx, node);
+        for (bytes[0..@min(bytes.len, found.count.?)], 0..) |byte, index| {
+            const value = try expression.integer(ctx, node, types.char_type, @as(i8, @bitCast(byte)));
+            const target = try expression.offset(ctx, node, address, index);
+            _ = try expression.write(ctx, node, .{ .type = found.child, .target = .{ .address = target } }, value);
+        }
+        return;
+    }
+    for (try global.elements(ctx, node, kind)) |element| {
+        const target = try expression.offset(ctx, element.node, address, element.offset);
+        try initialize(ctx, element.node, element.type, target);
     }
 }

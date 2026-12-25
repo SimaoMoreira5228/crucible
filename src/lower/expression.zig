@@ -6,6 +6,7 @@ const constant = @import("constant.zig");
 const literal = @import("literal.zig");
 const declaration = @import("declaration.zig");
 const call = @import("call.zig");
+const record = @import("record.zig");
 const operator = @import("operator.zig");
 
 const Context = context.Context;
@@ -26,6 +27,10 @@ pub fn convert(ctx: *Context, node: u32, from: Value, to: types.Id) Error!Value 
     const target = ctx.types.get(to);
     if (target.kind == .void) return .{ .type = to };
     const value = from.value orelse return ctx.fail(node, "a void value is used");
+    if (ctx.isRecord(to)) {
+        if (from.type != to) return ctx.fail(node, "incompatible struct or union");
+        return from;
+    }
     const source = ctx.types.get(from.type);
     if (!ctx.types.isScalar(to)) return ctx.fail(node, "unsupported conversion");
 
@@ -84,6 +89,7 @@ pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
             // NOTE: arrays and functions turn into pointers where a value is wanted.
             if (found.kind == .array) return .{ .type = try ctx.types.pointer(ctx.arena, found.child), .value = address };
             if (found.kind == .function) return .{ .type = try ctx.types.pointer(ctx.arena, place.type), .value = address };
+            if (found.kind == .record) return .{ .type = place.type, .value = address };
             const ty = try ctx.irType(node, place.type);
             return .{ .type = place.type, .value = try ctx.check(node, c.ig_load(b, ty, address, 0, 0)) };
         },
@@ -95,9 +101,25 @@ pub fn write(ctx: *Context, node: u32, place: Place, value: Value) Error!Value {
     const b = builder(ctx);
     switch (place.target) {
         .variable => |variable| try ctx.succeed(node, c.ig_builder_def(b, variable, converted.value)),
-        .address => |address| _ = try ctx.check(node, c.ig_store(b, address, converted.value, 0, 0)),
+        .address => |address| if (ctx.isRecord(place.type)) {
+            try copy(ctx, node, address, converted.value.?, ctx.types.size(place.type).?);
+        } else {
+            _ = try ctx.check(node, c.ig_store(b, address, converted.value, 0, 0));
+        },
     }
     return converted;
+}
+
+// NOTE: `memcpy` or `memset`, which INGOT expects the C library to provide.
+pub fn memory(ctx: *Context, node: u32, name: [*:0]const u8, to: *c.ig_value, from: *c.ig_value, size: u64) Error!void {
+    const length = try integer(ctx, node, types.unsigned_long, @intCast(size));
+    var arguments = [_]?*c.ig_value{ to, from, length.value };
+    const result = c.ig_type_ptr(ctx.context);
+    _ = try ctx.check(node, c.ig_call_symbol(builder(ctx), name, result, &arguments, arguments.len, c.IG_CC_C));
+}
+
+fn copy(ctx: *Context, node: u32, to: *c.ig_value, from: *c.ig_value, size: u64) Error!void {
+    try memory(ctx, node, "memcpy", to, from, size);
 }
 
 pub fn offset(ctx: *Context, node: u32, base: *c.ig_value, bytes: u64) Error!*c.ig_value {
@@ -153,9 +175,25 @@ pub fn lvalue(ctx: *Context, node: u32) Error!Place {
             const kind = try ctx.types.add(ctx.arena, .{ .kind = .array, .child = types.char_type, .count = found.length });
             return globalPlace(ctx, node, kind, found.global);
         },
-        .member_access => return ctx.fail(node, "structures and unions are not supported yet"),
+        .member_access => return member(ctx, node),
         else => return ctx.fail(node, "not something that can be assigned to"),
     }
+}
+
+fn member(ctx: *Context, node: u32) Error!Place {
+    const parts = try ctx.children(node);
+    var base: Value = undefined;
+    if (std.mem.eql(u8, ctx.token(node).text, "->")) {
+        const place = try dereference(ctx, node, try rvalue(ctx, parts[0]));
+        base = try read(ctx, node, place);
+    } else {
+        base = try rvalue(ctx, parts[0]);
+    }
+    const found = ctx.types.get(base.type);
+    if (found.kind != .record) return ctx.fail(node, "only a struct or union has members");
+    const name = ctx.token(parts[1]).id;
+    const field = record.find(ctx, found.record.?, name) orelse return ctx.fail(node, "no such member");
+    return .{ .type = field.type, .target = .{ .address = try offset(ctx, node, base.value.?, field.offset) } };
 }
 
 fn dereference(ctx: *Context, node: u32, pointer: Value) Error!Place {
@@ -176,7 +214,7 @@ pub fn rvalue(ctx: *Context, node: u32) Error!Value {
             if (symbol.storage == .function) return call.address(ctx, node, symbol.type);
             return read(ctx, node, try lvalue(ctx, node));
         },
-        .string, .index => return read(ctx, node, try lvalue(ctx, node)),
+        .string, .index, .member_access => return read(ctx, node, try lvalue(ctx, node)),
         .unary => return operator.unary(ctx, node),
         .postfix => return operator.step(ctx, node, (try ctx.children(node))[0], true),
         .binary => return operator.binary(ctx, node),
@@ -224,6 +262,20 @@ fn typeOf(ctx: *Context, node: u32) Error!types.Id {
             .count = (try literal.string(ctx, node)).len,
         }),
         .cast => return declaration.typeName(ctx, (try ctx.children(node))[0]),
+        .call => {
+            var callee = ctx.types.get(try typeOf(ctx, (try ctx.children(node))[0]));
+            if (callee.kind == .pointer) callee = ctx.types.get(callee.child);
+            if (callee.kind != .function) return ctx.fail(node, "only a function can be called");
+            return callee.child;
+        },
+        .member_access => {
+            const parts = try ctx.children(node);
+            var base = try typeOf(ctx, parts[0]);
+            if (std.mem.eql(u8, ctx.token(node).text, "->")) base = ctx.types.get(base).child;
+            const found = ctx.types.get(base).record orelse return ctx.fail(node, "only a struct or union has members");
+            const field = record.find(ctx, found, ctx.token(parts[1]).id) orelse return ctx.fail(node, "no such member");
+            return field.type;
+        },
         .index, .unary => {
             if (ctx.tag(node) == .unary and !std.mem.eql(u8, ctx.token(node).text, "*")) {
                 return ctx.fail(node, "sizeof this expression is not supported yet");

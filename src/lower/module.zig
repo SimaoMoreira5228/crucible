@@ -7,6 +7,7 @@ const statement = @import("statement.zig");
 const control = @import("control.zig");
 const global = @import("global.zig");
 const call = @import("call.zig");
+const record = @import("record.zig");
 const Id = @import("../lex/identifiers.zig").Id;
 
 const Context = context.Context;
@@ -25,9 +26,11 @@ pub fn translationUnit(ctx: *Context) Error!void {
 
 fn fileDeclaration(ctx: *Context, node: u32) Error!void {
     const parts = try ctx.children(node);
-    const specified = try declarations.specifiers(ctx, parts);
+    const alone = parts.len > 0 and ctx.tag(parts[parts.len - 1]) != .init_declarator;
+    const specified = try declarations.scopedSpecifiers(ctx, parts, 0, alone);
     for (parts[specified.count..]) |item| {
         if (ctx.tag(item) != .init_declarator) return ctx.fail(item, "unsupported declaration");
+        try ctx.rejectLayoutAttributes(item);
         const inner = try ctx.children(item);
         const declared = try declarations.declarator(ctx, inner[0], specified.type);
         const id = declared.name orelse return ctx.fail(item, "a declaration without a name");
@@ -78,6 +81,14 @@ fn definition(ctx: *Context, node: u32) Error!void {
         result,
     ));
     if (specified.static) try ctx.succeed(node, c.ig_func_set_linkage(emitted, c.IG_LINKAGE_LOCAL));
+    for (signature.parameters, 0..) |kind, index| {
+        if (!ctx.isRecord(kind)) continue;
+        const layout = try record.layout(ctx, node, kind);
+        try ctx.succeed(node, c.ig_func_set_param_struct(emitted, @intCast(index), layout));
+    }
+    if (ctx.isRecord(signature.child)) {
+        try ctx.succeed(node, c.ig_func_set_result_struct(emitted, try record.layout(ctx, node, signature.child)));
+    }
 
     var function = context.Function{
         .builder = try ctx.check(node, c.ig_builder_new(emitted)),
@@ -89,9 +100,16 @@ fn definition(ctx: *Context, node: u32) Error!void {
     try findAddressed(ctx, body, &function);
 
     const scope = ctx.enterScope();
+    function.scope = scope;
     for (signature.parameters, declared.parameters, 0..) |kind, parameter, index| {
         const parameter_id = parameter orelse return ctx.fail(node, "a parameter without a name");
         var handle = try ctx.check(node, c.ig_builder_param_var(function.builder, @intCast(index)));
+        // NOTE: a struct arrives as the address of the callee's own copy.
+        if (ctx.isRecord(kind)) {
+            const address = try ctx.check(node, c.ig_builder_use(function.builder, handle));
+            try ctx.declare(parameter_id, .{ .type = kind, .storage = .{ .local = address } });
+            continue;
+        }
         if (!function.addressed.contains(parameter_id)) {
             try ctx.declare(parameter_id, .{ .type = kind, .storage = .{ .variable = handle } });
             continue;
@@ -121,7 +139,7 @@ fn finish(ctx: *Context, node: u32) Error!void {
         var value: ?*c.ig_value = null;
         if (function.result != types.void_type) {
             const ty = try ctx.irType(node, function.result);
-            const is_pointer = ctx.types.get(function.result).kind == .pointer;
+            const is_pointer = !ctx.types.isInteger(function.result);
             value = try ctx.check(node, if (is_pointer)
                 c.ig_const_null(function.builder, ty)
             else

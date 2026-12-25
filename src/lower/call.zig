@@ -3,6 +3,7 @@ const c = @import("ingot");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const expression = @import("expression.zig");
+const record = @import("record.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -48,8 +49,11 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
         return ctx.fail(node, "wrong number of arguments");
     }
     const arguments = try ctx.arena.alloc(?*c.ig_value, count);
+    const extra = try ctx.arena.alloc(?types.Id, count);
+    @memset(extra, null);
     for (parts[1..], arguments, 0..) |part, *argument, index| {
         var value = try expression.rvalue(ctx, part);
+        if (index >= found.parameters.len and ctx.isRecord(value.type)) extra[index] = value.type;
         if (index < found.parameters.len) {
             value = try expression.convert(ctx, part, value, found.parameters[index]);
         } else if (ctx.types.isInteger(value.type)) {
@@ -68,6 +72,15 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
     if (found.variadic or found.unprototyped) {
         const named: u32 = @intCast(if (found.unprototyped) count else found.parameters.len);
         try ctx.succeed(node, c.ig_call_set_variadic(builder, value, named));
+    }
+    for (0..count) |index| {
+        const kind = if (index < found.parameters.len) found.parameters[index] else extra[index] orelse continue;
+        if (!ctx.isRecord(kind)) continue;
+        const layout = try record.layout(ctx, node, kind);
+        try ctx.succeed(node, c.ig_call_set_arg_struct(builder, value, @intCast(index), layout));
+    }
+    if (ctx.isRecord(found.child)) {
+        try ctx.succeed(node, c.ig_call_set_result_struct(builder, value, try record.layout(ctx, node, found.child)));
     }
     if (found.child == types.void_type) return .{ .type = types.void_type };
     return .{ .type = found.child, .value = value };

@@ -192,7 +192,9 @@ pub const Parser = struct {
         while (true) {
             if (self.acceptKeyword(.__extension__)) continue;
             if (self.acceptKeyword(.__attribute__)) {
+                const from = self.at;
                 try self.skipParentheses();
+                try self.keepLayoutAttribute(from);
                 continue;
             }
             if (self.is(.l_bracket) and self.peek(1).is(.l_bracket)) {
@@ -206,6 +208,17 @@ pub const Parser = struct {
                 continue;
             }
             return;
+        }
+    }
+
+    fn keepLayoutAttribute(self: *Parser, from: u32) Error!void {
+        const names = [_][]const u8{ "packed", "aligned", "mode", "vector_size", "transparent_union" };
+        for (self.tokens[from..self.at], from..) |token, index| {
+            const bare = std.mem.trim(u8, token.text, "_");
+            for (names) |name| {
+                if (!std.mem.eql(u8, bare, name)) continue;
+                return self.add(.layout_attribute, @intCast(index), self.mark());
+            }
         }
     }
 

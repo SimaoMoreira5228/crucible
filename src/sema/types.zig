@@ -1,6 +1,7 @@
 const std = @import("std");
 
 pub const Id = u32;
+const NameId = @import("../lex/identifiers.zig").Id;
 
 pub const Kind = enum {
     void,
@@ -9,6 +10,24 @@ pub const Kind = enum {
     pointer,
     array,
     function,
+    record,
+};
+
+pub const Field = struct {
+    // NOTE: null for an anonymous struct or union, whose members are looked up as if they were here.
+    name: ?NameId,
+    type: Id,
+    offset: u64,
+};
+
+pub const Record = struct {
+    is_union: bool,
+    complete: bool = false,
+    fields: []const Field = &.{},
+    size: u64 = 0,
+    alignment: u32 = 1,
+    // NOTE: how INGOT knows it, made on the first use by value.
+    layout: ?*const anyopaque = null,
 };
 
 pub const Type = struct {
@@ -20,6 +39,7 @@ pub const Type = struct {
     // NOTE: null for an array whose length is not yet known.
     count: ?u64 = null,
     parameters: []const Id = &.{},
+    record: ?*Record = null,
     variadic: bool = false,
     // NOTE: a function declared with `()`, whose calls are not checked.
     unprototyped: bool = false,
@@ -95,12 +115,14 @@ pub const Table = struct {
             .boolean, .integer, .pointer => value.bits / 8,
             .array => std.math.mul(u64, value.count orelse return null, self.size(value.child) orelse return null) catch null,
             .function => null,
+            .record => if (value.record.?.complete) value.record.?.size else null,
         };
     }
 
     pub fn alignment(self: *const Table, id: Id) u32 {
         const value = self.get(id);
         if (value.kind == .array) return self.alignment(value.child);
+        if (value.kind == .record) return value.record.?.alignment;
         return @intCast(self.size(id) orelse 1);
     }
 

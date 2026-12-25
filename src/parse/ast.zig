@@ -71,6 +71,8 @@ pub const Tag = enum(u8) {
     va_arg,
     offset_of,
     types_compatible,
+    // NOTE: only those that change a layout are kept.
+    layout_attribute,
 };
 
 pub const Node = struct {
