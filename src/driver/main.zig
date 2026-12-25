@@ -158,6 +158,7 @@ fn compileOne(
         .optimization = arguments.optimization,
         .emit = if (arguments.emit_ir) .ir else .object,
         .pic = arguments.pic,
+        .debug = arguments.debug,
         .includes = &includes,
     };
     const bytes = try run(gpa, memory, io, path, options, settings) orelse return false;

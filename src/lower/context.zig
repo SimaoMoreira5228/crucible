@@ -111,6 +111,8 @@ pub const Context = struct {
     tokens: []const Token,
     // NOTE: the variables holding the lengths of variable length arrays.
     lengths: std.ArrayList(*c.ig_var) = .empty,
+    // NOTE: what INGOT numbers each of the preprocessor's files, when debug information is wanted.
+    debug_files: []const u32 = &.{},
     packing: []const @import("../pp/pack.zig").Change = &.{},
     names: *const Identifiers,
     context: *c.ig_context,
@@ -161,6 +163,16 @@ pub const Context = struct {
             alignment = change.alignment;
         }
         return alignment;
+    }
+
+    // NOTE: what is built from here on is reported as coming from where `node` is written.
+    pub fn locate(self: *const Context, node: u32) void {
+        if (self.debug_files.len == 0) return;
+        const function = self.function orelse return;
+        const found = self.token(node);
+        if (found.file >= self.debug_files.len) return;
+        // NOTE: the file is one the module numbered, so this cannot fail.
+        _ = c.ig_builder_set_loc(function.builder, self.debug_files[found.file], found.line, 0);
     }
 
     pub fn children(self: *Context, node: u32) Error![]const u32 {

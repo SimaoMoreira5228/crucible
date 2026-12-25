@@ -218,6 +218,7 @@ fn definition(ctx: *Context, node: u32) Error!void {
     };
     ctx.function = &function;
     defer ctx.function = null;
+    ctx.locate(node);
     const body = parts[parts.len - 1];
     function.current = c.ig_builder_current(function.builder);
     function.entry = function.current;

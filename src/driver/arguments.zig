@@ -23,6 +23,7 @@ pub const Arguments = struct {
     optimization: u8 = 0,
     preprocess_only: bool = false,
     pic: bool = false,
+    debug: bool = false,
     version: bool = false,
     dependencies: Dependencies = .none,
     // NOTE: whether the rule names system headers, which `-MM` and `-MMD` leave out.
@@ -45,6 +46,10 @@ pub const Arguments = struct {
             self.compile_only = true;
         } else if (oneOf(argument, &.{ "--version", "-v" })) {
             self.version = true;
+        } else if (oneOf(argument, &.{ "-g", "-g1", "-g2", "-g3", "-ggdb" })) {
+            self.debug = true;
+        } else if (std.mem.eql(u8, argument, "-g0")) {
+            self.debug = false;
         } else if (oneOf(argument, &.{ "-fPIC", "-fpic", "-fPIE", "-fpie" })) {
             self.pic = true;
         } else if (oneOf(argument, &.{ "-shared", "-static", "-rdynamic", "-s", "-pie", "-no-pie", "-pthread" }) or
@@ -124,7 +129,7 @@ pub const Arguments = struct {
                     '0'...'3' => argument[2] - '0',
                     else => 2,
                 },
-                // TODO: `-g`. Warning and dialect options are accepted and ignored.
+                // NOTE: warning and dialect options are accepted and ignored.
                 else => {},
             }
         }

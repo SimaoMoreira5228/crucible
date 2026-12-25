@@ -24,6 +24,8 @@ pub const Settings = struct {
     emit: Emit = .object,
     // NOTE: position independent code, as a shared library needs.
     pic: bool = false,
+    // NOTE: line numbers for debuggers.
+    debug: bool = false,
     // NOTE: given the path of every file included, in no particular order.
     includes: ?*std.ArrayList([]const u8) = null,
 };
@@ -87,6 +89,7 @@ pub fn compile(
         .module = c.ig_module_new(ig, "crucible") orelse return error.OutOfMemory,
         .types = try types.Table.init(arena),
     };
+    if (settings.debug) lowering.debug_files = try addFiles(arena, lowering.module, path, pp.file_names.items);
     try defineVaList(&lowering);
     module.translationUnit(&lowering) catch |err| switch (err) {
         error.CompileFailed => return at(&pp, lowering.diagnostic.file, lowering.diagnostic.line, lowering.diagnostic.message),
@@ -106,10 +109,22 @@ pub fn compile(
     var options = std.mem.zeroes(c.ig_options);
     options.opt_level = settings.optimization;
     options.pic = @intFromBool(settings.pic);
+    options.debug_info = @intFromBool(settings.debug);
     const generated = c.ig_compile_object_mem(lowering.module, target, &options, &data, &size);
     if (generated != c.IG_OK) return internal(arena, "code generation failed", generated);
     defer c.ig_free(data);
     return .{ .object = try arena.dupe(u8, data[0..size]) };
+}
+
+// NOTE: the file being compiled goes first, as debuggers name the unit after it.
+fn addFiles(arena: std.mem.Allocator, target: *c.ig_module, path: []const u8, names: []const []const u8) ![]const u32 {
+    var main: u32 = 0;
+    if (c.ig_module_add_file(target, try arena.dupeSentinel(u8, path, 0), &main) != c.IG_OK) return error.OutOfMemory;
+    const numbers = try arena.alloc(u32, names.len);
+    for (names, numbers) |name, *number| {
+        if (c.ig_module_add_file(target, try arena.dupeSentinel(u8, name, 0), number) != c.IG_OK) return error.OutOfMemory;
+    }
+    return numbers;
 }
 
 fn internal(arena: std.mem.Allocator, what: []const u8, status: c.ig_status) !Result {

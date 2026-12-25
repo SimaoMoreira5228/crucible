@@ -18,6 +18,7 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
         // NOTE: code after a jump goes into a block of its own, which nothing reaches unless it holds a label.
         else => if (function.terminated) control.at(ctx, try control.newBlock(ctx, node)),
     }
+    ctx.locate(node);
 
     switch (ctx.tag(node)) {
         .compound => {
@@ -236,6 +237,7 @@ fn loop(ctx: *Context, node: u32) Error!void {
 
     control.at(ctx, header);
     if (test_node) |found| {
+        ctx.locate(found);
         try control.branch(ctx, node, try expression.condition(ctx, found), inside, exit);
     } else {
         try control.jump(ctx, node, inside);
@@ -251,7 +253,10 @@ fn loop(ctx: *Context, node: u32) Error!void {
     function.loop = outer;
 
     control.at(ctx, next);
-    if (step) |found| _ = try expression.rvalue(ctx, found);
+    if (step) |found| {
+        ctx.locate(found);
+        _ = try expression.rvalue(ctx, found);
+    }
     try control.jump(ctx, node, header);
 
     control.at(ctx, exit);

@@ -87,6 +87,14 @@ test "preprocessed output keeps tokens apart and keeps pragmas" {
     try std.testing.expect(std.mem.find(u8, text, "- -1") != null);
 }
 
+test "debug information gives the object a line table" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const source = "int f(int x) {\n  for (int i = 0; i < x; i++)\n    x--;\n  return x;\n}\n";
+    const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "t.c", source, .{}, .{ .debug = true });
+    try std.testing.expect(std.mem.find(u8, result.object, ".debug_line") != null);
+}
+
 test "what is not supported yet is reported, not compiled" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
