@@ -66,6 +66,7 @@ pub const Preprocessor = struct {
     pragmas: std.ArrayList(Pragma) = .empty,
     returned: u64 = 0,
     counter: u32 = 0,
+    file_names: std.ArrayList([]const u8) = .empty,
     // NOTE: the line of the last token read from a file.
     line: u32 = 1,
 
@@ -162,9 +163,22 @@ pub const Preprocessor = struct {
             var numbered = token;
             numbered.line = @intCast(@max(0, @as(i64, token.line) + include.line_offset));
             self.line = numbered.line;
+            numbered.file = try self.fileIndex(include.name);
             return numbered;
         }
         return .{ .kind = .end };
+    }
+
+    fn fileIndex(self: *Preprocessor, name: []const u8) Error!u16 {
+        const names = self.file_names.items;
+        // NOTE: the file of the last token is the usual answer.
+        var index = names.len;
+        while (index > 0) : (index -= 1) {
+            if (names[index - 1].ptr == name.ptr) return @intCast(index - 1);
+        }
+        if (names.len >= std.math.maxInt(u16)) return 0;
+        try self.file_names.append(self.arena, name);
+        return @intCast(names.len);
     }
 
     // NOTE: the token `raw` would return, unless a directive comes first.

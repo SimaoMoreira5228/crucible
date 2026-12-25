@@ -7,7 +7,7 @@ fn compiles(source: []const u8) !void {
     for ([_]u8{ 0, 2 }) |optimization| {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
-        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", source, .{}, optimization);
+        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", source, .{}, optimization, .object);
         switch (result) {
             .object => |bytes| try std.testing.expectStringStartsWith(bytes, "\x7fELF"),
             .failed => |diagnostic| {
@@ -38,6 +38,12 @@ test "floating point, bit fields, layout attributes and variadic functions are a
     try compiles("static inline int unused(void) { return __builtin_no_such_thing(); } int f(void) { return __func__[0]; }");
 }
 
+test "static addresses, computed goto, sizeof expressions and compound literals are accepted" {
+    try compiles("static int f(void) { return 1; } struct { const char *n; int (*f)(void); } t[] = {{\"a\", f}, {\"b\", &f}}; int *p = &(int){3}; char *q = \"abc\" + 1; int x[] = {[3] = 1}; int *r = &x[2];");
+    try compiles("extern const char id[]; const char *g(void) { return id; } const char id[] = {\"v\"};");
+    try compiles("int f(int n) { static void *at[] = {&&one, &&two}; int r = 0; goto *at[n & 1]; one: r = 1; goto *at[1]; two: return r + sizeof(n + 1L) + sizeof((int[]){1, 2}) + _Generic(n, int: 1, default: 2); }");
+}
+
 test "what is not supported yet is reported, not compiled" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -50,7 +56,7 @@ test "what is not supported yet is reported, not compiled" {
         "int f(int x) { case 1: return x; }",
     };
     for (sources) |source| {
-        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", source, .{}, 0);
+        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", source, .{}, 0, .object);
         try std.testing.expect(result == .failed);
     }
 }

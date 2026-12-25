@@ -215,6 +215,7 @@ fn substitute(
     const result = substitution.result.items;
     for (result) |*token| {
         token.line = name.line;
+        token.file = name.file;
         token.flags.starts_line = false;
     }
     if (result.len > 0) result[0].flags.after_space = name.flags.after_space;

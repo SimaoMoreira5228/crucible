@@ -60,7 +60,23 @@ fn variable(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id, 
     if (initial) |found| try initialize(ctx, found, kind, address);
 }
 
-fn initialize(ctx: *Context, node: u32, kind: types.Id, address: *c.ig_value) Error!void {
+pub fn compoundLiteral(ctx: *Context, node: u32) Error!context.Place {
+    const parts = try ctx.children(node);
+    var kind = try declarations.typeName(ctx, parts[0]);
+    kind = try global.completeArray(ctx, parts[1], kind);
+    if (ctx.function == null) return ctx.fail(node, "this compound literal is not supported yet");
+    const size = ctx.types.size(kind) orelse return ctx.fail(node, "an object of incomplete type");
+
+    const byte = try ctx.irType(node, types.char_type);
+    const length = try expression.integer(ctx, node, types.long_type, @intCast(@max(size, 1)));
+    const builder = ctx.function.?.builder;
+    const address = try ctx.check(node, c.ig_alloca(builder, byte, length.value, ctx.types.alignment(kind)));
+    try initialize(ctx, parts[1], kind, address);
+    return .{ .type = kind, .target = .{ .address = address } };
+}
+
+fn initialize(ctx: *Context, initial: u32, kind: types.Id, address: *c.ig_value) Error!void {
+    const node = try global.unbraced(ctx, initial, kind);
     const found = ctx.types.get(kind);
     const listed = ctx.tag(node) == .initializer_list;
     const text = found.kind == .array and ctx.tag(node) == .string and ctx.types.get(found.child).bits == 8;

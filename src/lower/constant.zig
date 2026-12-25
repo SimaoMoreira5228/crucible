@@ -4,6 +4,7 @@ const types = @import("../sema/types.zig");
 const declaration = @import("declaration.zig");
 const literal = @import("literal.zig");
 const record = @import("record.zig");
+const expression = @import("expression.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -38,8 +39,8 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Constant {
         },
         .size_of, .align_of => {
             const operand = (try ctx.children(node))[0];
-            if (ctx.tag(operand) != .type_name) return ctx.fail(node, "sizeof an expression is not a constant yet");
-            const kind = try declaration.typeName(ctx, operand);
+            const named = ctx.tag(operand) == .type_name;
+            const kind = if (named) try declaration.typeName(ctx, operand) else try expression.typeOf(ctx, operand);
             const size = ctx.types.size(kind) orelse return ctx.fail(node, "incomplete type");
             const value = if (ctx.tag(node) == .size_of) size else ctx.types.alignment(kind);
             return .{ .value = @intCast(value), .type = types.unsigned_long };

@@ -9,6 +9,7 @@ pub const Arguments = struct {
     definitions: std.ArrayList(u8) = .empty,
     output: ?[]const u8 = null,
     compile_only: bool = false,
+    emit_ir: bool = false,
     optimization: u8 = 0,
 
     pub fn parse(arena: std.mem.Allocator, args: []const []const u8) !Arguments {
@@ -22,6 +23,11 @@ pub const Arguments = struct {
                 continue;
             }
 
+            if (std.mem.eql(u8, argument, "--emit-ir")) {
+                result.emit_ir = true;
+                result.compile_only = true;
+                continue;
+            }
             const option = argument[1];
             var value = argument[2..];
             if (std.mem.findScalar(u8, "oIDUlL", option) != null and value.len == 0) {

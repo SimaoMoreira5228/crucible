@@ -30,6 +30,7 @@ pub fn branch(ctx: *Context, node: u32, bit: *c.ig_value, then: *c.ig_block, oth
 pub fn at(ctx: *Context, block: *c.ig_block) void {
     const function = ctx.function.?;
     c.ig_builder_at(function.builder, block);
+    function.current = block;
     function.terminated = false;
 }
 

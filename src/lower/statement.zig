@@ -52,6 +52,7 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
                 try statement(ctx, child);
             }
         },
+        .computed_goto => try computedGoto(ctx, node),
         .goto => {
             const name = (try ctx.children(node))[0];
             try control.jump(ctx, node, try labelBlock(ctx, node, ctx.token(name).id));
@@ -86,6 +87,47 @@ fn labelBlock(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id
     const entry = try ctx.function.?.labels.getOrPut(ctx.arena, id);
     if (!entry.found_existing) entry.value_ptr.* = try control.newBlock(ctx, node);
     return entry.value_ptr.*;
+}
+
+fn computedGoto(ctx: *Context, node: u32) Error!void {
+    const function = ctx.function.?;
+    const target = try expression.rvalue(ctx, (try ctx.children(node))[0]);
+    const selector = try expression.convert(ctx, node, target, types.unsigned_long);
+    if (function.dispatch == null) {
+        const long = try ctx.irType(node, types.unsigned_long);
+        function.dispatch = .{
+            .block = try control.newBlock(ctx, node),
+            .target = try ctx.check(node, c.ig_builder_var(function.builder, long)),
+        };
+    }
+    try ctx.succeed(node, c.ig_builder_def(function.builder, function.dispatch.?.target, selector.value));
+    try control.jump(ctx, node, function.dispatch.?.block);
+}
+
+// NOTE: the switch over every label whose address is taken, built once all the jumps to it exist.
+pub fn finishDispatch(ctx: *Context, node: u32) Error!void {
+    const function = ctx.function.?;
+    const dispatch = function.dispatch orelse return;
+    const labels = function.addressed_labels.items;
+    const values = try ctx.arena.alloc(u64, labels.len);
+    const blocks = try ctx.arena.alloc(*c.ig_block, labels.len);
+    for (labels, values, blocks, 1..) |id, *number, *block, position| {
+        number.* = position;
+        block.* = try labelBlock(ctx, node, id);
+    }
+    const nowhere = try control.newBlock(ctx, node);
+    control.at(ctx, dispatch.block);
+    try ctx.succeed(node, c.ig_builder_switch(
+        function.builder,
+        try ctx.check(node, c.ig_builder_use(function.builder, dispatch.target)),
+        nowhere,
+        values.ptr,
+        @ptrCast(blocks.ptr),
+        labels.len,
+    ));
+    control.at(ctx, nowhere);
+    try ctx.succeed(node, c.ig_builder_unreachable(function.builder));
+    function.terminated = true;
 }
 
 fn returnStatement(ctx: *Context, node: u32) Error!void {

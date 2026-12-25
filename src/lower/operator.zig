@@ -171,6 +171,11 @@ pub fn unary(ctx: *Context, node: u32) Error!Value {
     if (eql(u8, text, "++") or eql(u8, text, "--")) return step(ctx, node, operand, false);
     if (eql(u8, text, "*")) return expression.read(ctx, node, try expression.lvalue(ctx, node));
     if (eql(u8, text, "&")) {
+        if (ctx.tag(operand) == .identifier) {
+            if (ctx.symbols.get(ctx.token(operand).id)) |symbol| {
+                if (symbol.storage == .function) return expression.rvalue(ctx, operand);
+            }
+        }
         const place = try expression.lvalue(ctx, operand);
         if (place.target != .address) return ctx.fail(node, "internal error: the address of an SSA variable");
         return .{ .type = try ctx.types.pointer(ctx.arena, place.type), .value = place.target.address };

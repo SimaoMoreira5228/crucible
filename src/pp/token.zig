@@ -17,6 +17,8 @@ pub const Token = struct {
     id: Id = undefined,
     text: []const u8 = "",
     line: u32 = 0,
+    // NOTE: an index into the preprocessor's file names.
+    file: u16 = 0,
 
     pub fn is(self: Token, punctuator: lex.Punctuator) bool {
         return self.kind == .punctuator and self.punctuator == punctuator;

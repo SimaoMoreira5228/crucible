@@ -113,6 +113,25 @@ pub const Table = struct {
         return self.add(arena, .{ .kind = .pointer, .bits = 64, .child = child });
     }
 
+    pub fn same(self: *const Table, a: Id, b: Id) bool {
+        if (a == b) return true;
+        const x = self.get(a);
+        const y = self.get(b);
+        if (x.kind != y.kind) return false;
+        return switch (x.kind) {
+            .pointer => self.same(x.child, y.child),
+            .array => x.count == y.count and self.same(x.child, y.child),
+            .function => {
+                if (x.parameters.len != y.parameters.len or !self.same(x.child, y.child)) return false;
+                for (x.parameters, y.parameters) |p, q| {
+                    if (!self.same(p, q)) return false;
+                }
+                return true;
+            },
+            else => false,
+        };
+    }
+
     pub fn isInteger(self: *const Table, id: Id) bool {
         const kind = self.get(id).kind;
         return kind == .integer or kind == .boolean;

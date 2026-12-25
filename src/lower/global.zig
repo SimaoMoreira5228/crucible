@@ -5,19 +5,34 @@ const types = @import("../sema/types.zig");
 const declaration = @import("declaration.zig");
 const constant = @import("constant.zig");
 const literal = @import("literal.zig");
+const address = @import("address.zig");
 
 const Context = context.Context;
 const Error = context.Error;
 const Id = @import("../lex/identifiers.zig").Id;
 
+// NOTE: a string initializing a character array may have braces of its own.
+pub fn unbraced(ctx: *Context, initial: u32, kind: types.Id) Error!u32 {
+    const found = ctx.types.get(kind);
+    if (found.kind != .array or ctx.types.get(found.child).bits != 8) return initial;
+    if (ctx.tag(initial) != .initializer_list) return initial;
+    const items = try ctx.children(initial);
+    return if (items.len == 1 and ctx.tag(items[0]) == .string) items[0] else initial;
+}
+
 pub fn completeArray(ctx: *Context, initial: u32, kind: types.Id) Error!types.Id {
     const found = ctx.types.get(kind);
     if (found.kind != .array or found.count != null) return kind;
-    const count: u64 = switch (ctx.tag(initial)) {
-        .string => (try literal.string(ctx, initial)).len,
-        .initializer_list => (try ctx.children(initial)).len,
-        else => return ctx.fail(initial, "unsupported array initializer"),
-    };
+    var count: u64 = 0;
+    const node = try unbraced(ctx, initial, kind);
+    if (ctx.tag(node) == .string) {
+        count = (try literal.string(ctx, node)).len;
+    } else if (ctx.tag(initial) == .initializer_list) {
+        const stride = ctx.types.size(found.child) orelse return ctx.fail(initial, "array of an incomplete type");
+        for (try elements(ctx, initial, kind)) |element| {
+            count = @max(count, element.offset / @max(stride, 1) + 1);
+        }
+    } else return ctx.fail(initial, "unsupported array initializer");
     return ctx.types.add(ctx.arena, .{ .kind = .array, .child = found.child, .count = count });
 }
 
@@ -46,7 +61,7 @@ const Walk = struct {
         const ctx = self.ctx;
         const found = ctx.types.get(kind);
         const length: u64 = if (found.kind == .array)
-            found.count.?
+            found.count orelse std.math.maxInt(u32)
         else if (found.record.?.is_union)
             @min(1, found.record.?.fields.len)
         else
@@ -58,13 +73,17 @@ const Walk = struct {
             if (ctx.tag(item) == .designation) {
                 if (!braced) return;
                 const pieces = try ctx.children(item);
-                if (pieces.len != 2 or ctx.tag(pieces[0]) != .field_designator or found.kind != .record) {
-                    return ctx.fail(item, "this designator is not supported yet");
-                }
-                const name = ctx.token(pieces[0]).id;
-                index = for (found.record.?.fields, 0..) |field, position| {
-                    if (field.name == name) break position;
-                } else return ctx.fail(item, "no such member");
+                if (pieces.len != 2) return ctx.fail(item, "this designator is not supported yet");
+                if (ctx.tag(pieces[0]) == .field_designator and found.kind == .record) {
+                    const name = ctx.token(pieces[0]).id;
+                    index = for (found.record.?.fields, 0..) |field, position| {
+                        if (field.name == name) break position;
+                    } else return ctx.fail(item, "no such member");
+                } else if (ctx.tag(pieces[0]) == .index_designator and found.kind == .array) {
+                    const position = (try constant.evaluate(ctx, (try ctx.children(pieces[0]))[0])).value;
+                    if (position < 0 or position >= length) return ctx.fail(item, "designator out of range");
+                    index = @intCast(position);
+                } else return ctx.fail(item, "this designator is not supported yet");
                 item = pieces[1];
             } else if (index >= length) return;
 
@@ -105,32 +124,48 @@ const Walk = struct {
     }
 };
 
-fn encode(ctx: *Context, node: u32, kind: types.Id, bytes: []u8) Error!void {
+const Image = struct {
+    bytes: []u8,
+    relocations: std.ArrayList(Relocation) = .empty,
+};
+
+const Relocation = struct {
+    offset: u32,
+    symbol: [:0]const u8,
+    addend: i64,
+};
+
+fn encode(ctx: *Context, initial: u32, kind: types.Id, image: *Image, at: usize) Error!void {
+    const node = try unbraced(ctx, initial, kind);
     const found = ctx.types.get(kind);
+    const size: usize = @intCast(ctx.types.size(kind) orelse 0);
     if (found.kind == .array and ctx.tag(node) == .string and ctx.types.get(found.child).bits == 8) {
         const text = try literal.string(ctx, node);
-        const length = @min(text.len, bytes.len);
-        @memcpy(bytes[0..length], text[0..length]);
+        const length = @min(text.len, size);
+        @memcpy(image.bytes[at..][0..length], text[0..length]);
         return;
     }
     if (found.kind == .array or found.kind == .record) {
-        if (ctx.tag(node) != .initializer_list) return ctx.fail(node, "braces around this initializer are needed");
-        for (try elements(ctx, node, kind)) |element| {
+        var list = node;
+        if (ctx.tag(list) == .compound_literal) list = (try ctx.children(list))[1];
+        if (ctx.tag(list) != .initializer_list) return ctx.fail(node, "braces around this initializer are needed");
+        for (try elements(ctx, list, kind)) |element| {
+            const offset = at + @as(usize, @intCast(element.offset));
             if (element.bits) |bits| {
                 var value = element.node;
                 if (ctx.tag(value) == .initializer_list) value = (try ctx.children(value))[0];
                 const result: u64 = @bitCast(constant.fit(ctx, element.type, (try constant.evaluate(ctx, value)).value));
                 for (0..bits.width) |bit| {
-                    const at = @as(usize, @intCast(element.offset)) * 8 + bits.shift + bit;
-                    bytes[at / 8] |= @as(u8, @truncate((result >> @intCast(bit)) & 1)) << @intCast(at % 8);
+                    const to = offset * 8 + bits.shift + bit;
+                    image.bytes[to / 8] |= @as(u8, @truncate((result >> @intCast(bit)) & 1)) << @intCast(to % 8);
                 }
                 continue;
             }
-            const size: usize = @intCast(ctx.types.size(element.type).?);
-            try encode(ctx, element.node, element.type, bytes[@intCast(element.offset)..][0..size]);
+            try encode(ctx, element.node, element.type, image, offset);
         }
         return;
     }
+
     var value = node;
     if (ctx.tag(node) == .initializer_list) value = (try ctx.children(node))[0];
     var result: u64 = 0;
@@ -138,12 +173,57 @@ fn encode(ctx: *Context, node: u32, kind: types.Id, bytes: []u8) Error!void {
         const number = try constant.floating(ctx, value);
         if (found.bits > 64) return ctx.fail(node, "long double is not supported yet");
         result = if (found.bits == 32) @as(u32, @bitCast(@as(f32, @floatCast(number)))) else @bitCast(number);
+    } else if (found.kind == .boolean) {
+        const constant_address = try address.evaluate(ctx, value);
+        result = @intFromBool(constant_address.symbol != null or constant_address.addend != 0);
     } else {
-        result = @bitCast(constant.fit(ctx, kind, (try constant.evaluate(ctx, value)).value));
+        const constant_address = try address.evaluate(ctx, value);
+        if (constant_address.symbol) |symbol| {
+            if (size != 8) return ctx.fail(node, "an address does not fit");
+            const relocation = Relocation{ .offset = @intCast(at), .symbol = symbol, .addend = constant_address.addend };
+            return image.relocations.append(ctx.arena, relocation);
+        }
+        result = @bitCast(if (found.kind == .pointer) constant_address.addend else constant.fit(ctx, kind, constant_address.addend));
     }
-    for (bytes, 0..) |*byte, index| {
+    for (image.bytes[at..][0..size], 0..) |*byte, index| {
         byte.* = @truncate(result >> @intCast(index * 8));
     }
+}
+
+pub const Attributes = struct {
+    external: bool = false,
+    local: bool = false,
+    alignment: u32 = 0,
+};
+
+pub fn define(
+    ctx: *Context,
+    node: u32,
+    name: [:0]const u8,
+    kind: types.Id,
+    attributes: Attributes,
+    initial: ?u32,
+) Error!context.Global {
+    const size: usize = @intCast(ctx.types.size(kind) orelse
+        if (attributes.external) 1 else return ctx.fail(node, "a variable of incomplete type"));
+    const byte = try ctx.irType(node, types.char_type);
+    const ty = try ctx.check(node, c.ig_type_vector(ctx.context, @intCast(@max(size, 1)), byte, 0));
+    const handle = try ctx.check(node, c.ig_global_new(ctx.module, name.ptr, ty, @intFromBool(attributes.external)));
+    const result = context.Global{ .handle = handle, .name = name };
+    if (attributes.external) return result;
+
+    const alignment = @max(ctx.types.alignment(kind), attributes.alignment);
+    try ctx.succeed(node, c.ig_global_set_alignment(handle, alignment));
+    if (attributes.local) try ctx.succeed(node, c.ig_global_set_linkage(handle, c.IG_LINKAGE_LOCAL));
+    var image = Image{ .bytes = try ctx.arena.alloc(u8, @max(size, 1)) };
+    @memset(image.bytes, 0);
+    if (initial) |found| try encode(ctx, found, kind, &image, 0);
+    try ctx.succeed(node, c.ig_global_set_initializer(handle, image.bytes.ptr, image.bytes.len));
+    for (image.relocations.items) |relocation| {
+        const symbol = relocation.symbol.ptr;
+        try ctx.succeed(node, c.ig_global_add_reloc(handle, relocation.offset, symbol, relocation.addend));
+    }
+    return result;
 }
 
 pub fn declare(
@@ -167,23 +247,10 @@ pub fn declare(
         name = try std.fmt.allocPrintSentinel(ctx.arena, "{s}.{d}", .{ name, ctx.strings }, 0);
         ctx.strings += 1;
     }
-    const size = ctx.types.size(kind) orelse if (external) 1 else return ctx.fail(node, "a variable of incomplete type");
-
-    var handle: *c.ig_global = undefined;
-    if (previous != null and previous.?.storage == .global) {
-        handle = previous.?.storage.global;
-    } else {
-        const byte = try ctx.irType(node, types.char_type);
-        const ty = try ctx.check(node, c.ig_type_vector(ctx.context, @intCast(@max(size, 1)), byte, 0));
-        handle = try ctx.check(node, c.ig_global_new(ctx.module, name.ptr, ty, @intFromBool(external)));
-        try ctx.succeed(node, c.ig_global_set_alignment(handle, @max(ctx.types.alignment(kind), note.alignment)));
-        if (specified.static) try ctx.succeed(node, c.ig_global_set_linkage(handle, c.IG_LINKAGE_LOCAL));
-    }
-    if (!external) {
-        const bytes = try ctx.arena.alloc(u8, @intCast(@max(size, 1)));
-        @memset(bytes, 0);
-        if (initial) |found| try encode(ctx, found, kind, bytes[0..@intCast(size)]);
-        try ctx.succeed(node, c.ig_global_set_initializer(handle, bytes.ptr, bytes.len));
-    }
-    try ctx.declare(id, .{ .type = kind, .storage = .{ .global = handle } });
+    // NOTE: the initializer may refer to the object it initializes.
+    const local = specified.static;
+    const forward = try define(ctx, node, name, kind, .{ .external = true }, null);
+    try ctx.declare(id, .{ .type = kind, .storage = .{ .global = forward } });
+    if (external) return;
+    _ = try define(ctx, node, name, kind, .{ .local = local, .alignment = note.alignment }, initial);
 }

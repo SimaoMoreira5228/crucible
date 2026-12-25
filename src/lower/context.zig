@@ -10,6 +10,7 @@ pub const Error = error{ CompileFailed, OutOfMemory };
 
 pub const Diagnostic = struct {
     line: u32 = 0,
+    file: u16 = 0,
     message: []const u8 = "",
 };
 
@@ -17,11 +18,16 @@ pub const Storage = union(enum) {
     // NOTE: a local whose address is never taken, kept in SSA form.
     variable: *c.ig_var,
     local: *c.ig_value,
-    global: *c.ig_global,
+    global: Global,
     // NOTE: the name the symbol has in the object.
     function: [:0]const u8,
     type_name,
     constant: i64,
+};
+
+pub const Global = struct {
+    handle: *c.ig_global,
+    name: [:0]const u8,
 };
 
 pub const Symbol = struct {
@@ -65,6 +71,11 @@ pub const Switch = struct {
     fallback: ?*c.ig_block = null,
 };
 
+pub const Dispatch = struct {
+    block: *c.ig_block,
+    target: *c.ig_var,
+};
+
 pub const Function = struct {
     builder: *c.ig_builder,
     name: []const u8,
@@ -72,6 +83,11 @@ pub const Function = struct {
     // NOTE: sealed only at the end, when every predecessor is known.
     blocks: std.ArrayList(*c.ig_block) = .empty,
     labels: std.AutoHashMapUnmanaged(Id, *c.ig_block) = .empty,
+    // NOTE: the labels taken with `&&`, whose values are their positions here, counted from one.
+    addressed_labels: std.ArrayList(Id) = .empty,
+    current: ?*c.ig_block = null,
+    // NOTE: every `goto *` jumps here, so that the switch over labels is emitted once.
+    dispatch: ?Dispatch = null,
     defined_labels: std.AutoHashMapUnmanaged(Id, void) = .empty,
     addressed: std.AutoHashMapUnmanaged(Id, void) = .empty,
     loop: ?Loop = null,
@@ -97,14 +113,16 @@ pub const Context = struct {
     function: ?*Function = null,
     strings: u32 = 0,
     va_list: types.Id = 0,
+    // NOTE: where expressions outside any function are typed.
+    scratch: ?*Function = null,
     // NOTE: functions whose address or call was emitted, which decides what static inline ones are needed.
     referenced: std.AutoHashMapUnmanaged(Id, void) = .empty,
     diagnostic: Diagnostic = .{},
 
     pub fn fail(self: *Context, node: u32, message: []const u8) Error {
         const index = self.tree.nodes.items(.token)[node];
-        const line = if (index < self.tokens.len) self.tokens[index].line else 0;
-        self.diagnostic = .{ .line = line, .message = message };
+        const found: Token = if (index < self.tokens.len) self.tokens[index] else .{ .kind = .end };
+        self.diagnostic = .{ .line = found.line, .file = found.file, .message = message };
         return error.CompileFailed;
     }
 

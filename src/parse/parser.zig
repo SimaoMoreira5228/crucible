@@ -64,6 +64,7 @@ pub const Scopes = struct {
 };
 
 pub const Diagnostic = struct {
+    file: u16 = 0,
     line: u32 = 0,
     message: []const u8 = "",
     near: []const u8 = "",
@@ -264,7 +265,8 @@ pub const Parser = struct {
     pub fn fail(self: *Parser, message: []const u8) Error {
         const found = self.peek(0);
         const line = if (found.kind == .end and self.tokens.len > 0) self.tokens[self.tokens.len - 1].line else found.line;
-        self.diagnostic = .{ .line = line, .message = message, .near = found.text };
+        const file = if (found.kind == .end and self.tokens.len > 0) self.tokens[self.tokens.len - 1].file else found.file;
+        self.diagnostic = .{ .line = line, .file = file, .message = message, .near = found.text };
         return error.ParseFailed;
     }
 };

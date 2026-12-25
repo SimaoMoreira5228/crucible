@@ -9,12 +9,16 @@ const module = @import("lower/module.zig");
 const types = @import("sema/types.zig");
 
 pub const Diagnostic = struct {
+    // NOTE: empty when the problem is not at a place in a file.
+    path: []const u8 = "",
     line: u32 = 0,
     message: []const u8 = "",
 };
 
+pub const Emit = enum { object, ir };
+
 pub const Result = union(enum) {
-    // NOTE: an ELF object, allocated in the arena.
+    // NOTE: an ELF object or the textual IR, allocated in the arena.
     object: []const u8,
     failed: Diagnostic,
 };
@@ -28,23 +32,30 @@ pub fn compile(
     source: []const u8,
     preprocessor_options: Options,
     optimization: u8,
+    emit: Emit,
 ) !Result {
     var pp = try Preprocessor.init(gpa, arena, io, preprocessor_options);
     defer pp.deinit();
     var tokens: std.ArrayList(Token) = .empty;
+    const at = struct {
+        fn place(p: *const Preprocessor, file: u16, line: u32, message: []const u8) Result {
+            const name = if (file < p.file_names.items.len) p.file_names.items[file] else "";
+            return .{ .failed = .{ .path = name, .line = line, .message = message } };
+        }
+    }.place;
     pp.start(path, source) catch return .{ .failed = .{ .message = "cannot read the source" } };
     while (true) {
-        const token = pp.next() catch return .{ .failed = .{ .line = pp.diagnostic.line, .message = pp.diagnostic.message } };
+        const token = pp.next() catch return .{ .failed = .{ .path = pp.diagnostic.path, .line = pp.diagnostic.line, .message = pp.diagnostic.message } };
         if (token.kind == .end) break;
         try tokens.append(arena, token);
     }
     for (pp.pragmas.items) |pragma| {
         if (pragma.tokens.len > 0 and std.mem.eql(u8, pragma.tokens[0].text, "pack")) {
-            return .{ .failed = .{ .line = pragma.tokens[0].line, .message = "#pragma pack is not supported yet" } };
+            return at(&pp, pragma.tokens[0].file, pragma.tokens[0].line, "#pragma pack is not supported yet");
         }
     }
     var parser = try Parser.init(gpa, arena, &pp.identifiers, tokens.items);
-    const tree = parser.parse() catch return .{ .failed = .{ .line = parser.diagnostic.line, .message = parser.diagnostic.message } };
+    const tree = parser.parse() catch return at(&pp, parser.diagnostic.file, parser.diagnostic.line, parser.diagnostic.message);
 
     const ig = c.ig_context_new() orelse return error.OutOfMemory;
     defer c.ig_context_free(ig);
@@ -59,18 +70,23 @@ pub fn compile(
     };
     try defineVaList(&lowering);
     module.translationUnit(&lowering) catch |err| switch (err) {
-        error.CompileFailed => return .{ .failed = .{ .line = lowering.diagnostic.line, .message = lowering.diagnostic.message } },
+        error.CompileFailed => return at(&pp, lowering.diagnostic.file, lowering.diagnostic.line, lowering.diagnostic.message),
         else => return err,
     };
 
     if (c.ig_module_verify(lowering.module) != c.IG_OK) {
         return .{ .failed = .{ .message = "internal error: the lowered module does not verify" } };
     }
+    var data: [*c]u8 = null;
+    var size: usize = 0;
+    if (emit == .ir) {
+        if (c.ig_module_print(lowering.module, &data, &size) != c.IG_OK) return error.OutOfMemory;
+        defer c.ig_free(data);
+        return .{ .object = try arena.dupe(u8, data[0..size]) };
+    }
     const target = c.ig_target_host(ig) orelse return .{ .failed = .{ .message = "unsupported host" } };
     var options = std.mem.zeroes(c.ig_options);
     options.opt_level = optimization;
-    var data: [*c]u8 = null;
-    var size: usize = 0;
     if (c.ig_compile_object_mem(lowering.module, target, &options, &data, &size) != c.IG_OK) {
         return .{ .failed = .{ .message = "internal error: code generation failed" } };
     }

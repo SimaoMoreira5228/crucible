@@ -103,6 +103,12 @@ fn findAddressed(ctx: *Context, node: u32, function: *context.Function) Error!vo
     const size = ctx.tree.nodes.items(.size)[node];
     var index = node + 1 - size;
     while (index <= node) : (index += 1) {
+        if (ctx.tag(index) == .label_address) {
+            const id = ctx.token(index - 1).id;
+            if (std.mem.findScalar(Id, function.addressed_labels.items, id) == null) {
+                try function.addressed_labels.append(ctx.arena, id);
+            }
+        }
         if (ctx.tag(index) != .unary or !std.mem.eql(u8, ctx.token(index).text, "&")) continue;
         const operand = index - 1;
         if (ctx.tag(operand) == .identifier) try function.addressed.put(ctx.arena, ctx.token(operand).id, {});
@@ -166,6 +172,7 @@ fn definition(ctx: *Context, node: u32) Error!void {
     ctx.function = &function;
     defer ctx.function = null;
     const body = parts[parts.len - 1];
+    function.current = c.ig_builder_current(function.builder);
     try findAddressed(ctx, body, &function);
 
     const scope = ctx.enterScope();
@@ -217,6 +224,7 @@ fn finish(ctx: *Context, node: u32) Error!void {
         }
         try ctx.succeed(node, c.ig_builder_ret(function.builder, value));
     }
+    try statement.finishDispatch(ctx, node);
     var labels = function.labels.keyIterator();
     while (labels.next()) |label| {
         if (!function.defined_labels.contains(label.*)) return ctx.fail(node, "undefined label");
@@ -224,4 +232,5 @@ fn finish(ctx: *Context, node: u32) Error!void {
     for (function.blocks.items) |block| {
         try ctx.succeed(node, c.ig_builder_seal(function.builder, block));
     }
+    try ctx.succeed(node, c.ig_builder_finish(function.builder));
 }

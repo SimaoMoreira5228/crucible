@@ -12,6 +12,9 @@ const conversion = @import("convert.zig");
 const bitfield = @import("bitfield.zig");
 const builtin = @import("builtin.zig");
 const statement = @import("statement.zig");
+const control = @import("control.zig");
+const local = @import("local.zig");
+const Id = @import("../lex/identifiers.zig").Id;
 
 const Context = context.Context;
 const Error = context.Error;
@@ -84,7 +87,7 @@ pub fn offset(ctx: *Context, node: u32, base: *c.ig_value, bytes: u64) Error!*c.
     return ctx.check(node, c.ig_ptradd(builder(ctx), base, amount.value, 0));
 }
 
-fn globalPlace(ctx: *Context, node: u32, kind: types.Id, global: *c.ig_global) Error!Place {
+pub fn globalPlace(ctx: *Context, node: u32, kind: types.Id, global: *c.ig_global) Error!Place {
     const address = try ctx.check(node, c.ig_global_addr(builder(ctx), global));
     return .{ .type = kind, .target = .{ .address = address } };
 }
@@ -94,7 +97,7 @@ fn isFunctionName(name: []const u8) bool {
 }
 
 // NOTE: `bytes` ends in the zero that C gives a string.
-pub fn stringGlobal(ctx: *Context, node: u32, bytes: []const u8) Error!*c.ig_global {
+pub fn stringGlobal(ctx: *Context, node: u32, bytes: []const u8) Error!context.Global {
     var name: [32]u8 = undefined;
     const text = std.fmt.bufPrintSentinel(&name, ".Lstr{d}", .{ctx.strings}, 0) catch unreachable;
     ctx.strings += 1;
@@ -105,14 +108,14 @@ pub fn stringGlobal(ctx: *Context, node: u32, bytes: []const u8) Error!*c.ig_glo
     try ctx.succeed(node, c.ig_global_set_initializer(global, bytes.ptr, bytes.len));
     try ctx.succeed(node, c.ig_global_set_const(global, 1));
     try ctx.succeed(node, c.ig_global_set_linkage(global, c.IG_LINKAGE_LOCAL));
-    return global;
+    return .{ .handle = global, .name = try ctx.arena.dupeSentinel(u8, text, 0) };
 }
 
 fn stringPlace(ctx: *Context, node: u32, text: [:0]const u8) Error!Place {
     const bytes = text.ptr[0 .. text.len + 1];
     const global = try stringGlobal(ctx, node, bytes);
     const kind = try ctx.types.add(ctx.arena, .{ .kind = .array, .child = types.char_type, .count = bytes.len });
-    return globalPlace(ctx, node, kind, global);
+    return globalPlace(ctx, node, kind, global.handle);
 }
 
 pub fn lvalue(ctx: *Context, node: u32) Error!Place {
@@ -125,7 +128,7 @@ pub fn lvalue(ctx: *Context, node: u32) Error!Place {
             switch (symbol.storage) {
                 .variable => |variable| return .{ .type = symbol.type, .target = .{ .variable = variable } },
                 .local => |address| return .{ .type = symbol.type, .target = .{ .address = address } },
-                .global => |global| return globalPlace(ctx, node, symbol.type, global),
+                .global => |global| return globalPlace(ctx, node, symbol.type, global.handle),
                 .function, .type_name, .constant => return ctx.fail(node, "not something that can be assigned to"),
             }
         },
@@ -145,6 +148,8 @@ pub fn lvalue(ctx: *Context, node: u32) Error!Place {
             return stringPlace(ctx, node, bytes[0 .. bytes.len - 1 :0]);
         },
         .member_access => return member(ctx, node),
+        .compound_literal => return local.compoundLiteral(ctx, node),
+        .generic => return lvalue(ctx, try generic(ctx, node)),
         else => return ctx.fail(node, "not something that can be assigned to"),
     }
 }
@@ -201,7 +206,14 @@ pub fn rvalue(ctx: *Context, node: u32) Error!Value {
             if (symbol.storage == .function) return call.address(ctx, node, symbol);
             return read(ctx, node, try lvalue(ctx, node));
         },
-        .string, .index, .member_access => return read(ctx, node, try lvalue(ctx, node)),
+        .string, .index, .member_access, .compound_literal => return read(ctx, node, try lvalue(ctx, node)),
+        .generic => return rvalue(ctx, try generic(ctx, node)),
+        .label_address => {
+            const id = ctx.token((try ctx.children(node))[0]).id;
+            const position = std.mem.findScalar(Id, ctx.function.?.addressed_labels.items, id).?;
+            const number = try integer(ctx, node, types.unsigned_long, @intCast(position + 1));
+            return convert(ctx, node, number, try ctx.types.pointer(ctx.arena, types.void_type));
+        },
         .unary => return operator.unary(ctx, node),
         .postfix => return operator.step(ctx, node, (try ctx.children(node))[0], true),
         .binary => return operator.binary(ctx, node),
@@ -234,16 +246,7 @@ pub fn rvalue(ctx: *Context, node: u32) Error!Value {
             const found = try constant.evaluate(ctx, node);
             return integer(ctx, node, found.type, found.value);
         },
-        .size_of => {
-            const operand = (try ctx.children(node))[0];
-            if (ctx.tag(operand) == .type_name) {
-                const found = try constant.evaluate(ctx, node);
-                return integer(ctx, node, found.type, found.value);
-            }
-            const size = ctx.types.size(try typeOf(ctx, operand)) orelse return ctx.fail(node, "incomplete type");
-            return integer(ctx, node, types.unsigned_long, @intCast(size));
-        },
-        .align_of => {
+        .size_of, .align_of => {
             const found = try constant.evaluate(ctx, node);
             return integer(ctx, node, found.type, found.value);
         },
@@ -251,48 +254,66 @@ pub fn rvalue(ctx: *Context, node: u32) Error!Value {
     }
 }
 
-// TODO: `sizeof` types only the operand forms it is usually given.
-pub fn typeOf(ctx: *Context, node: u32) Error!types.Id {
-    switch (ctx.tag(node)) {
-        .identifier => {
-            if (ctx.symbols.get(ctx.token(node).id)) |symbol| return symbol.type;
-            const text = ctx.token(node).text;
-            if (std.mem.eql(u8, text, "nullptr")) return ctx.types.pointer(ctx.arena, types.void_type);
-            if (std.mem.eql(u8, text, "true") or std.mem.eql(u8, text, "false")) return types.bool_type;
-            return ctx.undeclared(node);
-        },
-        .number, .character => {
-            if (ctx.tag(node) == .number and literal.isFloating(ctx.token(node).text)) return (try literal.float(ctx, node)).type;
-            return (try literal.integer(ctx, node)).type;
-        },
-        .string => return ctx.types.add(ctx.arena, .{
-            .kind = .array,
-            .child = types.char_type,
-            .count = (try literal.string(ctx, node)).len,
-        }),
-        .cast => return declaration.typeName(ctx, (try ctx.children(node))[0]),
-        .call => {
-            var callee = ctx.types.get(try typeOf(ctx, (try ctx.children(node))[0]));
-            if (callee.kind == .pointer) callee = ctx.types.get(callee.child);
-            if (callee.kind != .function) return ctx.fail(node, "only a function can be called");
-            return callee.child;
-        },
-        .member_access => {
-            const parts = try ctx.children(node);
-            var base = try typeOf(ctx, parts[0]);
-            if (std.mem.eql(u8, ctx.token(node).text, "->")) base = ctx.types.get(base).child;
-            const found = ctx.types.get(base).record orelse return ctx.fail(node, "only a struct or union has members");
-            const field = record.find(ctx, found, ctx.token(parts[1]).id) orelse return ctx.fail(node, "no such member");
-            return field.type;
-        },
-        .index, .unary => {
-            if (ctx.tag(node) == .unary and !std.mem.eql(u8, ctx.token(node).text, "*")) {
-                return ctx.fail(node, "sizeof this expression is not supported yet");
-            }
-            const base = ctx.types.get(try typeOf(ctx, (try ctx.children(node))[0]));
-            if (base.kind != .pointer and base.kind != .array) return ctx.fail(node, "not a pointer or array");
-            return base.child;
-        },
-        else => return ctx.fail(node, "sizeof this expression is not supported yet"),
+fn generic(ctx: *Context, node: u32) Error!u32 {
+    const parts = try ctx.children(node);
+    var controlling = try typeOf(ctx, parts[0]);
+    const found = ctx.types.get(controlling);
+    if (found.kind == .array) controlling = try ctx.types.pointer(ctx.arena, found.child);
+    var fallback: ?u32 = null;
+    for (parts[1..]) |association| {
+        const inner = try ctx.children(association);
+        if (inner.len == 1) {
+            fallback = inner[0];
+        } else if (ctx.types.same(controlling, try declaration.typeName(ctx, inner[0]))) {
+            return inner[1];
+        }
     }
+    return fallback orelse ctx.fail(node, "no association matches");
+}
+
+// NOTE: the type of an expression that is not evaluated, found by lowering it into a block nothing reaches.
+pub fn typeOf(ctx: *Context, node: u32) Error!types.Id {
+    if (ctx.function == null) {
+        ctx.function = try scratch(ctx, node);
+        defer ctx.function = null;
+        return typeOf(ctx, node);
+    }
+    const function = ctx.function.?;
+    const outer = function.current.?;
+    const terminated = function.terminated;
+    control.at(ctx, try control.newBlock(ctx, node));
+    const kind = switch (ctx.tag(node)) {
+        .identifier, .member_access, .index, .string, .compound_literal => try placeType(ctx, node),
+        .unary => if (std.mem.eql(u8, ctx.token(node).text, "*")) (try lvalue(ctx, node)).type else (try rvalue(ctx, node)).type,
+        else => (try rvalue(ctx, node)).type,
+    };
+    try ctx.succeed(node, c.ig_builder_unreachable(function.builder));
+    control.at(ctx, outer);
+    function.terminated = terminated;
+    return kind;
+}
+
+// NOTE: the type before an array or function turns into a pointer.
+fn placeType(ctx: *Context, node: u32) Error!types.Id {
+    if (ctx.tag(node) == .identifier) {
+        if (ctx.symbols.get(ctx.token(node).id)) |symbol| return symbol.type;
+        if (!isFunctionName(ctx.token(node).text)) return (try rvalue(ctx, node)).type;
+    }
+    return (try lvalue(ctx, node)).type;
+}
+
+fn scratch(ctx: *Context, node: u32) Error!*context.Function {
+    if (ctx.scratch) |found| return found;
+    const module = try ctx.check(node, c.ig_module_new(ctx.context, "scratch"));
+    const nothing = c.ig_type_void(ctx.context);
+    const emitted = try ctx.check(node, c.ig_func_new(module, "scratch", c.IG_CC_C, null, 0, nothing));
+    const function = try ctx.arena.create(context.Function);
+    function.* = .{
+        .builder = try ctx.check(node, c.ig_builder_new(emitted)),
+        .name = "",
+        .result = types.void_type,
+    };
+    function.current = try ctx.check(node, c.ig_block_new(function.builder));
+    ctx.scratch = function;
+    return function;
 }

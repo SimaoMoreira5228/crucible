@@ -31,7 +31,7 @@ pub fn main(init: std.process.Init) !void {
     var failed = false;
     for (arguments.inputs.items) |path| {
         const object = try objectPath(arena, path, arguments);
-        if (!try compileOne(init.gpa, arena, init.io, path, object, options, arguments.optimization)) {
+        if (!try compileOne(init.gpa, arena, init.io, path, object, options, arguments)) {
             failed = true;
             continue;
         }
@@ -51,7 +51,8 @@ pub fn main(init: std.process.Init) !void {
 
 fn objectPath(arena: std.mem.Allocator, input: []const u8, arguments: Arguments) ![]const u8 {
     const stem = std.fs.path.stem(input);
-    if (arguments.compile_only) return arguments.output orelse try std.fmt.allocPrint(arena, "{s}.o", .{stem});
+    const extension = if (arguments.emit_ir) "ig" else "o";
+    if (arguments.compile_only) return arguments.output orelse try std.fmt.allocPrint(arena, "{s}.{s}", .{ stem, extension });
     const output = arguments.output orelse "a.out";
     return std.fmt.allocPrint(arena, "{s}.{s}.tmp.o", .{ output, stem });
 }
@@ -63,18 +64,19 @@ fn compileOne(
     path: []const u8,
     object: []const u8,
     options: crucible.Options,
-    optimization: u8,
+    arguments: Arguments,
 ) !bool {
     var unit: std.heap.ArenaAllocator = .init(gpa);
     defer unit.deinit();
     const source = try std.Io.Dir.cwd().readFileAlloc(io, path, unit.allocator(), .unlimited);
-    switch (try crucible.compile(gpa, unit.allocator(), io, path, source, options, optimization)) {
+    const emit: crucible.Emit = if (arguments.emit_ir) .ir else .object;
+    switch (try crucible.compile(gpa, unit.allocator(), io, path, source, options, arguments.optimization, emit)) {
         .object => |bytes| {
             try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = object, .data = bytes });
             return true;
         },
         .failed => |diagnostic| {
-            const text = try std.fmt.allocPrint(arena, "{s}:{d}: error: {s}\n", .{ path, diagnostic.line, diagnostic.message });
+            const text = try std.fmt.allocPrint(arena, "{s}:{d}: error: {s}\n", .{ if (diagnostic.path.len > 0) diagnostic.path else path, diagnostic.line, diagnostic.message });
             std.debug.print("{s}", .{text});
             return false;
         },
