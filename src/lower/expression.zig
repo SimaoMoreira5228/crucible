@@ -59,6 +59,17 @@ pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
 }
 
 pub fn write(ctx: *Context, node: u32, place: Place, value: Value) Error!Value {
+    return store(ctx, node, place, value, false);
+}
+
+pub fn initializeWrite(ctx: *Context, node: u32, place: Place, value: Value) Error!Value {
+    return store(ctx, node, place, value, true);
+}
+
+fn store(ctx: *Context, node: u32, place: Place, value: Value, initializing: bool) Error!Value {
+    if (!initializing and ctx.types.get(place.type).qualifiers & types.const_qualifier != 0) {
+        return ctx.fail(node, "cannot modify a const-qualified object");
+    }
     if (place.bits != null) return bitfield.write(ctx, node, place, value);
     const converted = try convert(ctx, node, value, ctx.types.plain(place.type));
     const b = builder(ctx);
@@ -176,7 +187,18 @@ fn member(ctx: *Context, node: u32) Error!Place {
     const name = ctx.token(parts[1]).id;
     const field = record.find(ctx, found.record.?, name) orelse return ctx.fail(node, "no such member");
     const address = try offset(ctx, node, base.value.?, field.offset);
-    return .{ .type = field.type, .bits = field.bits, .target = .{ .address = address } };
+    const qualifiers = found.qualifiers & (types.const_qualifier | types.volatile_qualifier);
+    const kind = try inheritQualifiers(ctx, field.type, qualifiers);
+    return .{ .type = kind, .bits = field.bits, .target = .{ .address = address } };
+}
+
+fn inheritQualifiers(ctx: *Context, id: types.Id, qualifiers: u8) Error!types.Id {
+    if (qualifiers == 0) return id;
+    const value = ctx.types.get(id);
+    if (value.kind != .array) return ctx.types.qualified(ctx.arena, id, qualifiers);
+    var array = value;
+    array.child = try inheritQualifiers(ctx, value.child, qualifiers);
+    return ctx.types.add(ctx.arena, array);
 }
 
 fn dereference(ctx: *Context, node: u32, pointer: Value) Error!Place {

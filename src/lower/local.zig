@@ -70,7 +70,7 @@ fn variable(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id, 
         try ctx.declare(id, .{ .type = kind, .storage = .{ .variable = handle } });
         if (initial) |found| {
             const value = try expression.rvalue(ctx, found);
-            _ = try expression.write(ctx, node, .{ .type = kind, .target = .{ .variable = handle } }, value);
+            _ = try expression.initializeWrite(ctx, node, .{ .type = kind, .target = .{ .variable = handle } }, value);
         }
         return;
     }
@@ -101,7 +101,7 @@ fn initialize(ctx: *Context, initial: u32, kind: types.Id, address: *c.ig_value)
     if (!listed and !text) {
         if (found.kind == .array) return ctx.fail(node, "braces around this initializer are needed");
         const value = try expression.rvalue(ctx, node);
-        _ = try expression.write(ctx, node, .{ .type = kind, .target = .{ .address = address } }, value);
+        _ = try expression.initializeWrite(ctx, node, .{ .type = kind, .target = .{ .address = address } }, value);
         return;
     }
     if (found.kind != .array and found.kind != .record) {
@@ -116,7 +116,7 @@ fn initialize(ctx: *Context, initial: u32, kind: types.Id, address: *c.ig_value)
         for (0..@min(string.count(), found.count.?)) |index| {
             const value = try expression.integer(ctx, node, found.child, string.at(index));
             const target = try expression.offset(ctx, node, address, index * string.width);
-            _ = try expression.write(ctx, node, .{ .type = found.child, .target = .{ .address = target } }, value);
+            _ = try expression.initializeWrite(ctx, node, .{ .type = found.child, .target = .{ .address = target } }, value);
         }
         return;
     }
@@ -126,7 +126,7 @@ fn initialize(ctx: *Context, initial: u32, kind: types.Id, address: *c.ig_value)
             var value = element.node;
             if (ctx.tag(value) == .initializer_list) value = (try ctx.children(value))[0];
             const place = context.Place{ .type = element.type, .bits = bits, .target = .{ .address = target } };
-            _ = try expression.write(ctx, value, place, try expression.rvalue(ctx, value));
+            _ = try expression.initializeWrite(ctx, value, place, try expression.rvalue(ctx, value));
             continue;
         }
         try initialize(ctx, element.node, element.type, target);

@@ -55,6 +55,12 @@ test "generic selection preserves pointed-to qualifiers and enum identity" {
     );
 }
 
+test "const-qualified objects may be initialized but not modified" {
+    try compiles("int f(void) { const int value = 1; return value; }");
+    try compiles("int f(void) { const int values[2] = {1, 2}; return values[0]; }");
+    try compiles("struct s { int values[2]; }; int f(void) { const struct s value = {{1, 2}}; return value.values[0]; }");
+}
+
 test "referenced weak functions and objects remain undefined weak symbols" {
     try compiles("extern int optional_data __attribute__((weak)); int read_optional(void) { return optional_data; }");
     try compiles("extern int optional_call(void) __attribute__((weak)); int call_optional(void) { return optional_call ? optional_call() : 0; }");
@@ -131,7 +137,10 @@ test "what is not supported yet is reported, not compiled" {
     defer arena.deinit();
     const sources = [_][]const u8{
         "long double f(long double x) { return x; }",
-        "extern int missing __attribute__((weak)); int f(void) { return missing; }",
+        "int f(void) { const int value = 1; value = 2; return value; }",
+        "int f(const int *value) { *value = 1; return 0; }",
+        "struct s { int value; }; int f(void) { const struct s value = {0}; value.value = 1; return value.value; }",
+        "struct s { int values[2]; }; int f(void) { const struct s value = {{0}}; value.values[0] = 1; return value.values[0]; }",
         "int x __attribute__((section(\".s\")));",
         "int * _Atomic p;",
         "int f(void); int f(int n) { return n; }",
