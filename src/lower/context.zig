@@ -119,6 +119,8 @@ pub const Context = struct {
     scratch: ?*Function = null,
     // NOTE: functions whose address or call was emitted, which decides what static inline ones are needed.
     referenced: std.AutoHashMapUnmanaged(Id, void) = .empty,
+    // NOTE: the file scope objects that have a definition.
+    defined: std.AutoHashMapUnmanaged(Id, void) = .empty,
     diagnostic: Diagnostic = .{},
 
     pub fn fail(self: *Context, node: u32, message: []const u8) Error {

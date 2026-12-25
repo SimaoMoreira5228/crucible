@@ -236,10 +236,12 @@ pub fn declare(
 ) Error!void {
     var kind = declared;
     if (initial) |found| kind = try completeArray(ctx, found, kind);
-    // NOTE: a second declaration of the same file scope name defines or repeats the first.
-    const previous = if (ctx.function == null) ctx.symbols.get(id) else null;
     const external = specified.external and initial == null;
-    if (previous != null and initial == null) return;
+    // NOTE: a tentative definition completes an `extern` declaration but never replaces a definition.
+    if (ctx.function == null and initial == null and ctx.symbols.contains(id)) {
+        if (external or ctx.defined.contains(id)) return;
+    }
+    if (ctx.function == null and !external) try ctx.defined.put(ctx.arena, id, {});
 
     const note = try ctx.note(node);
     var name = try ctx.linkName(id, note);

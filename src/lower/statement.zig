@@ -31,6 +31,7 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
         },
         .declaration => try local.declaration(ctx, node),
         .static_assert, .empty_statement => {},
+        .assembly => try assembly(ctx, node),
         .expression_statement => _ = try expression.rvalue(ctx, (try ctx.children(node))[0]),
         .@"return" => try returnStatement(ctx, node),
         .@"if" => try ifStatement(ctx, node),
@@ -81,6 +82,29 @@ pub fn blockValue(ctx: *Context, node: u32) Error!context.Value {
     }
     try ctx.leaveScope(scope);
     return result;
+}
+
+// TODO: inline assembly. Only a template that emits no instruction is accepted, as a barrier if it says so.
+fn assembly(ctx: *Context, node: u32) Error!void {
+    var index = ctx.tree.nodes.items(.token)[node] + 1;
+    while (index < ctx.tokens.len and !ctx.tokens[index].is(.l_paren)) index += 1;
+    index += 1;
+    while (index < ctx.tokens.len and ctx.tokens[index].kind == .string) : (index += 1) {
+        const text = ctx.tokens[index].text;
+        const body = text[1 .. text.len - 1];
+        if (body.len != 0 and !std.mem.eql(u8, body, "nop") and !std.mem.startsWith(u8, body, ".p2align")) {
+            return ctx.fail(node, "inline assembly is not supported yet");
+        }
+    }
+    if (ctx.tokens[index].is(.r_paren)) return;
+    var clobbers_memory = false;
+    while (index < ctx.tokens.len and !ctx.tokens[index].is(.r_paren)) : (index += 1) {
+        const token = ctx.tokens[index];
+        if (token.kind == .string and std.mem.eql(u8, token.text, "\"memory\"")) {
+            clobbers_memory = true;
+        } else if (token.kind != .punctuator) return ctx.fail(node, "inline assembly operands are not supported yet");
+    }
+    if (clobbers_memory) _ = try ctx.check(node, c.ig_fence(ctx.function.?.builder, c.IG_ORDERING_SEQ_CST));
 }
 
 fn labelBlock(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id) Error!*c.ig_block {

@@ -149,6 +149,43 @@ fn floatingConstant(ctx: *Context, node: u32, kind: types.Id, value: f64) Error!
     return .{ .type = kind, .value = try ctx.check(node, c.ig_const_float(ctx.function.?.builder, ty, value)) };
 }
 
+const Library = struct {
+    name: [:0]const u8,
+    result: types.Id,
+    parameters: []const types.Id,
+};
+
+// NOTE: builtins that are only another name for a C library function. A pointer is listed as `void`.
+const library = blk: {
+    const pointer = types.void_type;
+    const size = types.unsigned_long;
+    break :blk [_]Library{
+        .{ .name = "memcpy", .result = pointer, .parameters = &.{ pointer, pointer, size } },
+        .{ .name = "memmove", .result = pointer, .parameters = &.{ pointer, pointer, size } },
+        .{ .name = "memset", .result = pointer, .parameters = &.{ pointer, types.int_type, size } },
+        .{ .name = "memcmp", .result = types.int_type, .parameters = &.{ pointer, pointer, size } },
+        .{ .name = "strlen", .result = size, .parameters = &.{pointer} },
+        .{ .name = "strcmp", .result = types.int_type, .parameters = &.{ pointer, pointer } },
+        .{ .name = "abs", .result = types.int_type, .parameters = &.{types.int_type} },
+        .{ .name = "labs", .result = types.long_type, .parameters = &.{types.long_type} },
+    };
+};
+
+fn libraryCall(ctx: *Context, node: u32, found: Library, arguments: []const u32) Error!Value {
+    if (arguments.len != found.parameters.len) return ctx.fail(node, "wrong number of arguments");
+    const address = try ctx.types.pointer(ctx.arena, types.void_type);
+    const values = try ctx.arena.alloc(?*c.ig_value, arguments.len);
+    for (arguments, found.parameters, values) |source, kind, *value| {
+        const wanted = if (kind == types.void_type) address else kind;
+        value.* = try argument(ctx, source, wanted);
+    }
+    const result = if (found.result == types.void_type) address else found.result;
+    const ty = try ctx.irType(node, result);
+    const builder = ctx.function.?.builder;
+    const emitted = c.ig_call_symbol(builder, found.name.ptr, ty, values.ptr, values.len, c.IG_CC_C);
+    return .{ .type = result, .value = try ctx.check(node, emitted) };
+}
+
 // NOTE: null when the name is not a builtin that is handled here.
 pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) Error!?Value {
     if (try atomic(ctx, node, name, arguments)) |result| return result;
@@ -168,6 +205,9 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
     if (eql(u8, rest, "nan")) return try floatingConstant(ctx, node, types.double_type, std.math.nan(f64));
     if (eql(u8, rest, "nanf")) return try floatingConstant(ctx, node, types.float_type, std.math.nan(f64));
 
+    for (library) |found| {
+        if (eql(u8, rest, found.name)) return try libraryCall(ctx, node, found, arguments);
+    }
     if (arguments.len == 0) return ctx.fail(node, try std.fmt.allocPrint(ctx.arena, "{s} is not supported yet", .{name}));
     if (eql(u8, rest, "va_start") or eql(u8, rest, "c23_va_start")) {
         try ctx.succeed(node, c.ig_va_start(b, try list(ctx, arguments[0])));
