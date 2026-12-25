@@ -127,6 +127,7 @@ fn stringPlace(ctx: *Context, node: u32, text: literal.String) Error!Place {
 pub fn lvalue(ctx: *Context, node: u32) Error!Place {
     switch (ctx.tag(node)) {
         .identifier => {
+            try ctx.referenced.put(ctx.arena, ctx.token(node).id, {});
             const symbol = ctx.symbols.get(ctx.token(node).id) orelse {
                 if (!isFunctionName(ctx.token(node).text)) return ctx.undeclared(node);
                 const name = try ctx.arena.dupeSentinel(u8, ctx.function.?.name, 0);
@@ -269,8 +270,7 @@ pub fn rvalue(ctx: *Context, node: u32) Error!Value {
                     return .{ .type = types.unsigned_long, .value = try variable_array.size(ctx, node, kind) };
                 }
                 if (named) {
-                    const known = ctx.types.size(kind) orelse return ctx.fail(node, "incomplete type");
-                    return integer(ctx, node, types.unsigned_long, @intCast(known));
+                    if (ctx.types.size(kind)) |known| return integer(ctx, node, types.unsigned_long, @intCast(known));
                 }
             }
             const found = try constant.evaluate(ctx, node);

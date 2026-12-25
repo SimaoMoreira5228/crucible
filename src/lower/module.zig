@@ -41,8 +41,10 @@ pub fn translationUnit(ctx: *Context) Error!void {
         }
     }
 
-    // TODO: a weak reference to something defined elsewhere needs an undefined weak symbol.
-    if (ctx.weak.count() > 0) return ctx.fail(ctx.weak.values()[0], "weak references are not supported yet");
+    // TODO: using something weak that is defined elsewhere needs an undefined weak symbol.
+    for (ctx.weak.keys(), ctx.weak.values()) |id, node| {
+        if (ctx.referenced.contains(id)) return ctx.fail(node, "weak references are not supported yet");
+    }
 }
 
 fn isOptional(ctx: *Context, node: u32) Error!bool {
@@ -87,20 +89,11 @@ fn fileDeclaration(ctx: *Context, node: u32) Error!void {
             if (note.alignment > ctx.types.alignment(named)) named = try ctx.types.aligned(ctx.arena, named, note.alignment);
             try ctx.declare(id, .{ .type = named, .storage = .type_name });
         } else if (ctx.types.get(declared.type).kind == .function) {
-            try declareFunction(ctx, id, declared.type, note);
+            try declarations.declareFunction(ctx, item, id, declared.type, note);
         } else {
             try global.declare(ctx, item, id, declared.type, specified, if (inner.len > 1) inner[1] else null);
         }
     }
-}
-
-// NOTE: a later declaration keeps the name an earlier `asm` label gave.
-fn declareFunction(ctx: *Context, id: Id, kind: types.Id, note: @import("../parse/ast.zig").Note) Error!void {
-    var name = try ctx.linkName(id, note);
-    if (ctx.symbols.get(id)) |previous| {
-        if (note.symbol == null and previous.storage == .function) name = previous.storage.function;
-    }
-    try ctx.declare(id, .{ .type = kind, .storage = .{ .function = name } });
 }
 
 // NOTE: names whose address is taken anywhere in the function, which must live in memory.
@@ -140,7 +133,7 @@ fn declare(ctx: *Context, node: u32) Error!Header {
         written = try oldStyleTypes(ctx, parts[specified.count + 1 .. parts.len - 1], declared.parameters);
         header_type = try promotedSignature(ctx, header_type, written);
     }
-    try declareFunction(ctx, id, header_type, try ctx.note(node));
+    try declarations.declareFunction(ctx, node, id, header_type, try ctx.note(node));
     return .{
         .declared = .{ .type = header_type, .name = declared.name, .parameters = declared.parameters },
         .written = written,

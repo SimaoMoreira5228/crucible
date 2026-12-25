@@ -2,6 +2,7 @@ const c = @import("ingot");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const expression = @import("expression.zig");
+const constant = @import("constant.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -72,6 +73,23 @@ pub fn shortCircuit(ctx: *Context, node: u32, parts: []const u32) Error!Value {
     return .{ .type = types.int_type, .value = try ctx.check(node, c.ig_builder_use(builder, result)) };
 }
 
+// NOTE: a null pointer constant takes the type of the other arm, and otherwise `void *` wins.
+fn pointerArms(ctx: *Context, first: types.Id, first_node: u32, second: types.Id, second_node: u32) Error!types.Id {
+    const a = ctx.types.get(first);
+    if (a.kind != .pointer or try isNull(ctx, first_node)) return second;
+    if (try isNull(ctx, second_node)) return first;
+    return if (ctx.types.get(a.child).kind == .void) first else second;
+}
+
+fn isNull(ctx: *Context, node: u32) Error!bool {
+    if (ctx.tag(node) == .cast) return isNull(ctx, (try ctx.children(node))[1]);
+    const found = constant.evaluate(ctx, node) catch |err| switch (err) {
+        error.CompileFailed => return false,
+        else => return err,
+    };
+    return found.value == 0;
+}
+
 pub fn select(ctx: *Context, node: u32, parts: []const u32) Error!Value {
     const builder = ctx.function.?.builder;
     const then = try newBlock(ctx, node);
@@ -91,7 +109,7 @@ pub fn select(ctx: *Context, node: u32, parts: []const u32) Error!Value {
     if (ctx.types.isArithmetic(first.type) and ctx.types.isArithmetic(second.type)) {
         kind = ctx.types.common(first.type, second.type);
     } else if (ctx.types.get(second.type).kind == .pointer) {
-        kind = second.type;
+        kind = try pointerArms(ctx, first.type, parts[1], second.type, parts[2]);
     }
     const result = if (kind == types.void_type)
         null

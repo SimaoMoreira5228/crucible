@@ -1,4 +1,5 @@
 const std = @import("std");
+const ast = @import("../parse/ast.zig");
 const c = @import("ingot");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
@@ -199,6 +200,44 @@ pub fn attributed(ctx: *Context, node: u32, kind: types.Id) Error!types.Id {
         32 => if (signed) types.int_type else types.unsigned_int,
         else => if (signed) types.long_type else types.unsigned_long,
     };
+}
+
+// NOTE: only what no rule of compatibility could allow is reported: pointees are not compared.
+fn clashes(ctx: *const Context, left: types.Id, right: types.Id) bool {
+    const a = ctx.types.get(left);
+    const b = ctx.types.get(right);
+    if (a.kind != b.kind) return true;
+    return switch (a.kind) {
+        .integer, .floating => a.bits != b.bits or a.signed != b.signed,
+        .record => a.record != b.record,
+        else => false,
+    };
+}
+
+fn checkRedeclaration(ctx: *Context, node: u32, id: Id, kind: types.Id) Error!void {
+    const previous = ctx.symbols.get(id) orelse return;
+    if (previous.storage != .function) return;
+    const a = ctx.types.get(previous.type);
+    const b = ctx.types.get(kind);
+    if (b.kind != .function or a.kind != .function or a.unprototyped or b.unprototyped) return;
+
+    var conflicting = a.variadic != b.variadic or a.parameters.len != b.parameters.len or clashes(ctx, a.child, b.child);
+    if (!conflicting) {
+        for (a.parameters, b.parameters) |left, right| {
+            conflicting = conflicting or clashes(ctx, left, right);
+        }
+    }
+    if (conflicting) return ctx.fail(node, "conflicting types for a function declared before");
+}
+
+pub fn declareFunction(ctx: *Context, node: u32, id: Id, kind: types.Id, note: ast.Note) Error!void {
+    try checkRedeclaration(ctx, node, id, kind);
+    if (note.weak) try ctx.weak.put(ctx.arena, id, node);
+    var name = try ctx.linkName(id, note);
+    if (ctx.symbols.get(id)) |previous| {
+        if (note.symbol == null and previous.storage == .function) name = previous.storage.function;
+    }
+    try ctx.declare(id, .{ .type = kind, .storage = .{ .function = name } });
 }
 
 // NOTE: the tag keeps gcc's choice of compatible type, which decides how an enum bit field reads.

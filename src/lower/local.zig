@@ -42,8 +42,7 @@ pub fn declaration(ctx: *Context, node: u32) Error!void {
         if (specified.typedef) {
             try ctx.declare(id, .{ .type = declared.type, .storage = .type_name });
         } else if (ctx.types.get(declared.type).kind == .function) {
-            if (note.weak) try ctx.weak.put(ctx.arena, id, item);
-            try ctx.declare(id, .{ .type = declared.type, .storage = .{ .function = try ctx.linkName(id, note) } });
+            try declarations.declareFunction(ctx, item, id, declared.type, note);
         } else if (specified.constant and ctx.types.isInteger(declared.type) and initial != null) {
             try global.constantObject(ctx, id, declared.type, initial.?);
         } else if (specified.static or specified.external) {

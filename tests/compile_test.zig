@@ -118,6 +118,7 @@ test "what is not supported yet is reported, not compiled" {
         "extern int missing __attribute__((weak)); int f(void) { return missing; }",
         "int x __attribute__((section(\".s\")));",
         "int * _Atomic p;",
+        "int f(void); int f(int n) { return n; }",
         "int f(int x) { __asm__(\"incl %0\" : \"+r\"(x)); return x; }",
         "void g(void *); void f(int n) { while (n--) g(__builtin_alloca(8)); }",
         "_Complex double z;",

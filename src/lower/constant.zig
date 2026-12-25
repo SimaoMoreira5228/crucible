@@ -41,7 +41,10 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Constant {
             const operand = (try ctx.children(node))[0];
             const named = ctx.tag(operand) == .type_name;
             const kind = if (named) try declaration.typeName(ctx, operand) else try expression.typeOf(ctx, operand);
-            const size = ctx.types.size(kind) orelse return ctx.fail(node, "incomplete type");
+            // NOTE: as gcc has it, `void` and a function type have a size of one.
+            const found = ctx.types.get(kind).kind;
+            const size = ctx.types.size(kind) orelse
+                if (found == .void or found == .function) 1 else return ctx.fail(node, "incomplete type");
             const value = if (ctx.tag(node) == .size_of) size else ctx.types.alignment(kind);
             return .{ .value = @intCast(value), .type = types.unsigned_long };
         },
