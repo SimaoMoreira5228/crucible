@@ -1,5 +1,6 @@
 const std = @import("std");
 const pack = @import("pp/pack.zig");
+const print = @import("pp/print.zig");
 const c = @import("ingot");
 const Preprocessor = @import("pp/preprocessor.zig").Preprocessor;
 const Options = @import("pp/preprocessor.zig").Options;
@@ -16,10 +17,19 @@ pub const Diagnostic = struct {
     message: []const u8 = "",
 };
 
-pub const Emit = enum { object, ir };
+pub const Emit = enum { object, ir, preprocessed };
+
+pub const Settings = struct {
+    optimization: u8 = 0,
+    emit: Emit = .object,
+    // NOTE: position independent code, as a shared library needs.
+    pic: bool = false,
+    // NOTE: given the path of every file included, in no particular order.
+    includes: ?*std.ArrayList([]const u8) = null,
+};
 
 pub const Result = union(enum) {
-    // NOTE: an ELF object or the textual IR, allocated in the arena.
+    // NOTE: an ELF object, the textual IR or the preprocessed source, allocated in the arena.
     object: []const u8,
     failed: Diagnostic,
 };
@@ -32,8 +42,7 @@ pub fn compile(
     path: []const u8,
     source: []const u8,
     preprocessor_options: Options,
-    optimization: u8,
-    emit: Emit,
+    settings: Settings,
 ) !Result {
     var pp = try Preprocessor.init(gpa, arena, io, preprocessor_options);
     defer pp.deinit();
@@ -49,6 +58,17 @@ pub fn compile(
         const token = pp.next() catch return .{ .failed = .{ .path = pp.diagnostic.path, .line = pp.diagnostic.line, .message = pp.diagnostic.message } };
         if (token.kind == .end) break;
         try tokens.append(arena, token);
+    }
+    if (settings.includes) |includes| {
+        var paths = pp.loaded.keyIterator();
+        while (paths.next()) |found| {
+            try includes.append(arena, found.*);
+        }
+    }
+    if (settings.emit == .preprocessed) {
+        var text: std.Io.Writer.Allocating = .init(arena);
+        try print.write(&text.writer, &pp, tokens.items);
+        return .{ .object = text.written() };
     }
     var packing: std.ArrayList(pack.Change) = .empty;
     if (try pack.changes(arena, &pp, &packing)) |bad| return at(&pp, bad.file, bad.line, "unsupported #pragma pack");
@@ -75,7 +95,7 @@ pub fn compile(
 
     var data: [*c]u8 = null;
     var size: usize = 0;
-    if (emit == .ir) {
+    if (settings.emit == .ir) {
         if (c.ig_module_print(lowering.module, &data, &size) != c.IG_OK) return error.OutOfMemory;
         defer c.ig_free(data);
         return .{ .object = try arena.dupe(u8, data[0..size]) };
@@ -84,7 +104,8 @@ pub fn compile(
     if (verified != c.IG_OK) return internal(arena, "the lowered module does not verify", verified);
     const target = c.ig_target_host(ig) orelse return .{ .failed = .{ .message = "unsupported host" } };
     var options = std.mem.zeroes(c.ig_options);
-    options.opt_level = optimization;
+    options.opt_level = settings.optimization;
+    options.pic = @intFromBool(settings.pic);
     const generated = c.ig_compile_object_mem(lowering.module, target, &options, &data, &size);
     if (generated != c.IG_OK) return internal(arena, "code generation failed", generated);
     defer c.ig_free(data);

@@ -7,7 +7,7 @@ fn compiles(source: []const u8) !void {
     for ([_]u8{ 0, 2 }) |optimization| {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
-        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", source, .{}, optimization, .object);
+        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", source, .{}, .{ .optimization = optimization });
         switch (result) {
             .object => |bytes| try std.testing.expectStringStartsWith(bytes, "\x7fELF"),
             .failed => |diagnostic| {
@@ -77,6 +77,16 @@ test "128 bit integers live through loops and branches" {
     try compiles("__int128 f(__int128 x, unsigned n) { __int128 r = 1; for (; n; n--) { r *= x; x *= x; } return r; }");
 }
 
+test "preprocessed output keeps tokens apart and keeps pragmas" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const source = "#define NEG -1\n#pragma pack(1)\nint x = -NEG;\n";
+    const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "t.c", source, .{}, .{ .emit = .preprocessed });
+    const text = result.object;
+    try std.testing.expect(std.mem.find(u8, text, "#pragma pack ( 1 )") != null);
+    try std.testing.expect(std.mem.find(u8, text, "- -1") != null);
+}
+
 test "what is not supported yet is reported, not compiled" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -88,7 +98,7 @@ test "what is not supported yet is reported, not compiled" {
         "int f(int x) { case 1: return x; }",
     };
     for (sources) |source| {
-        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", source, .{}, 0, .object);
+        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", source, .{}, .{});
         try std.testing.expect(result == .failed);
     }
 }

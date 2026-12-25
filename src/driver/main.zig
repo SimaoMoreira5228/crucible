@@ -2,6 +2,7 @@ const std = @import("std");
 const crucible = @import("crucible");
 const Arguments = @import("arguments.zig").Arguments;
 const toolchain = @import("toolchain.zig");
+const dependencies = @import("dependencies.zig");
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
@@ -10,6 +11,11 @@ pub fn main(init: std.process.Init) !void {
     for (all, words) |from, *to| to.* = from;
 
     const arguments = try Arguments.parse(arena, words[1..]);
+    if (arguments.version) {
+        // NOTE: configure scripts read this from the standard output.
+        try std.Io.File.stdout().writeStreamingAll(init.io, "crucible, a C compiler on INGOT\n");
+        if (arguments.inputs.items.len == 0) return;
+    }
     if (arguments.inputs.items.len == 0 and arguments.linker.items.len == 0) {
         std.debug.print("usage: crucible [options] file.c... [-o output]\n", .{});
         std.process.exit(1);
@@ -21,9 +27,21 @@ pub fn main(init: std.process.Init) !void {
 
     const system = try toolchain.Toolchain.detect(arena, init.io);
     const options = crucible.Options{
-        .directories = try std.mem.concat(arena, []const u8, &.{ arguments.include_directories.items, system.directories }),
+        .quote_directories = arguments.quote_directories.items,
+        .directories = try std.mem.concat(arena, []const u8, &.{
+            arguments.include_directories.items,
+            arguments.system_directories.items,
+            system.directories,
+        }),
         .predefines = try std.mem.concat(arena, u8, &.{ system.predefines, arguments.definitions.items }),
     };
+
+    if (arguments.preprocess_only or arguments.dependencies == .instead) {
+        for (arguments.inputs.items) |path| {
+            if (!try preprocessOne(init.gpa, arena, init.io, path, options, system, arguments)) std.process.exit(1);
+        }
+        return;
+    }
 
     // TODO: compile the inputs on all cores.
     var objects: std.ArrayList([]const u8) = .empty;
@@ -31,7 +49,7 @@ pub fn main(init: std.process.Init) !void {
     var failed = false;
     for (arguments.inputs.items) |path| {
         const object = try objectPath(arena, path, arguments);
-        if (!try compileOne(init.gpa, arena, init.io, path, object, options, arguments)) {
+        if (!try compileOne(init.gpa, arena, init.io, path, object, options, system, arguments)) {
             failed = true;
             continue;
         }
@@ -57,6 +75,71 @@ fn objectPath(arena: std.mem.Allocator, input: []const u8, arguments: Arguments)
     return std.fmt.allocPrint(arena, "{s}.{s}.tmp.o", .{ output, stem });
 }
 
+// NOTE: null once a diagnostic has been reported.
+fn run(
+    gpa: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    io: std.Io,
+    path: []const u8,
+    options: crucible.Options,
+    settings: crucible.Settings,
+) !?[]const u8 {
+    const source = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited);
+    switch (try crucible.compile(gpa, arena, io, path, source, options, settings)) {
+        .object => |bytes| return bytes,
+        .failed => |diagnostic| {
+            const file = if (diagnostic.path.len > 0) diagnostic.path else path;
+            std.debug.print("{s}:{d}: error: {s}\n", .{ file, diagnostic.line, diagnostic.message });
+            return null;
+        },
+    }
+}
+
+fn rule(
+    arena: std.mem.Allocator,
+    path: []const u8,
+    target: []const u8,
+    includes: []const []const u8,
+    system: toolchain.Toolchain,
+    arguments: Arguments,
+) ![]const u8 {
+    const found = dependencies.Rule{
+        .target = arguments.dependency_target orelse target,
+        .source = path,
+        .headers = includes,
+        .excluded = if (arguments.system_dependencies) &.{} else system.directories,
+        .phony = arguments.phony_dependencies,
+    };
+    return found.render(arena);
+}
+
+fn emitText(io: std.Io, output: ?[]const u8, text: []const u8) !void {
+    if (output) |file| return std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file, .data = text });
+    try std.Io.File.stdout().writeStreamingAll(io, text);
+}
+
+fn preprocessOne(
+    gpa: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    io: std.Io,
+    path: []const u8,
+    options: crucible.Options,
+    system: toolchain.Toolchain,
+    arguments: Arguments,
+) !bool {
+    var includes: std.ArrayList([]const u8) = .empty;
+    const settings = crucible.Settings{ .emit = .preprocessed, .includes = &includes };
+    const text = try run(gpa, arena, io, path, options, settings) orelse return false;
+    if (arguments.dependencies != .instead) {
+        try emitText(io, arguments.output, text);
+        return true;
+    }
+    const target = try std.fmt.allocPrint(arena, "{s}.o", .{std.fs.path.stem(path)});
+    const found = try rule(arena, path, target, includes.items, system, arguments);
+    try emitText(io, arguments.dependency_file orelse arguments.output, found);
+    return true;
+}
+
 fn compileOne(
     gpa: std.mem.Allocator,
     arena: std.mem.Allocator,
@@ -64,21 +147,29 @@ fn compileOne(
     path: []const u8,
     object: []const u8,
     options: crucible.Options,
+    system: toolchain.Toolchain,
     arguments: Arguments,
 ) !bool {
     var unit: std.heap.ArenaAllocator = .init(gpa);
     defer unit.deinit();
-    const source = try std.Io.Dir.cwd().readFileAlloc(io, path, unit.allocator(), .unlimited);
-    const emit: crucible.Emit = if (arguments.emit_ir) .ir else .object;
-    switch (try crucible.compile(gpa, unit.allocator(), io, path, source, options, arguments.optimization, emit)) {
-        .object => |bytes| {
-            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = object, .data = bytes });
-            return true;
-        },
-        .failed => |diagnostic| {
-            const text = try std.fmt.allocPrint(arena, "{s}:{d}: error: {s}\n", .{ if (diagnostic.path.len > 0) diagnostic.path else path, diagnostic.line, diagnostic.message });
-            std.debug.print("{s}", .{text});
-            return false;
-        },
-    }
+    const memory = unit.allocator();
+    var includes: std.ArrayList([]const u8) = .empty;
+    const settings = crucible.Settings{
+        .optimization = arguments.optimization,
+        .emit = if (arguments.emit_ir) .ir else .object,
+        .pic = arguments.pic,
+        .includes = &includes,
+    };
+    const bytes = try run(gpa, memory, io, path, options, settings) orelse return false;
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = object, .data = bytes });
+    if (arguments.dependencies != .beside) return true;
+
+    // NOTE: the rule names what the build asked for, which is the program when compiling and linking at once.
+    const target = if (arguments.compile_only) object else arguments.output orelse "a.out";
+    const file = arguments.dependency_file orelse blk: {
+        const stem = if (arguments.output) |output| output[0 .. output.len - std.fs.path.extension(output).len] else std.fs.path.stem(path);
+        break :blk try std.fmt.allocPrint(arena, "{s}.d", .{stem});
+    };
+    try emitText(io, file, try rule(memory, path, target, includes.items, system, arguments));
+    return true;
 }

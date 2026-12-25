@@ -1,16 +1,108 @@
 const std = @import("std");
 
+pub const Dependencies = enum {
+    none,
+    // NOTE: `-M` writes the rule in place of compiling.
+    instead,
+    // NOTE: `-MD` writes it on the side.
+    beside,
+};
+
 pub const Arguments = struct {
     inputs: std.ArrayList([]const u8) = .empty,
     // NOTE: objects, archives and libraries, handed to the linker in order.
     linker: std.ArrayList([]const u8) = .empty,
     include_directories: std.ArrayList([]const u8) = .empty,
+    system_directories: std.ArrayList([]const u8) = .empty,
+    quote_directories: std.ArrayList([]const u8) = .empty,
     // NOTE: `-D` and `-U` as source lines read before each file.
     definitions: std.ArrayList(u8) = .empty,
     output: ?[]const u8 = null,
     compile_only: bool = false,
     emit_ir: bool = false,
     optimization: u8 = 0,
+    preprocess_only: bool = false,
+    pic: bool = false,
+    version: bool = false,
+    dependencies: Dependencies = .none,
+    // NOTE: whether the rule names system headers, which `-MM` and `-MMD` leave out.
+    system_dependencies: bool = true,
+    dependency_file: ?[]const u8 = null,
+    dependency_target: ?[]const u8 = null,
+    phony_dependencies: bool = false,
+
+    fn oneOf(argument: []const u8, names: []const []const u8) bool {
+        for (names) |name| {
+            if (std.mem.eql(u8, argument, name)) return true;
+        }
+        return false;
+    }
+
+    // NOTE: the options that are whole words. Returns false for the ones that take their letter apart.
+    fn word(self: *Arguments, arena: std.mem.Allocator, argument: []const u8) !bool {
+        if (std.mem.eql(u8, argument, "--emit-ir")) {
+            self.emit_ir = true;
+            self.compile_only = true;
+        } else if (oneOf(argument, &.{ "--version", "-v" })) {
+            self.version = true;
+        } else if (oneOf(argument, &.{ "-fPIC", "-fpic", "-fPIE", "-fpie" })) {
+            self.pic = true;
+        } else if (oneOf(argument, &.{ "-shared", "-static", "-rdynamic", "-s", "-pie", "-no-pie", "-pthread" }) or
+            std.mem.startsWith(u8, argument, "-Wl,"))
+        {
+            try self.linker.append(arena, argument);
+        } else if (oneOf(argument, &.{ "-M", "-MM" })) {
+            self.dependencies = .instead;
+            self.system_dependencies = argument.len == 2;
+        } else if (oneOf(argument, &.{ "-MD", "-MMD" })) {
+            self.dependencies = .beside;
+            self.system_dependencies = argument.len == 3;
+        } else if (std.mem.eql(u8, argument, "-MP")) {
+            self.phony_dependencies = true;
+        } else return false;
+        return true;
+    }
+
+    // NOTE: the options whose value may be the next argument.
+    fn valued(self: *Arguments, arena: std.mem.Allocator, args: []const []const u8, index: *usize) !bool {
+        const names = [_][]const u8{ "-include", "-isystem", "-iquote", "-MF", "-MT", "-MQ", "-x", "-o", "-I", "-D", "-U", "-l", "-L" };
+        const argument = args[index.*];
+        const name = for (names) |candidate| {
+            if (std.mem.startsWith(u8, argument, candidate)) break candidate;
+        } else return false;
+
+        var value = argument[name.len..];
+        if (value.len == 0) {
+            index.* += 1;
+            if (index.* == args.len) return error.MissingValue;
+            value = args[index.*];
+        }
+        if (std.mem.eql(u8, name, "-include")) {
+            try self.definitions.print(arena, "#include \"{s}\"\n", .{value});
+        } else if (std.mem.eql(u8, name, "-isystem")) {
+            try self.system_directories.append(arena, value);
+        } else if (std.mem.eql(u8, name, "-iquote")) {
+            try self.quote_directories.append(arena, value);
+        } else if (std.mem.eql(u8, name, "-MF")) {
+            self.dependency_file = value;
+        } else if (std.mem.eql(u8, name, "-MT") or std.mem.eql(u8, name, "-MQ")) {
+            self.dependency_target = value;
+        } else if (std.mem.eql(u8, name, "-o")) {
+            self.output = value;
+        } else if (std.mem.eql(u8, name, "-I")) {
+            try self.include_directories.append(arena, value);
+        } else if (std.mem.eql(u8, name, "-D")) {
+            const equals = std.mem.findScalar(u8, value, '=');
+            const macro = value[0 .. equals orelse value.len];
+            const body = if (equals) |at| value[at + 1 ..] else "1";
+            try self.definitions.print(arena, "#define {s} {s}\n", .{ macro, body });
+        } else if (std.mem.eql(u8, name, "-U")) {
+            try self.definitions.print(arena, "#undef {s}\n", .{value});
+        } else if (std.mem.eql(u8, name, "-l") or std.mem.eql(u8, name, "-L")) {
+            try self.linker.append(arena, try std.mem.concat(arena, u8, &.{ name, value }));
+        }
+        return true;
+    }
 
     pub fn parse(arena: std.mem.Allocator, args: []const []const u8) !Arguments {
         var result = Arguments{};
@@ -23,36 +115,17 @@ pub const Arguments = struct {
                 continue;
             }
 
-            if (std.mem.eql(u8, argument, "--emit-ir")) {
-                result.emit_ir = true;
-                result.compile_only = true;
-                continue;
-            }
-            const option = argument[1];
-            var value = argument[2..];
-            if (std.mem.findScalar(u8, "oIDUlL", option) != null and value.len == 0) {
-                index += 1;
-                if (index == args.len) return error.MissingValue;
-                value = args[index];
-            }
-            switch (option) {
+            if (try result.word(arena, argument)) continue;
+            if (try result.valued(arena, args, &index)) continue;
+            switch (argument[1]) {
                 'c' => result.compile_only = true,
-                'o' => result.output = value,
-                'I' => try result.include_directories.append(arena, value),
-                'D' => {
-                    const equals = std.mem.findScalar(u8, value, '=');
-                    const name = value[0 .. equals orelse value.len];
-                    const body = if (equals) |at| value[at + 1 ..] else "1";
-                    try result.definitions.print(arena, "#define {s} {s}\n", .{ name, body });
-                },
-                'U' => try result.definitions.print(arena, "#undef {s}\n", .{value}),
-                'l', 'L' => try result.linker.append(arena, try std.mem.concat(arena, u8, &.{ argument[0..2], value })),
-                'O' => result.optimization = if (value.len == 0) 1 else switch (value[0]) {
-                    '0'...'3' => value[0] - '0',
+                'E' => result.preprocess_only = true,
+                'O' => result.optimization = if (argument.len == 2) 1 else switch (argument[2]) {
+                    '0'...'3' => argument[2] - '0',
                     else => 2,
                 },
-                // TODO: `-g`, `-M*` and `-E`. Warning and dialect options are accepted and ignored.
-                else => if (std.mem.startsWith(u8, argument, "-pthread")) try result.linker.append(arena, argument),
+                // TODO: `-g`. Warning and dialect options are accepted and ignored.
+                else => {},
             }
         }
         return result;

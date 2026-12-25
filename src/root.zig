@@ -11,3 +11,4 @@ pub const Token = @import("pp/token.zig").Token;
 pub const compile = @import("compile.zig").compile;
 pub const Result = @import("compile.zig").Result;
 pub const Emit = @import("compile.zig").Emit;
+pub const Settings = @import("compile.zig").Settings;
