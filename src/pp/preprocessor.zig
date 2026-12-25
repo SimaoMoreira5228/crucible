@@ -1,0 +1,208 @@
+const std = @import("std");
+const Token = @import("token.zig").Token;
+const files = @import("files.zig");
+const File = files.File;
+const macros_mod = @import("macro.zig");
+const Macro = macros_mod.Macro;
+const expand = @import("expand.zig");
+const directive = @import("directive.zig");
+const Identifiers = @import("../lex/identifiers.zig").Identifiers;
+
+pub const Error = error{ PreprocessFailed, OutOfMemory, SourceTooLarge };
+
+pub const Diagnostic = struct {
+    path: []const u8 = "",
+    line: u32 = 0,
+    message: []const u8 = "",
+};
+
+pub const Options = struct {
+    // NOTE: searched by `"..."` before the system directories, and not by `<...>`.
+    quote_directories: []const []const u8 = &.{},
+    directories: []const []const u8 = &.{},
+    // NOTE: what `__has_attribute` and `__has_builtin` answer yes to.
+    attributes: []const []const u8 = &.{},
+    builtins: []const []const u8 = &.{},
+    predefines: []const u8 = "",
+};
+
+pub const Conditional = struct {
+    taken: bool,
+    seen_else: bool = false,
+};
+
+pub const Include = struct {
+    file: *File,
+    next: usize = 0,
+    conditionals: std.ArrayList(Conditional) = .empty,
+};
+
+const max_include_depth = 200;
+
+pub const Preprocessor = struct {
+    gpa: std.mem.Allocator,
+    // NOTE: holds every token, macro and file, and is freed only as a whole.
+    arena: std.mem.Allocator,
+    io: std.Io,
+    options: Options,
+    identifiers: Identifiers,
+    macros: macros_mod.Table = .{},
+    contexts: std.ArrayList(expand.Context) = .empty,
+    includes: std.ArrayList(Include) = .empty,
+    loaded: std.StringHashMapUnmanaged(*File) = .empty,
+    diagnostic: Diagnostic = .{},
+    counter: u32 = 0,
+    // NOTE: the line of the last token read from a file.
+    line: u32 = 1,
+
+    pub fn init(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: std.Io, options: Options) Error!Preprocessor {
+        var self = Preprocessor{
+            .gpa = gpa,
+            .arena = arena,
+            .io = io,
+            .options = options,
+            .identifiers = try Identifiers.init(gpa),
+        };
+        errdefer self.deinit();
+        const builtins = [_]struct { []const u8, macros_mod.Builtin }{
+            .{ "__LINE__", .line },       .{ "__FILE__", .file }, .{ "__DATE__", .date },
+            .{ "__COUNTER__", .counter }, .{ "__TIME__", .time },
+        };
+        for (builtins) |entry| {
+            const macro = try arena.create(Macro);
+            macro.* = .{ .builtin = entry[1] };
+            try self.macros.put(arena, try self.identifiers.intern(gpa, entry[0]), macro);
+        }
+        return self;
+    }
+
+    pub fn deinit(self: *Preprocessor) void {
+        self.identifiers.deinit(self.gpa);
+    }
+
+    // NOTE: must be called once, before the first `next`.
+    pub fn start(self: *Preprocessor, path: []const u8, bytes: []const u8) Error!void {
+        try self.enterFile(try self.addFile(path, bytes, null));
+        try self.enterFile(try self.addFile("<predefined>", self.options.predefines, null));
+    }
+
+    pub fn next(self: *Preprocessor) Error!Token {
+        while (true) {
+            var token = try self.raw();
+            if (try expand.enter(self, &token)) continue;
+            if (token.kind == .identifier and std.mem.eql(u8, token.text, "_Pragma")) {
+                try self.skipPragmaOperator();
+                continue;
+            }
+            return token;
+        }
+    }
+
+    // TODO: hand `#pragma pack` and friends on to the parser.
+    fn skipPragmaOperator(self: *Preprocessor) Error!void {
+        var depth: usize = 0;
+        while (true) {
+            const token = try self.raw();
+            if (token.is(.l_paren)) depth += 1;
+            if (token.is(.r_paren)) depth -|= 1;
+            if (depth == 0 or token.kind == .end) return;
+        }
+    }
+
+    pub fn raw(self: *Preprocessor) Error!Token {
+        while (self.contexts.items.len > 0) {
+            const context = &self.contexts.items[self.contexts.items.len - 1];
+            if (context.next < context.tokens.len) {
+                context.next += 1;
+                return context.tokens[context.next - 1];
+            }
+            if (context.barrier) return .{ .kind = .end };
+            if (context.macro) |macro| macro.disabled = false;
+            _ = self.contexts.pop();
+        }
+        while (self.includes.items.len > 0) {
+            const include = &self.includes.items[self.includes.items.len - 1];
+            if (include.next >= include.file.tokens.len) {
+                if (include.conditionals.items.len > 0) return self.fail(self.line, "unterminated conditional");
+                _ = self.includes.pop();
+                continue;
+            }
+            const token = include.file.tokens[include.next];
+            include.next += 1;
+            if (token.isDirectiveStart()) {
+                try directive.run(self, token.line);
+                continue;
+            }
+            self.line = token.line;
+            return token;
+        }
+        return .{ .kind = .end };
+    }
+
+    // NOTE: the token `raw` would return, unless a directive comes first.
+    pub fn peek(self: *const Preprocessor) ?Token {
+        var depth = self.contexts.items.len;
+        while (depth > 0) : (depth -= 1) {
+            const context = self.contexts.items[depth - 1];
+            if (context.next < context.tokens.len) return context.tokens[context.next];
+            if (context.barrier) return null;
+        }
+        var level = self.includes.items.len;
+        while (level > 0) : (level -= 1) {
+            const include = self.includes.items[level - 1];
+            if (include.next >= include.file.tokens.len) continue;
+            const token = include.file.tokens[include.next];
+            return if (token.isDirectiveStart()) null else token;
+        }
+        return null;
+    }
+
+    pub fn addFile(self: *Preprocessor, path: []const u8, bytes: []const u8, directory: ?usize) Error!*File {
+        const file = try self.arena.create(File);
+        const tokens = try files.tokenize(self.arena, &self.identifiers, self.gpa, bytes);
+        file.* = .{
+            .path = path,
+            .tokens = tokens,
+            .directory = directory,
+            .guard = files.includeGuard(tokens),
+        };
+        return file;
+    }
+
+    pub fn enterFile(self: *Preprocessor, file: *File) Error!void {
+        if (self.includes.items.len >= max_include_depth) return self.fail(self.line, "includes nested too deeply");
+        try self.includes.append(self.arena, .{ .file = file });
+    }
+
+    pub fn builtinTokens(self: *Preprocessor, builtin: macros_mod.Builtin, name: Token) Error![]const Token {
+        const text = switch (builtin) {
+            .none => unreachable,
+            .line => try std.fmt.allocPrint(self.arena, "{d}", .{name.line}),
+            .counter => blk: {
+                self.counter += 1;
+                break :blk try std.fmt.allocPrint(self.arena, "{d}", .{self.counter - 1});
+            },
+            .file => blk: {
+                const path = self.includes.items[self.includes.items.len - 1].file.path;
+                break :blk try std.fmt.allocPrint(self.arena, "\"{s}\"", .{path});
+            },
+            // TODO: the time of translation, or `SOURCE_DATE_EPOCH`.
+            .date => "\"Jan  1 1970\"",
+            .time => "\"00:00:00\"",
+        };
+        const tokens = try self.arena.alloc(Token, 1);
+        const kind: @TypeOf(name.kind) = if (text[0] == '"') .string else .number;
+        tokens[0] = .{ .kind = kind, .text = text, .line = name.line, .flags = .{ .after_space = name.flags.after_space } };
+        return tokens;
+    }
+
+    pub fn fail(self: *Preprocessor, line: u32, message: []const u8) Error {
+        const depth = self.includes.items.len;
+        self.diagnostic = .{
+            .path = if (depth > 0) self.includes.items[depth - 1].file.path else "",
+            .line = line,
+            .message = message,
+        };
+        return error.PreprocessFailed;
+    }
+};
