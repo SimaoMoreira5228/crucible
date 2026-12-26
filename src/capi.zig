@@ -4,6 +4,7 @@ const crucible = @import("crucible");
 const abi_version: u32 = 2;
 
 const Session = opaque {};
+const Snapshot = opaque {};
 const Jit = opaque {};
 
 const SessionState = struct {
@@ -13,6 +14,7 @@ const SessionState = struct {
     active_ops: usize = 0,
     pending_cancel: bool = false,
     query_cache: crucible.QueryCache = undefined,
+    snapshots: crucible.SnapshotStore = undefined,
 };
 
 const Operation = struct {
@@ -59,6 +61,13 @@ const Result = extern struct {
     diagnostic_message: ?[*:0]u8,
     warnings: ?[*]Warning,
     warning_count: usize,
+};
+
+const Edit = extern struct {
+    start: usize,
+    end: usize,
+    replacement: ?[*]const u8,
+    replacement_len: usize,
 };
 
 const Request = struct {
@@ -205,7 +214,7 @@ fn destroyResult(output: *Result) void {
 }
 
 export fn cr_capabilities() callconv(.c) u32 {
-    return 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512;
+    return 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024;
 }
 
 export fn cr_session_create(output: ?*?*Session) callconv(.c) Status {
@@ -214,6 +223,7 @@ export fn cr_session_create(output: ?*?*Session) callconv(.c) Status {
     const state = std.heap.c_allocator.create(SessionState) catch return .out_of_memory;
     state.* = .{};
     state.query_cache = crucible.QueryCache.init(std.heap.c_allocator, state.threaded_io.io(), .{});
+    state.snapshots = crucible.SnapshotStore.init(std.heap.c_allocator, state.threaded_io.io());
     handle.* = @ptrCast(state);
     return .ok;
 }
@@ -221,6 +231,7 @@ export fn cr_session_create(output: ?*?*Session) callconv(.c) Status {
 export fn cr_session_destroy(session: ?*Session) callconv(.c) void {
     if (session) |handle| {
         const state = sessionState(handle);
+        state.snapshots.deinit();
         state.query_cache.deinit();
         std.heap.c_allocator.destroy(state);
     }
@@ -371,6 +382,131 @@ export fn cr_query(
     }
 }
 
+export fn cr_snapshot_update(
+    session: ?*Session,
+    path: ?[*:0]const u8,
+    source: ?[*]const u8,
+    source_len: usize,
+    options: ?*const Options,
+    output: ?*?*Snapshot,
+) callconv(.c) Status {
+    const snapshot_output = output orelse return .invalid_argument;
+    snapshot_output.* = null;
+    const handle = session orelse return .invalid_argument;
+    const source_path = path orelse return .invalid_argument;
+    if (source_len > 0 and source == null) return .invalid_argument;
+
+    var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer arena.deinit();
+    const parsed = parseRequest(arena.allocator(), options) catch return .out_of_memory;
+    const request = switch (parsed) {
+        .ok => |value| value,
+        .failed => |status| return status,
+    };
+
+    const state = sessionState(handle);
+    const input = if (source) |bytes| bytes[0..source_len] else "";
+    const change = state.snapshots.update(
+        std.mem.span(source_path),
+        input,
+        request.preprocessor_options,
+        request.settings,
+    ) catch |err| switch (err) {
+        error.OutOfMemory => return .out_of_memory,
+        else => return .invalid_argument,
+    };
+    snapshot_output.* = @ptrCast(change.snapshot.retain());
+    return .ok;
+}
+
+export fn cr_snapshot_apply(
+    session: ?*Session,
+    snapshot: ?*const Snapshot,
+    edits: ?[*]const Edit,
+    edit_count: usize,
+    output: ?*?*Snapshot,
+) callconv(.c) Status {
+    const snapshot_output = output orelse return .invalid_argument;
+    snapshot_output.* = null;
+    const handle = session orelse return .invalid_argument;
+    const base = snapshot orelse return .invalid_argument;
+    if (edit_count > 0 and edits == null) return .invalid_argument;
+
+    var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer arena.deinit();
+    const converted = arena.allocator().alloc(crucible.SnapshotEdit, edit_count) catch return .out_of_memory;
+    if (edit_count > 0) {
+        const source_edits = edits.?;
+        for (0..edit_count) |index| {
+            const edit = source_edits[index];
+            if (edit.replacement_len > 0 and edit.replacement == null) return .invalid_argument;
+            converted[index] = .{
+                .start = edit.start,
+                .end = edit.end,
+                .replacement = if (edit.replacement) |bytes| bytes[0..edit.replacement_len] else "",
+            };
+        }
+    }
+
+    const state = sessionState(handle);
+    const change = state.snapshots.applyFrom(snapshotFromHandle(base), converted) catch |err| switch (err) {
+        error.OutOfMemory => return .out_of_memory,
+        else => return .invalid_argument,
+    };
+    snapshot_output.* = @ptrCast(change.snapshot.retain());
+    return .ok;
+}
+
+export fn cr_snapshot_query(
+    session: ?*Session,
+    snapshot: ?*const Snapshot,
+    kind: c_int,
+    output: ?*Result,
+) callconv(.c) Status {
+    const result = output orelse return .invalid_argument;
+    result.* = emptyResult();
+    const handle = session orelse return .invalid_argument;
+    const base = snapshot orelse return .invalid_argument;
+    const query_kind: crucible.QueryKind = switch (kind) {
+        0 => .tokens,
+        1 => .ast,
+        else => return .invalid_argument,
+    };
+    var operation = beginOperation(handle) orelse return .cancelled;
+    defer operation.finish();
+
+    const source_snapshot = snapshotFromHandle(base);
+    const queried = switch (query_kind) {
+        .tokens => source_snapshot.tokens(operation.token),
+        .ast => source_snapshot.ast(operation.token),
+    };
+    const view = queried catch |err| switch (err) {
+        error.Cancelled => return .cancelled,
+        else => return .out_of_memory,
+    };
+    if (operation.token.isCancelled()) return .cancelled;
+    copyWarnings(view.warnings, result) catch return .out_of_memory;
+    if (view.diagnostic) |diagnostic| return setFailure(result, diagnostic);
+
+    const owned = std.heap.c_allocator.dupe(u8, view.data) catch {
+        destroyResult(result);
+        return .out_of_memory;
+    };
+    if (operation.token.isCancelled()) {
+        std.heap.c_allocator.free(owned);
+        destroyResult(result);
+        return .cancelled;
+    }
+    result.data = owned.ptr;
+    result.data_len = owned.len;
+    return .ok;
+}
+
+export fn cr_snapshot_release(snapshot: ?*Snapshot) callconv(.c) void {
+    const handle = snapshot orelse return;
+    snapshotFromHandle(handle).release();
+}
+
 export fn cr_jit_compile(
     session: ?*Session,
     path: ?[*:0]const u8,
@@ -450,6 +586,10 @@ export fn cr_jit_destroy(jit: ?*Jit) callconv(.c) void {
 
 fn sessionState(session: *Session) *SessionState {
     return @ptrCast(@alignCast(session));
+}
+
+fn snapshotFromHandle(snapshot: *const Snapshot) *const crucible.Snapshot {
+    return @ptrCast(@alignCast(snapshot));
 }
 
 export fn cr_result_destroy(result: ?*Result) callconv(.c) void {

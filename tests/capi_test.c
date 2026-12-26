@@ -386,6 +386,159 @@ int main(void) {
         return 61;
     }
     cr_result_destroy(&result);
+
+    if ((cr_capabilities() & CR_CAP_SNAPSHOT) == 0) return 62;
+    static const uint8_t snapshot_source[] =
+        "#warning \"snap warning\"\n"
+        "#define N 1\n"
+        "int value(void) { return N; }\n";
+    static const uint8_t snapshot_source_two[] =
+        "#warning \"snap warning\"\n"
+        "#define N 2\n"
+        "int value(void) { return N; }\n";
+    cr_snapshot *snap = NULL;
+    cr_snapshot *edited = NULL;
+    if (cr_snapshot_update(session, "snap.c", snapshot_source, sizeof(snapshot_source) - 1, &options,
+            &snap) != CR_OK ||
+        snap == NULL) {
+        return 63;
+    }
+    if (cr_snapshot_query(session, snap, CR_QUERY_TOKENS, &result) != CR_OK ||
+        result.data == NULL || !has_text(result.data, result.data_len, "\"kind\":\"tokens\"") ||
+        !has_text(result.data, result.data_len, "\"text\":\"1\"") ||
+        result.warning_count != 1 || result.warnings == NULL ||
+        strstr(result.warnings[0].message, "snap warning") == NULL) {
+        return 64;
+    }
+    cr_result_destroy(&result);
+    if (cr_snapshot_query(session, snap, CR_QUERY_AST, &result) != CR_OK ||
+        result.data == NULL || !has_text(result.data, result.data_len, "\"tag\":\"function_definition\"")) {
+        return 65;
+    }
+    cr_result_destroy(&result);
+    if (cr_snapshot_query(session, snap, (cr_query_kind)9, &result) != CR_INVALID_ARGUMENT ||
+        result.data != NULL) {
+        return 66;
+    }
+
+    const uint8_t *one = (const uint8_t *)strstr((const char *)snapshot_source, "1");
+    if (one == NULL) return 67;
+    const size_t one_offset = (size_t)(one - snapshot_source);
+    static const uint8_t two[] = "2";
+    const cr_edit edit = {
+        .start = one_offset,
+        .end = one_offset + 1,
+        .replacement = two,
+        .replacement_len = 1,
+    };
+    if (cr_snapshot_apply(session, snap, &edit, 1, &edited) != CR_OK ||
+        edited == NULL || edited == snap) {
+        return 67;
+    }
+    if (cr_snapshot_query(session, snap, CR_QUERY_TOKENS, &result) != CR_OK ||
+        result.data == NULL || !has_text(result.data, result.data_len, "\"text\":\"1\"") ||
+        has_text(result.data, result.data_len, "\"text\":\"2\"")) {
+        return 68;
+    }
+    cr_result_destroy(&result);
+    if (cr_snapshot_query(session, edited, CR_QUERY_TOKENS, &result) != CR_OK ||
+        result.data == NULL || !has_text(result.data, result.data_len, "\"text\":\"2\"")) {
+        return 69;
+    }
+    cr_result clean = {0};
+    if (cr_query(session, "snap.c", snapshot_source_two, sizeof(snapshot_source_two) - 1, &options,
+            CR_QUERY_TOKENS, &clean) != CR_OK ||
+        clean.data == NULL || clean.data_len != result.data_len ||
+        memcmp(clean.data, result.data, result.data_len) != 0) {
+        return 83;
+    }
+    cr_result_destroy(&clean);
+    cr_result_destroy(&result);
+    cr_snapshot *same = NULL;
+    if (cr_snapshot_apply(session, snap, &edit, 1, &same) != CR_OK || same != edited) return 70;
+    cr_snapshot_release(same);
+
+    cr_snapshot *invalid_snapshot = (cr_snapshot *)1;
+    const cr_edit invalid_edit = {
+        .start = one_offset,
+        .end = 1000000,
+        .replacement = two,
+        .replacement_len = 1,
+    };
+    if (cr_snapshot_apply(session, snap, &invalid_edit, 1, &invalid_snapshot) != CR_INVALID_ARGUMENT ||
+        invalid_snapshot != NULL) {
+        return 71;
+    }
+
+    static const uint8_t bad_snapshot_source[] = "int broken( {\n";
+    cr_snapshot *bad_snapshot = NULL;
+    if (cr_snapshot_update(session, "bad_snap.c", bad_snapshot_source, sizeof(bad_snapshot_source) - 1,
+            &options, &bad_snapshot) != CR_OK ||
+        bad_snapshot == NULL) {
+        return 72;
+    }
+    if (cr_snapshot_query(session, bad_snapshot, CR_QUERY_TOKENS, &result) != CR_OK ||
+        result.data == NULL) {
+        return 73;
+    }
+    cr_result_destroy(&result);
+    if (cr_snapshot_query(session, bad_snapshot, CR_QUERY_AST, &result) != CR_COMPILE_ERROR ||
+        result.diagnostic_message == NULL || result.diagnostic_line == 0) {
+        return 74;
+    }
+    cr_result_destroy(&result);
+    cr_snapshot_release(bad_snapshot);
+
+    uint8_t churn_source[] = "int x = 0;\n";
+    for (int index = 1; index <= 9; index++) {
+        churn_source[8] = (uint8_t)('0' + index);
+        cr_snapshot *next = NULL;
+        if (cr_snapshot_update(session, "churn.c", churn_source, sizeof(churn_source) - 1, &options,
+                &next) != CR_OK ||
+            next == NULL) {
+            return 75;
+        }
+        cr_snapshot_release(next);
+    }
+    if (cr_snapshot_query(session, snap, CR_QUERY_TOKENS, &result) != CR_OK ||
+        result.data == NULL || !has_text(result.data, result.data_len, "\"text\":\"1\"")) {
+        return 76;
+    }
+    cr_result_destroy(&result);
+
+    cr_session_cancel(session);
+    if (cr_snapshot_query(session, edited, CR_QUERY_TOKENS, &result) != CR_CANCELLED ||
+        result.data != NULL) {
+        return 77;
+    }
+    cr_result_destroy(&result);
+    if (cr_snapshot_query(session, edited, CR_QUERY_TOKENS, &result) != CR_OK ||
+        result.data == NULL || !has_text(result.data, result.data_len, "\"text\":\"2\"")) {
+        return 78;
+    }
+    cr_result_destroy(&result);
+
+    invalid_snapshot = (cr_snapshot *)1;
+    if (cr_snapshot_update(session, "null.c", NULL, 1, &options, &invalid_snapshot) != CR_INVALID_ARGUMENT ||
+        invalid_snapshot != NULL) {
+        return 79;
+    }
+    invalid_snapshot = (cr_snapshot *)1;
+    if (cr_snapshot_apply(session, snap, NULL, 1, &invalid_snapshot) != CR_INVALID_ARGUMENT ||
+        invalid_snapshot != NULL) {
+        return 80;
+    }
+    invalid_snapshot = (cr_snapshot *)1;
+    if (cr_snapshot_apply(session, NULL, &edit, 1, &invalid_snapshot) != CR_INVALID_ARGUMENT ||
+        invalid_snapshot != NULL) {
+        return 81;
+    }
+    if (cr_snapshot_query(session, NULL, CR_QUERY_TOKENS, &result) != CR_INVALID_ARGUMENT) return 82;
+    cr_result_destroy(&result);
+    cr_snapshot_release(snap);
+    cr_snapshot_release(edited);
+    cr_snapshot_release(NULL);
+
     cr_session_cancel(NULL);
 
     cr_session_destroy(session);

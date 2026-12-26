@@ -40,7 +40,8 @@ enum {
     CR_CAP_CUSTOM_CALLCONV = 64,
     CR_CAP_SECRET = 128,
     CR_CAP_GC = 256,
-    CR_CAP_CANCEL = 512
+    CR_CAP_CANCEL = 512,
+    CR_CAP_SNAPSHOT = 1024
 };
 
 typedef struct cr_options {
@@ -54,7 +55,15 @@ typedef struct cr_options {
 } cr_options;
 
 typedef struct cr_session cr_session;
+typedef struct cr_snapshot cr_snapshot;
 typedef struct cr_jit cr_jit;
+
+typedef struct cr_edit {
+    size_t start;
+    size_t end;
+    const uint8_t *replacement;
+    size_t replacement_len;
+} cr_edit;
 
 typedef enum cr_query_kind {
     CR_QUERY_TOKENS = 0,
@@ -82,7 +91,7 @@ typedef struct cr_result {
 uint32_t cr_capabilities(void);
 
 cr_status cr_session_create(cr_session **output);
-/* Cancels an in-flight or next compile/query request on this session. */
+/* Cancels an in-flight or next compile/query/JIT/snapshot query request. */
 void cr_session_cancel(cr_session *session);
 
 /* Calls using one session must be sequential, except cr_session_cancel. */
@@ -103,6 +112,31 @@ cr_status cr_query(
     const cr_options *options,
     cr_query_kind kind,
     cr_result *output);
+
+/* Snapshot calls except release require the creating session to stay alive. */
+cr_status cr_snapshot_update(
+    cr_session *session,
+    const char *path,
+    const uint8_t *source,
+    size_t source_len,
+    const cr_options *options,
+    cr_snapshot **output);
+
+cr_status cr_snapshot_apply(
+    cr_session *session,
+    const cr_snapshot *snapshot,
+    const cr_edit *edits,
+    size_t edit_count,
+    cr_snapshot **output);
+
+cr_status cr_snapshot_query(
+    cr_session *session,
+    const cr_snapshot *snapshot,
+    cr_query_kind kind,
+    cr_result *output);
+
+/* Releases one retained snapshot handle; NULL is ignored. */
+void cr_snapshot_release(cr_snapshot *snapshot);
 
 cr_status cr_jit_compile(
     cr_session *session,

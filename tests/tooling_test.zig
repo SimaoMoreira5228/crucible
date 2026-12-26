@@ -332,3 +332,36 @@ test "snapshot failed views revalidate and include lists stay deterministic" {
     );
     try std.testing.expect(restored == try present.snapshot.tokens(null));
 }
+
+test "retained snapshots survive eviction and apply from older revisions" {
+    var retained: *crucible.Snapshot = undefined;
+    {
+        var store = crucible.SnapshotStore.initWithLimits(gpa, std.testing.io, .{ .max_revisions = 1 });
+        defer store.deinit();
+        const base = try store.update("rev.c", "int x = 1;\n", .{}, .{});
+        retained = base.snapshot.retain();
+
+        const second = try store.apply(&.{.{ .start = 8, .end = 9, .replacement = "2" }});
+        try std.testing.expectEqual(@as(u64, 2), second.snapshot.revision());
+        try std.testing.expect(store.snapshotAt(1) == null);
+        try std.testing.expectEqual(@as(usize, 1), store.revisionCount());
+        const second_tokens = try second.snapshot.tokens(null);
+        try std.testing.expect(std.mem.indexOf(u8, second_tokens.data, "\"text\":\"2\"") != null);
+
+        const third = try store.applyFrom(retained, &.{.{ .start = 8, .end = 9, .replacement = "3" }});
+        try std.testing.expect(third.changed);
+        try std.testing.expectEqual(@as(u64, 3), third.snapshot.revision());
+        try std.testing.expectEqualStrings("int x = 3;\n", third.snapshot.source());
+        const third_view = try third.snapshot.tokens(null);
+        try std.testing.expect(std.mem.indexOf(u8, third_view.data, "\"text\":\"3\"") != null);
+        try std.testing.expect(third_view == try third.snapshot.tokens(null));
+        try std.testing.expectEqual(@as(usize, 1), store.revisionCount());
+        try std.testing.expect(store.snapshotAt(2) == null);
+        try std.testing.expect(store.snapshotAt(3) == third.snapshot);
+    }
+    defer retained.release();
+    try std.testing.expectEqualStrings("int x = 1;\n", retained.source());
+    const view = try retained.tokens(null);
+    try std.testing.expect(view.diagnostic == null);
+    try std.testing.expect(std.mem.indexOf(u8, view.data, "\"text\":\"1\"") != null);
+}

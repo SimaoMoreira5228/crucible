@@ -47,7 +47,7 @@ pub const Edit = struct {
 };
 
 pub const Change = struct {
-    // NOTE: remains valid only while the bounded store retains this revision.
+    // NOTE: borrowed until retained; store eviction releases only its own reference.
     snapshot: *const Snapshot,
     changed: bool,
 };
@@ -136,6 +136,7 @@ pub const Snapshot = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     arena: std.heap.ArenaAllocator,
+    refs: std.atomic.Value(usize),
     revision_number: u64,
     content_digest: [32]u8,
     path_bytes: []const u8,
@@ -160,6 +161,7 @@ pub const Snapshot = struct {
             .gpa = gpa,
             .io = io,
             .arena = std.heap.ArenaAllocator.init(gpa),
+            .refs = .init(1),
             .revision_number = revision_id,
             .content_digest = snapshotDigest(from_path, bytes, preprocessor_options, query_settings),
             .path_bytes = &.{},
@@ -175,7 +177,18 @@ pub const Snapshot = struct {
         return self;
     }
 
-    pub fn deinit(self: *Snapshot) void {
+    pub fn retain(self: *const Snapshot) *Snapshot {
+        const mutable = @constCast(self);
+        _ = mutable.refs.fetchAdd(1, .monotonic);
+        return mutable;
+    }
+
+    pub fn release(self: *const Snapshot) void {
+        const mutable = @constCast(self);
+        if (mutable.refs.fetchSub(1, .acq_rel) == 1) mutable.deinit();
+    }
+
+    fn deinit(self: *Snapshot) void {
         const gpa = self.gpa;
         self.arena.deinit();
         gpa.destroy(self);
@@ -427,7 +440,7 @@ pub const Store = struct {
     }
 
     pub fn deinit(self: *Store) void {
-        for (self.revisions.items) |snapshot| snapshot.deinit();
+        for (self.revisions.items) |snapshot| snapshot.release();
         self.revisions.deinit(self.gpa);
         self.* = undefined;
     }
@@ -470,24 +483,34 @@ pub const Store = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const previous = self.current orelse return error.NoRevision;
-        if (edits.len == 0) return .{ .snapshot = previous, .changed = false };
+        return self.applyFromLocked(previous, edits);
+    }
+
+    pub fn applyFrom(self: *Store, base: *const Snapshot, edits: []const Edit) !Change {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.applyFromLocked(base, edits);
+    }
+
+    fn applyFromLocked(self: *Store, base: *const Snapshot, edits: []const Edit) !Change {
+        if (edits.len == 0) return .{ .snapshot = base, .changed = false };
         var changed_source: std.ArrayList(u8) = .empty;
         defer changed_source.deinit(self.gpa);
         var cursor: usize = 0;
         for (edits) |edit| {
-            if (edit.start < cursor or edit.end < edit.start or edit.end > previous.source_bytes.len) {
+            if (edit.start < cursor or edit.end < edit.start or edit.end > base.source_bytes.len) {
                 return error.InvalidEdit;
             }
-            try changed_source.appendSlice(self.gpa, previous.source_bytes[cursor..edit.start]);
+            try changed_source.appendSlice(self.gpa, base.source_bytes[cursor..edit.start]);
             try changed_source.appendSlice(self.gpa, edit.replacement);
             cursor = edit.end;
         }
-        try changed_source.appendSlice(self.gpa, previous.source_bytes[cursor..]);
+        try changed_source.appendSlice(self.gpa, base.source_bytes[cursor..]);
         return self.installLocked(
-            previous.path_bytes,
+            base.path_bytes,
             changed_source.items,
-            previous.options,
-            previous.query_settings,
+            base.options,
+            base.query_settings,
         );
     }
 
@@ -506,14 +529,14 @@ pub const Store = struct {
             }
         }
         const snapshot = try Snapshot.init(self.gpa, self.io, self.next_revision, path, source, options, settings);
-        errdefer snapshot.deinit();
+        errdefer snapshot.release();
         try self.revisions.append(self.gpa, snapshot);
         self.current = snapshot;
         self.next_revision += 1;
         const max_revisions = @max(self.limits.max_revisions, 1);
         while (self.revisions.items.len > max_revisions) {
-            var oldest = self.revisions.orderedRemove(0);
-            oldest.deinit();
+            const oldest = self.revisions.orderedRemove(0);
+            oldest.release();
         }
         return .{ .snapshot = snapshot, .changed = true };
     }
