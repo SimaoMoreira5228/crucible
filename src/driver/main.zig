@@ -41,6 +41,7 @@ pub fn main(init: std.process.Init) !void {
                 "  -O0..-O3           select optimization level\n" ++
                 "  -jN, --jobs=N      compile up to N translation units at once\n" ++
                 "  --capsule-cache=DIR store validated preprocessing capsules on disk\n" ++
+                "  --semantic-cache-dir=DIR store validated semantic capsules on disk\n" ++
                 "  --no-lexical-cache disable shared raw-token caching\n" ++
                 "  --no-capsule-cache disable shared preprocessing capsules\n" ++
                 "  --no-semantic-cache disable shared semantic declaration capsules\n" ++
@@ -73,7 +74,10 @@ pub fn main(init: std.process.Init) !void {
     else
         crucible.CapsuleCache.init(init.gpa, init.io);
     defer capsule_cache.deinit();
-    var semantic_cache = crucible.SemanticCache.init(init.gpa, init.io);
+    var semantic_cache = if (arguments.semantic_cache and arguments.semantic_cache_dir != null)
+        try crucible.SemanticCache.initPersistent(init.gpa, init.io, arguments.semantic_cache_dir.?)
+    else
+        crucible.SemanticCache.init(init.gpa, init.io);
     defer semantic_cache.deinit();
     const shared_semantic_cache: ?*crucible.SemanticCache = if (arguments.semantic_cache) &semantic_cache else null;
     const options = crucible.Options{

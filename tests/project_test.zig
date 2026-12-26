@@ -90,6 +90,7 @@ test "project build compiles manifests with deterministic workers and explicit l
     try std.testing.expectEqualSlices(u8, main_one, main_many);
     try std.testing.expectEqualSlices(u8, app_one, app_many);
 
+    const semantic_dir = try std.fs.path.join(arena, &.{ root, "semantic" });
     const verified = [_][]const u8{
         "build",
         commands_path,
@@ -97,6 +98,8 @@ test "project build compiles manifests with deterministic workers and explicit l
         link_path,
         "-j1",
         "--verify-capsules",
+        "--semantic-cache-dir",
+        semantic_dir,
     };
     try std.testing.expect(try project.run(gpa, std.testing.io, arena, &verified));
     const app_verified = try tmp.dir.readFileAlloc(std.testing.io, "build/app", arena, .unlimited);

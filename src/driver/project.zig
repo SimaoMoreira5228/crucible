@@ -14,6 +14,7 @@ const ProjectOptions = struct {
     capsule_cache: bool = true,
     capsule_cache_dir: ?[]const u8 = null,
     semantic_cache: bool = true,
+    semantic_cache_dir: ?[]const u8 = null,
 };
 
 const TaskResult = struct {
@@ -48,7 +49,10 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, arena: std.mem.Allocator, args: [
     else
         crucible.CapsuleCache.init(gpa, io);
     defer capsule_cache.deinit();
-    var semantic_cache = crucible.SemanticCache.init(gpa, io);
+    var semantic_cache = if (project.semantic_cache and project.semantic_cache_dir != null)
+        try crucible.SemanticCache.initPersistent(gpa, io, project.semantic_cache_dir.?)
+    else
+        crucible.SemanticCache.init(gpa, io);
     defer semantic_cache.deinit();
 
     const system = toolchain.Toolchain.detect(arena, io, project.verbose) catch |err| {
@@ -339,6 +343,16 @@ fn parseArguments(io: std.Io, args: []const []const u8) !?ProjectOptions {
             options.capsule_cache_dir = argument["--capsule-cache=".len..];
             continue;
         }
+        if (std.mem.eql(u8, argument, "--semantic-cache-dir")) {
+            if (index >= args.len) return error.MissingValue;
+            options.semantic_cache_dir = args[index];
+            index += 1;
+            continue;
+        }
+        if (std.mem.startsWith(u8, argument, "--semantic-cache-dir=")) {
+            options.semantic_cache_dir = argument["--semantic-cache-dir=".len..];
+            continue;
+        }
         if (std.mem.eql(u8, argument, "-j") or std.mem.eql(u8, argument, "--jobs")) {
             if (index >= args.len) return error.MissingValue;
             options.jobs = std.fmt.parseInt(usize, args[index], 10) catch return error.InvalidValue;
@@ -385,6 +399,7 @@ fn printHelp(io: std.Io) void {
         "usage: crucible project build <compile_commands.json> --link-plan <link.json> [options]\n" ++
             "  -jN, --jobs=N      compile up to N translation units at once\n" ++
             "  --capsule-cache=DIR store validated preprocessing capsules on disk\n" ++
+            "  --semantic-cache-dir=DIR store validated semantic capsules on disk\n" ++
             "  --no-lexical-cache disable shared raw-token caching\n" ++
             "  --no-capsule-cache disable shared preprocessing capsules\n" ++
             "  --no-semantic-cache disable shared semantic declaration capsules\n" ++

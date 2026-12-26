@@ -122,6 +122,17 @@ test "cache flags default on and can be disabled" {
         };
         try std.testing.expectEqualStrings("dir", arguments.capsule_cache_dir.?);
     }
+    for ([_][]const u8{ "--semantic-cache-dir=sem", "--semantic-cache-dir" }) |option| {
+        const parsed = if (std.mem.eql(u8, option, "--semantic-cache-dir"))
+            try Arguments.parse(arena.allocator(), &.{ "--semantic-cache-dir", "sem" })
+        else
+            try Arguments.parse(arena.allocator(), &.{option});
+        const arguments = switch (parsed) {
+            .parsed => |value| value,
+            .failed => return error.UnexpectedParseFailure,
+        };
+        try std.testing.expectEqualStrings("sem", arguments.semantic_cache_dir.?);
+    }
 }
 
 test "unsupported semantic and target options fail" {

@@ -41,6 +41,7 @@ pub const Arguments = struct {
     capsule_cache: bool = true,
     capsule_cache_dir: ?[]const u8 = null,
     semantic_cache: bool = true,
+    semantic_cache_dir: ?[]const u8 = null,
     verify_capsules: bool = false,
     jobs: ?usize = null,
     dependencies: Dependencies = .none,
@@ -101,8 +102,9 @@ pub const Arguments = struct {
     // NOTE: the options whose value may be the next argument.
     fn valued(self: *Arguments, arena: std.mem.Allocator, args: []const []const u8, index: *usize) !bool {
         const names = [_][]const u8{
-            "-include", "--capsule-cache", "-isystem", "-iquote", "-MF", "-MT", "-MQ",
-            "--jobs",   "-j",              "-x",       "-o",      "-I",  "-D",  "-U",
+            "-include", "--capsule-cache", "--semantic-cache-dir", "-isystem", "-iquote",
+            "-MF",      "-MT",             "-MQ",                  "--jobs",   "-j",
+            "-x",       "-o",              "-I",                   "-D",       "-U",
             "-l",       "-L",
         };
         const argument = args[index.*];
@@ -111,8 +113,8 @@ pub const Arguments = struct {
         } else return false;
 
         var value = argument[name.len..];
-        if ((std.mem.eql(u8, name, "--jobs") or std.mem.eql(u8, name, "--capsule-cache")) and
-            value.len != 0 and value[0] == '=')
+        if ((std.mem.eql(u8, name, "--jobs") or std.mem.eql(u8, name, "--capsule-cache") or
+            std.mem.eql(u8, name, "--semantic-cache-dir")) and value.len != 0 and value[0] == '=')
         {
             value = value[1..];
         }
@@ -139,6 +141,8 @@ pub const Arguments = struct {
             self.jobs = count;
         } else if (std.mem.eql(u8, name, "--capsule-cache")) {
             self.capsule_cache_dir = value;
+        } else if (std.mem.eql(u8, name, "--semantic-cache-dir")) {
+            self.semantic_cache_dir = value;
         } else if (std.mem.eql(u8, name, "-I")) {
             try self.include_directories.append(arena, value);
         } else if (std.mem.eql(u8, name, "-D")) {
