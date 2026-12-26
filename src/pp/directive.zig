@@ -216,6 +216,7 @@ fn has(pp: *Preprocessor, operator: []const u8, operand: []const Token, line: u3
         pp.options.builtins
     else
         return false;
+    if (pp.trace != null) pp.trace.?.valid = false;
     if (operand.len == 0) return false;
     const wanted = std.mem.trim(u8, operand[0].text, "_");
     for (list) |name| {

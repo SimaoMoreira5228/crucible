@@ -444,3 +444,129 @@ test "what is not supported yet is reported, not compiled" {
         try std.testing.expect(result == .failed);
     }
 }
+
+test "capsule verification compares reused and clean compilation" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "verify.h", .data = "#define VALUE 7\n" });
+    var path_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer path_arena.deinit();
+    const root = try std.fmt.allocPrint(path_arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+
+    var cache = crucible.CapsuleCache.init(gpa, std.testing.io);
+    defer cache.deinit();
+    const directories = [_][]const u8{root};
+    const options = crucible.Options{
+        .directories = &directories,
+        .preprocessor_cache = &cache,
+    };
+    const source = "#include <verify.h>\nVALUE\n";
+
+    var warm_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer warm_arena.deinit();
+    const warm = try crucible.compile(
+        gpa,
+        warm_arena.allocator(),
+        std.testing.io,
+        "main.c",
+        source,
+        options,
+        .{ .emit = .preprocessed },
+    );
+    try std.testing.expect(warm == .object);
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 0, .misses = 1, .entries = 1 }, cache.stats());
+
+    var warnings: std.ArrayList(crucible.Warning) = .empty;
+    var includes: std.ArrayList([]const u8) = .empty;
+    var verified_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer verified_arena.deinit();
+    const verified = try crucible.compile(
+        gpa,
+        verified_arena.allocator(),
+        std.testing.io,
+        "main.c",
+        source,
+        options,
+        .{
+            .emit = .preprocessed,
+            .warnings = &warnings,
+            .includes = &includes,
+            .verify_capsules = true,
+        },
+    );
+    const verified_text = switch (verified) {
+        .object => |bytes| bytes,
+        .failed => return error.TestUnexpectedResult,
+    };
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 1, .misses = 1, .entries = 1 }, cache.stats());
+    try std.testing.expectEqual(@as(usize, 0), warnings.items.len);
+    try std.testing.expectEqual(@as(usize, 1), includes.items.len);
+    try std.testing.expect(std.mem.endsWith(u8, includes.items[0], "verify.h"));
+
+    var clean_options = options;
+    clean_options.cache = null;
+    clean_options.preprocessor_cache = null;
+    var clean_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer clean_arena.deinit();
+    const clean = try crucible.compile(
+        gpa,
+        clean_arena.allocator(),
+        std.testing.io,
+        "main.c",
+        source,
+        clean_options,
+        .{ .emit = .preprocessed },
+    );
+    const clean_text = switch (clean) {
+        .object => |bytes| bytes,
+        .failed => return error.TestUnexpectedResult,
+    };
+    try std.testing.expectEqualStrings(clean_text, verified_text);
+}
+
+test "capsule verification reports mismatched replay output" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const header = "int value;\n";
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "wrong.h", .data = header });
+    var path_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer path_arena.deinit();
+    const root = try std.fmt.allocPrint(path_arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const header_path = try std.fs.path.join(path_arena.allocator(), &.{ root, "wrong.h" });
+
+    var id: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(header, &id, .{});
+    var cache = crucible.CapsuleCache.init(gpa, std.testing.io);
+    defer cache.deinit();
+    const events = [_]crucible.CapsuleEvent{.{
+        .emit_token = .{
+            .kind = crucible.token.Kind.identifier,
+            .punctuator = crucible.token.Punctuator.none,
+            .flags = .{},
+            .text = "wrong",
+            .line = 1,
+            .file = header_path,
+        },
+    }};
+    try cache.store(id, header_path, &events);
+
+    const directories = [_][]const u8{root};
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const result = try crucible.compile(
+        gpa,
+        arena.allocator(),
+        std.testing.io,
+        "main.c",
+        "#include <wrong.h>\n",
+        .{ .directories = &directories, .preprocessor_cache = &cache },
+        .{ .emit = .preprocessed, .verify_capsules = true },
+    );
+    switch (result) {
+        .object => return error.TestUnexpectedResult,
+        .failed => |diagnostic| {
+            try std.testing.expect(std.mem.indexOf(u8, diagnostic.message, "capsule verification mismatch") != null);
+        },
+    }
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 1, .misses = 1, .entries = 1 }, cache.stats());
+}

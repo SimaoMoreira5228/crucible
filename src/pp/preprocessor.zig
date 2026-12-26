@@ -126,6 +126,9 @@ pub const Preprocessor = struct {
             var token = try self.raw();
             if (token.kind == .end) return token;
             if (try expand.enter(self, &token)) continue;
+            if (self.trace != null and token.kind == .identifier and capsule.tokenForbidden(token.text)) {
+                self.trace.?.valid = false;
+            }
             if (token.kind == .identifier and std.mem.eql(u8, token.text, "_Pragma")) {
                 try self.pragmaOperator();
                 continue;
@@ -308,9 +311,13 @@ pub const Preprocessor = struct {
     pub fn lookupMacro(self: *Preprocessor, id: @import("../lex/identifiers.zig").Id) Error!?*Macro {
         const found = self.macros.get(id);
         if (self.trace) |rec| {
+            const template: ?capsule.MacroTemplate = if (found) |macro| try self.snapshotMacro(macro) else null;
+            if (template) |value| {
+                if (capsule.templateHasForbiddenBuiltin(value)) rec.valid = false;
+            }
             try rec.events.append(self.arena, .{ .observe_macro = .{
                 .name = self.identifiers.name(id),
-                .value = if (found) |macro| try self.snapshotMacro(macro) else null,
+                .value = template,
             } });
         }
         return found;
@@ -319,9 +326,13 @@ pub const Preprocessor = struct {
     pub fn writeMacro(self: *Preprocessor, id: @import("../lex/identifiers.zig").Id, macro: ?*Macro) Error!void {
         try self.macros.put(self.arena, id, macro);
         if (self.trace) |rec| {
+            const template: ?capsule.MacroTemplate = if (macro) |found| try self.snapshotMacro(found) else null;
+            if (template) |value| {
+                if (capsule.templateHasForbiddenBuiltin(value)) rec.valid = false;
+            }
             try rec.events.append(self.arena, .{ .write_macro = .{
                 .name = self.identifiers.name(id),
-                .value = if (macro) |found| try self.snapshotMacro(found) else null,
+                .value = template,
             } });
         }
     }

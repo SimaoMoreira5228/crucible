@@ -33,6 +33,7 @@ pub const Settings = struct {
     includes: ?*std.ArrayList([]const u8) = null,
     // NOTE: diagnostics that did not stop compilation, in emission order.
     warnings: ?*std.ArrayList(Warning) = null,
+    verify_capsules: bool = false,
 };
 
 pub const Result = union(enum) {
@@ -66,6 +67,155 @@ fn copyWarnings(
 
 // NOTE: `arena` holds everything about the translation unit and may be freed once the result is used.
 pub fn compile(
+    gpa: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    io: std.Io,
+    path: []const u8,
+    source: []const u8,
+    preprocessor_options: Options,
+    settings: Settings,
+) !Result {
+    const capsule_cache = preprocessor_options.preprocessor_cache;
+    if (!settings.verify_capsules or capsule_cache == null) {
+        return compilePass(gpa, arena, io, path, source, preprocessor_options, settings);
+    }
+    const hits_before = capsule_cache.?.stats().hits;
+
+    var reused_state: std.heap.ArenaAllocator = .init(gpa);
+    defer reused_state.deinit();
+    var reused_warnings: std.ArrayList(Warning) = .empty;
+    var reused_includes: std.ArrayList([]const u8) = .empty;
+    var reused_settings = settings;
+    reused_settings.verify_capsules = false;
+    reused_settings.warnings = &reused_warnings;
+    reused_settings.includes = &reused_includes;
+    const reused = try compilePass(
+        gpa,
+        reused_state.allocator(),
+        io,
+        path,
+        source,
+        preprocessor_options,
+        reused_settings,
+    );
+    if (capsule_cache.?.stats().hits == hits_before) {
+        return commitPass(arena, settings, reused, reused_warnings.items, reused_includes.items);
+    }
+
+    var clean_state: std.heap.ArenaAllocator = .init(gpa);
+    defer clean_state.deinit();
+    var clean_warnings: std.ArrayList(Warning) = .empty;
+    var clean_includes: std.ArrayList([]const u8) = .empty;
+    var clean_options = preprocessor_options;
+    clean_options.cache = null;
+    clean_options.preprocessor_cache = null;
+    var clean_settings = settings;
+    clean_settings.verify_capsules = false;
+    clean_settings.warnings = &clean_warnings;
+    clean_settings.includes = &clean_includes;
+    const clean = try compilePass(
+        gpa,
+        clean_state.allocator(),
+        io,
+        path,
+        source,
+        clean_options,
+        clean_settings,
+    );
+
+    if (mismatchReason(
+        reused,
+        clean,
+        reused_warnings.items,
+        clean_warnings.items,
+        reused_includes.items,
+        clean_includes.items,
+    )) |reason| {
+        const message = try std.fmt.allocPrint(arena, "capsule verification mismatch: {s}", .{reason});
+        return .{ .failed = .{
+            .path = if (path.len > 0) try arena.dupe(u8, path) else "",
+            .line = 0,
+            .message = message,
+        } };
+    }
+    return commitPass(arena, settings, reused, reused_warnings.items, reused_includes.items);
+}
+
+fn commitPass(
+    arena: std.mem.Allocator,
+    settings: Settings,
+    result: Result,
+    warnings: []const Warning,
+    includes: []const []const u8,
+) !Result {
+    try copyWarnings(arena, settings.warnings, warnings);
+    if (settings.includes) |list| {
+        for (includes) |item| try list.append(arena, try arena.dupe(u8, item));
+    }
+    return switch (result) {
+        .object => |bytes| .{ .object = try arena.dupe(u8, bytes) },
+        .failed => |diagnostic| .{ .failed = .{
+            .path = if (diagnostic.path.len > 0) try arena.dupe(u8, diagnostic.path) else "",
+            .line = diagnostic.line,
+            .message = if (diagnostic.message.len > 0) try arena.dupe(u8, diagnostic.message) else "",
+        } },
+    };
+}
+
+fn mismatchReason(
+    reused: Result,
+    clean: Result,
+    reused_warnings: []const Warning,
+    clean_warnings: []const Warning,
+    reused_includes: []const []const u8,
+    clean_includes: []const []const u8,
+) ?[]const u8 {
+    switch (reused) {
+        .object => |first| switch (clean) {
+            .object => |second| if (!std.mem.eql(u8, first, second)) return "output differs",
+            .failed => return "compile outcome differs",
+        },
+        .failed => |first| switch (clean) {
+            .object => return "compile outcome differs",
+            .failed => |second| {
+                if (first.line != second.line or
+                    !std.mem.eql(u8, first.path, second.path) or
+                    !std.mem.eql(u8, first.message, second.message))
+                {
+                    return "diagnostic differs";
+                }
+            },
+        },
+    }
+    if (reused_warnings.len != clean_warnings.len) return "warnings differ";
+    for (reused_warnings, clean_warnings) |first, second| {
+        if (first.line != second.line or
+            !std.mem.eql(u8, first.path, second.path) or
+            !std.mem.eql(u8, first.message, second.message))
+        {
+            return "warnings differ";
+        }
+    }
+    if (!sameIncludes(reused_includes, clean_includes)) return "dependencies differ";
+    return null;
+}
+
+fn sameIncludes(first: []const []const u8, second: []const []const u8) bool {
+    if (first.len != second.len) return false;
+    for (first) |item| {
+        if (!containsString(second, item)) return false;
+    }
+    return true;
+}
+
+fn containsString(items: []const []const u8, wanted: []const u8) bool {
+    for (items) |item| {
+        if (std.mem.eql(u8, item, wanted)) return true;
+    }
+    return false;
+}
+
+fn compilePass(
     gpa: std.mem.Allocator,
     arena: std.mem.Allocator,
     io: std.Io,

@@ -34,6 +34,7 @@ pub fn main(init: std.process.Init) !void {
                 "  --capsule-cache=DIR store validated preprocessing capsules on disk\n" ++
                 "  --no-lexical-cache disable shared raw-token caching\n" ++
                 "  --no-capsule-cache disable shared preprocessing capsules\n" ++
+                "  --verify-capsules  compare capsule replays against clean preprocessing\n" ++
                 "  -v, --verbose      show compiler and linker actions\n" ++
                 "  --version          show version\n",
         );
@@ -352,6 +353,7 @@ fn preprocessOne(
         .emit = .preprocessed,
         .includes = &includes,
         .warnings = &warnings,
+        .verify_capsules = arguments.verify_capsules,
     };
     const result = try run(gpa, arena, io, path, options, settings);
     for (warnings.items) |warning| printWarning(warning, path);
@@ -394,6 +396,7 @@ fn compileOne(
         .debug = arguments.debug,
         .includes = &includes,
         .warnings = &warnings,
+        .verify_capsules = arguments.verify_capsules,
     };
     const result = try run(gpa, memory, io, task.path, options, settings);
     try saveWarnings(gpa, task, warnings.items);

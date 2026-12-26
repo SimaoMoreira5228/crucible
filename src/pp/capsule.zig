@@ -135,6 +135,17 @@ pub const Cache = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
 
+        const existing = self.entries.get(id);
+        if (existing) |list| {
+            if (list.items.len >= max_candidates or totalEvents(list.items) + events.len > max_events) {
+                self.misses += 1;
+                return;
+            }
+        } else if (events.len > max_events) {
+            self.misses += 1;
+            return;
+        }
+
         const cache_arena = self.arena.allocator();
         const owned_path = try cache_arena.dupe(u8, path);
         const owned_events = try cache_arena.alloc(Event, events.len);
@@ -308,6 +319,12 @@ fn cloneEvent(arena: std.mem.Allocator, event: Event) !Event {
             .message = try arena.dupe(u8, warning.message),
         } },
     };
+}
+
+fn totalEvents(capsules: []const *Capsule) usize {
+    var total: usize = 0;
+    for (capsules) |capsule| total += capsule.events.len;
+    return total;
 }
 
 fn allowedDirective(name: []const u8) bool {
@@ -605,7 +622,7 @@ fn decodeStore(
     return result;
 }
 
-fn forbiddenToken(text: []const u8) bool {
+pub fn tokenForbidden(text: []const u8) bool {
     return std.mem.eql(u8, text, "_Pragma") or
         std.mem.eql(u8, text, "__COUNTER__") or
         std.mem.eql(u8, text, "__DATE__") or
@@ -613,6 +630,14 @@ fn forbiddenToken(text: []const u8) bool {
         std.mem.eql(u8, text, "__TIMESTAMP__") or
         std.mem.startsWith(u8, text, "__has_attribute") or
         std.mem.startsWith(u8, text, "__has_builtin");
+}
+
+pub fn templateHasForbiddenBuiltin(template: MacroTemplate) bool {
+    if (template.builtin != .none and template.builtin != .line and template.builtin != .file) return true;
+    for (template.body) |token| {
+        if (tokenForbidden(token.text)) return true;
+    }
+    return false;
 }
 
 // NOTE: emitted tokens and nested includes are replayed; unsupported directives fall back to ordinary processing.
@@ -625,13 +650,13 @@ pub fn eligible(tokens: []const Token) bool {
                 if (!allowedDirective(tokens[index].text)) return false;
                 index += 1;
                 while (index < tokens.len and !tokens[index].flags.starts_line) : (index += 1) {
-                    if (forbiddenToken(tokens[index].text)) return false;
+                    if (tokenForbidden(tokens[index].text)) return false;
                 }
             }
             continue;
         }
         while (index < tokens.len) {
-            if (forbiddenToken(tokens[index].text)) return false;
+            if (tokenForbidden(tokens[index].text)) return false;
             index += 1;
             if (index < tokens.len and tokens[index].flags.starts_line) break;
         }

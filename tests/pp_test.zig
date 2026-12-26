@@ -513,3 +513,62 @@ test "pragmas are kept with their place in the output" {
     try std.testing.expectEqual(2, pp.pragmas.items[1].position);
     try std.testing.expectEqualStrings("pack", pp.pragmas.items[1].tokens[0].text);
 }
+
+test "capsules reject observed macros using nondeterministic builtins" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = "builtin.h",
+        .data =
+        \\#if COUNT == 0
+        \\#define PICK 1
+        \\#else
+        \\#define PICK 2
+        \\#endif
+        \\PICK
+        ,
+    });
+    var path_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer path_arena.deinit();
+    const root = try std.fmt.allocPrint(path_arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var cache = crucible.CapsuleCache.init(gpa, std.testing.io);
+    defer cache.deinit();
+
+    const first = try runCapsule(&cache, root, "#define COUNT __COUNTER__\n", "#include <builtin.h>\n");
+    defer gpa.free(first.output);
+    try std.testing.expectEqualStrings("1", first.output);
+    const second = try runCapsule(&cache, root, "#define COUNT __COUNTER__\n", "__COUNTER__\n#include <builtin.h>\n");
+    defer gpa.free(second.output);
+    try std.testing.expectEqualStrings("0 2", second.output);
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 0, .misses = 2, .entries = 0 }, cache.stats());
+}
+
+test "capsule cache bounds retained candidates" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "variant.h", .data = "VARIANT\n" });
+    var path_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer path_arena.deinit();
+    const root = try std.fmt.allocPrint(path_arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var cache = crucible.CapsuleCache.init(gpa, std.testing.io);
+    defer cache.deinit();
+
+    var predefine_buffer: [64]u8 = undefined;
+    var expected_buffer: [32]u8 = undefined;
+    for (0..70) |value| {
+        const predefine = try std.fmt.bufPrint(&predefine_buffer, "#define VARIANT {d}\n", .{value});
+        const result = try runCapsule(&cache, root, predefine, "#include <variant.h>\n");
+        defer gpa.free(result.output);
+        const expected = try std.fmt.bufPrint(&expected_buffer, "{d}", .{value});
+        try std.testing.expectEqualStrings(expected, result.output);
+    }
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 0, .misses = 70, .entries = 64 }, cache.stats());
+
+    const uncached = try runCapsule(&cache, root, "#define VARIANT 69\n", "#include <variant.h>\n");
+    defer gpa.free(uncached.output);
+    try std.testing.expectEqualStrings("69", uncached.output);
+    const retained = try runCapsule(&cache, root, "#define VARIANT 0\n", "#include <variant.h>\n");
+    defer gpa.free(retained.output);
+    try std.testing.expectEqualStrings("0", retained.output);
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 1, .misses = 71, .entries = 64 }, cache.stats());
+}

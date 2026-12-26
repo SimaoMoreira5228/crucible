@@ -88,12 +88,20 @@ test "cache flags default on and can be disabled" {
     try std.testing.expect(enabled.lexical_cache);
     try std.testing.expect(enabled.capsule_cache);
 
+    try std.testing.expect(!enabled.verify_capsules);
+
     const disabled = switch (try Arguments.parse(arena.allocator(), &.{ "--no-lexical-cache", "--no-capsule-cache" })) {
         .parsed => |value| value,
         .failed => return error.UnexpectedParseFailure,
     };
     try std.testing.expect(!disabled.lexical_cache);
     try std.testing.expect(!disabled.capsule_cache);
+
+    const verified = switch (try Arguments.parse(arena.allocator(), &.{ "--verify-capsules", "-c" })) {
+        .parsed => |value| value,
+        .failed => return error.UnexpectedParseFailure,
+    };
+    try std.testing.expect(verified.verify_capsules);
 
     for ([_][]const u8{ "--capsule-cache=dir", "--capsule-cache" }) |option| {
         const parsed = if (std.mem.eql(u8, option, "--capsule-cache"))

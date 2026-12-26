@@ -40,6 +40,7 @@ pub const Arguments = struct {
     lexical_cache: bool = true,
     capsule_cache: bool = true,
     capsule_cache_dir: ?[]const u8 = null,
+    verify_capsules: bool = false,
     jobs: ?usize = null,
     dependencies: Dependencies = .none,
     // NOTE: whether the rule names system headers, which `-MM` and `-MMD` leave out.
@@ -70,6 +71,8 @@ pub const Arguments = struct {
             self.lexical_cache = false;
         } else if (std.mem.eql(u8, argument, "--no-capsule-cache")) {
             self.capsule_cache = false;
+        } else if (std.mem.eql(u8, argument, "--verify-capsules")) {
+            self.verify_capsules = true;
         } else if (oneOf(argument, &.{ "-g", "-g1", "-g2", "-g3", "-ggdb" })) {
             self.debug = true;
         } else if (std.mem.eql(u8, argument, "-g0")) {
