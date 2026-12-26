@@ -35,7 +35,8 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
             try ctx.leaveScope(scope);
         },
         .declaration => try local.declaration(ctx, node),
-        .static_assert, .empty_statement => {},
+        .static_assert => try constant.staticAssert(ctx, node),
+        .empty_statement => {},
         .assembly => try assembly(ctx, node),
         .expression_statement => _ = try expression.rvalue(ctx, (try ctx.children(node))[0]),
         .@"return" => try returnStatement(ctx, node),
@@ -57,8 +58,24 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
         .label => {
             const id = ctx.token(node).id;
             const target = try labelBlock(ctx, node, id);
-            const depth = function.stack_marks.items.len;
-            if ((try function.defined_labels.fetchPut(ctx.arena, id, depth)) != null) return ctx.fail(node, "duplicate label");
+            const stack_marks = try ctx.arena.dupe(*c.ig_value, function.stack_marks.items);
+            if ((try function.defined_labels.fetchPut(ctx.arena, id, .{ .stack_marks = stack_marks })) != null) {
+                return ctx.fail(node, "duplicate label");
+            }
+            const previous = function.current.?;
+            const was_terminated = function.terminated;
+            if (function.pending_gotos.fetchRemove(id)) |pending| {
+                for (pending.value.items) |jump| {
+                    if (!hasStackPrefix(stack_marks, jump.stack_marks)) {
+                        return ctx.fail(node, "goto enters the scope of a variable length array");
+                    }
+                    control.at(ctx, jump.block);
+                    try variable_array.releaseMarks(ctx, node, jump.stack_marks, stack_marks.len);
+                    try control.jump(ctx, node, target);
+                }
+            }
+            control.at(ctx, previous);
+            function.terminated = was_terminated;
             try control.jump(ctx, node, target);
             control.at(ctx, target);
             for (try ctx.children(node)) |child| {
@@ -68,9 +85,23 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
         .computed_goto => try computedGoto(ctx, node),
         .goto => {
             const id = ctx.token((try ctx.children(node))[0]).id;
-            // NOTE: a loop made of `goto` must not keep the arrays of each turn.
-            if (function.defined_labels.get(id)) |depth| try variable_array.release(ctx, node, depth);
-            try control.jump(ctx, node, try labelBlock(ctx, node, id));
+            const stack_marks = function.stack_marks.items;
+            if (function.defined_labels.get(id)) |label| {
+                if (!hasStackPrefix(label.stack_marks, stack_marks)) {
+                    return ctx.fail(node, "goto enters the scope of a variable length array");
+                }
+                try variable_array.release(ctx, node, label.stack_marks.len);
+                try control.jump(ctx, node, try labelBlock(ctx, node, id));
+            } else {
+                const block = try control.newBlock(ctx, node);
+                const entry = try function.pending_gotos.getOrPut(ctx.arena, id);
+                if (!entry.found_existing) entry.value_ptr.* = .empty;
+                try entry.value_ptr.append(ctx.arena, .{
+                    .block = block,
+                    .stack_marks = try ctx.arena.dupe(*c.ig_value, stack_marks),
+                });
+                try control.jump(ctx, node, block);
+            }
         },
         else => return ctx.fail(node, "this statement is not supported yet"),
     }
@@ -143,8 +174,19 @@ fn labelBlock(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id
     return entry.value_ptr.*;
 }
 
+fn hasStackPrefix(prefix: []*c.ig_value, stack: []*c.ig_value) bool {
+    if (prefix.len > stack.len) return false;
+    for (prefix, stack[0..prefix.len]) |expected, found| {
+        if (expected != found) return false;
+    }
+    return true;
+}
+
 fn computedGoto(ctx: *Context, node: u32) Error!void {
     const function = ctx.function.?;
+    if (function.stack_marks.items.len != 0) {
+        return ctx.fail(node, "computed goto with an active variable length array is unsupported");
+    }
     const target = try expression.rvalue(ctx, (try ctx.children(node))[0]);
     const selector = try expression.convert(ctx, node, target, types.unsigned_long);
     if (function.dispatch == null) {
@@ -166,6 +208,11 @@ pub fn finishDispatch(ctx: *Context, node: u32) Error!void {
     const values = try ctx.arena.alloc(u64, labels.len);
     const blocks = try ctx.arena.alloc(*c.ig_block, labels.len);
     for (labels, values, blocks, 1..) |id, *number, *block, position| {
+        if (function.defined_labels.get(id)) |label| {
+            if (label.stack_marks.len != 0) {
+                return ctx.fail(node, "computed goto to a label in a variable length array scope is unsupported");
+            }
+        }
         number.* = position;
         block.* = try labelBlock(ctx, node, id);
     }
@@ -260,7 +307,6 @@ fn loop(ctx: *Context, node: u32) Error!void {
     }
 
     const outer = function.loop;
-    // TODO: a forward or computed `goto` out of a scope leaves its variable length arrays allocated.
     const depth = function.stack_marks.items.len;
     function.loop = .{ .exit = exit, .next = next, .exit_depth = depth, .next_depth = depth };
     control.at(ctx, inside);

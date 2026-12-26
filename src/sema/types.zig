@@ -123,12 +123,20 @@ pub const Table = struct {
         return self.entries.items[id];
     }
 
-    pub fn isVolatile(self: *const Table, id: Id) bool {
-        return self.get(id).qualifiers & volatile_qualifier != 0;
-    }
-
-    pub fn isAtomic(self: *const Table, id: Id) bool {
-        return self.get(id).atomic != null;
+    pub fn hasConstSubobject(self: *const Table, id: Id) bool {
+        const value = self.get(id);
+        if (value.qualifiers & const_qualifier != 0) return true;
+        switch (value.kind) {
+            .array => return self.hasConstSubobject(value.child),
+            .record => {
+                const record = value.record orelse return false;
+                for (record.fields) |field| {
+                    if (self.hasConstSubobject(field.type)) return true;
+                }
+            },
+            else => {},
+        }
+        return false;
     }
 
     pub fn add(self: *Table, arena: std.mem.Allocator, value: Type) !Id {
@@ -234,6 +242,14 @@ pub const Table = struct {
 
     pub fn isScalar(self: *const Table, id: Id) bool {
         return self.isArithmetic(id) or self.get(id).kind == .pointer;
+    }
+
+    pub fn isVolatile(self: *const Table, id: Id) bool {
+        return self.get(id).qualifiers & volatile_qualifier != 0;
+    }
+
+    pub fn isAtomic(self: *const Table, id: Id) bool {
+        return self.get(id).atomic != null;
     }
 
     // NOTE: null for an incomplete or function type, and `void` counts as one byte, as GNU C has it.

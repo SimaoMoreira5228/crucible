@@ -76,8 +76,8 @@ pub fn initializeWrite(ctx: *Context, node: u32, place: Place, value: Value) Err
 }
 
 fn store(ctx: *Context, node: u32, place: Place, value: Value, initializing: bool) Error!Value {
-    if (!initializing and ctx.types.get(place.type).qualifiers & types.const_qualifier != 0) {
-        return ctx.fail(node, "cannot modify a const-qualified object");
+    if (!initializing and ctx.types.hasConstSubobject(place.type)) {
+        return ctx.fail(node, "cannot modify a const-qualified object or an object containing a const-qualified member");
     }
     if (place.bits != null) return bitfield.write(ctx, node, place, value);
     const converted = try convert(ctx, node, value, ctx.types.plain(place.type));
@@ -312,7 +312,7 @@ pub fn rvalue(ctx: *Context, node: u32) Error!Value {
     }
 }
 
-fn generic(ctx: *Context, node: u32) Error!u32 {
+pub fn generic(ctx: *Context, node: u32) Error!u32 {
     const parts = try ctx.children(node);
     var controlling = ctx.types.plain(try typeOf(ctx, parts[0]));
     const found = ctx.types.get(controlling);

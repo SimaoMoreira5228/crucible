@@ -7,6 +7,7 @@ const statement = @import("statement.zig");
 const conversion = @import("convert.zig");
 const control = @import("control.zig");
 const global = @import("global.zig");
+const constant = @import("constant.zig");
 const record = @import("record.zig");
 const Id = @import("../lex/identifiers.zig").Id;
 
@@ -22,7 +23,7 @@ pub fn translationUnit(ctx: *Context) Error!void {
                 try deferred.append(ctx.arena, node);
             } else try definition(ctx, node),
             .declaration => try fileDeclaration(ctx, node),
-            .static_assert => {},
+            .static_assert => try constant.staticAssert(ctx, node),
             else => return ctx.fail(node, "unsupported declaration"),
         }
     }
@@ -50,6 +51,28 @@ pub fn translationUnit(ctx: *Context) Error!void {
         const byte = try ctx.irType(node, types.unsigned_char);
         const declaration = try ctx.check(node, c.ig_global_new(ctx.module, name.ptr, byte, 1));
         try ctx.succeed(node, c.ig_global_set_linkage(declaration, c.IG_LINKAGE_WEAK));
+    }
+}
+
+pub fn hasDeferred(ctx: *Context) Error!bool {
+    for (try ctx.children(ctx.tree.root())) |node| {
+        if (ctx.tag(node) == .function_definition and try isOptional(ctx, node)) return true;
+    }
+    return false;
+}
+
+pub fn validateDeferred(ctx: *Context) Error!void {
+    for (try ctx.children(ctx.tree.root())) |node| {
+        switch (ctx.tag(node)) {
+            .function_definition => if (try isOptional(ctx, node)) {
+                try definition(ctx, node);
+            } else {
+                _ = try declare(ctx, node);
+            },
+            .declaration => try fileDeclaration(ctx, node),
+            .static_assert => try constant.staticAssert(ctx, node),
+            else => return ctx.fail(node, "unsupported declaration"),
+        }
     }
 }
 

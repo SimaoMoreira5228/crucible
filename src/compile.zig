@@ -41,6 +41,14 @@ pub const Result = union(enum) {
     failed: Diagnostic,
 };
 
+fn failure(arena: std.mem.Allocator, path: []const u8, line: u32, message: []const u8) !Result {
+    return .{ .failed = .{
+        .path = if (path.len > 0) try arena.dupe(u8, path) else "",
+        .line = line,
+        .message = if (message.len > 0) try arena.dupe(u8, message) else "",
+    } };
+}
+
 fn copyWarnings(
     arena: std.mem.Allocator,
     output: ?*std.ArrayList(Warning),
@@ -66,34 +74,41 @@ pub fn compile(
     preprocessor_options: Options,
     settings: Settings,
 ) !Result {
+    var frontend_state = std.heap.ArenaAllocator.init(gpa);
+    defer frontend_state.deinit();
+    const frontend = frontend_state.allocator();
+
     var supported = preprocessor_options;
     supported.attributes = &support.attributes;
     supported.builtins = &support.builtins;
-    var pp = try Preprocessor.init(gpa, arena, io, supported);
+    var pp = try Preprocessor.init(gpa, frontend, io, supported);
     defer pp.deinit();
     var tokens: std.ArrayList(Token) = .empty;
-    const at = struct {
-        fn place(p: *const Preprocessor, file: u16, line: u32, message: []const u8) Result {
-            const name = if (file < p.file_names.items.len) p.file_names.items[file] else "";
-            return .{ .failed = .{ .path = name, .line = line, .message = message } };
-        }
-    }.place;
-    pp.start(path, source) catch return .{ .failed = .{ .message = "cannot read the source" } };
+    pp.start(path, source) catch return try failure(arena, "", 0, "cannot read the source");
     while (true) {
         const token = pp.next() catch {
             try copyWarnings(arena, settings.warnings, pp.warnings.items);
-            return .{ .failed = .{ .path = pp.diagnostic.path, .line = pp.diagnostic.line, .message = pp.diagnostic.message } };
+            return try failure(
+                arena,
+                pp.diagnostic.path,
+                pp.diagnostic.line,
+                pp.diagnostic.message,
+            );
         };
         if (token.kind == .end) break;
-        try tokens.append(arena, token);
+        try tokens.append(frontend, token);
     }
     try copyWarnings(arena, settings.warnings, pp.warnings.items);
     if (settings.includes) |includes| {
         var paths = pp.loaded.keyIterator();
         while (paths.next()) |found| {
-            try includes.append(arena, found.*);
+            const owned = try arena.dupe(u8, found.*);
+            try includes.append(arena, owned);
         }
-        try includes.appendSlice(arena, pp.embedded.items);
+        for (pp.embedded.items) |found| {
+            const owned = try arena.dupe(u8, found);
+            try includes.append(arena, owned);
+        }
     }
     if (settings.emit == .preprocessed) {
         var text: std.Io.Writer.Allocating = .init(arena);
@@ -101,28 +116,52 @@ pub fn compile(
         return .{ .object = text.written() };
     }
     var packing: std.ArrayList(pack.Change) = .empty;
-    if (try pack.changes(arena, &pp, &packing)) |bad| return at(&pp, bad.file, bad.line, "unsupported #pragma pack");
-    var parser = try Parser.init(gpa, arena, &pp.identifiers, tokens.items);
-    const tree = parser.parse() catch return at(&pp, parser.diagnostic.file, parser.diagnostic.line, parser.diagnostic.message);
+    if (try pack.changes(frontend, &pp, &packing)) |bad| {
+        const name = if (bad.file < pp.file_names.items.len) pp.file_names.items[bad.file] else "";
+        return try failure(arena, name, bad.line, "unsupported #pragma pack");
+    }
+    var parser = try Parser.init(gpa, frontend, &pp.identifiers, tokens.items);
+    const tree = parser.parse() catch return try failure(
+        arena,
+        if (parser.diagnostic.file < pp.file_names.items.len) pp.file_names.items[parser.diagnostic.file] else "",
+        parser.diagnostic.line,
+        parser.diagnostic.message,
+    );
 
     const ig = c.ig_context_new() orelse return error.OutOfMemory;
     defer c.ig_context_free(ig);
     var lowering = context.Context{
-        .arena = arena,
+        .arena = frontend,
         .tree = &tree,
         .tokens = tokens.items,
         .packing = packing.items,
         .names = &pp.identifiers,
         .context = ig,
         .module = c.ig_module_new(ig, "crucible") orelse return error.OutOfMemory,
-        .types = try types.Table.init(arena),
+        .types = try types.Table.init(frontend),
     };
-    if (settings.debug) lowering.debug_files = try addFiles(arena, lowering.module, path, pp.file_names.items);
+    if (settings.debug) lowering.debug_files = try addFiles(frontend, lowering.module, path, pp.file_names.items);
     try defineVaList(&lowering);
+    if (try module.hasDeferred(&lowering)) {
+        if (try validateDeferred(gpa, arena, &lowering)) |diagnostic| {
+            const name = if (diagnostic.file < pp.file_names.items.len) pp.file_names.items[diagnostic.file] else "";
+            return try failure(arena, name, diagnostic.line, diagnostic.message);
+        }
+    }
     module.translationUnit(&lowering) catch |err| switch (err) {
-        error.CompileFailed => return at(&pp, lowering.diagnostic.file, lowering.diagnostic.line, lowering.diagnostic.message),
+        error.CompileFailed => {
+            const diagnostic = lowering.diagnostic;
+            const name = if (diagnostic.file < pp.file_names.items.len) pp.file_names.items[diagnostic.file] else "";
+            return try failure(arena, name, diagnostic.line, diagnostic.message);
+        },
         else => return err,
     };
+
+    const verified = c.ig_module_verify(lowering.module);
+    if (verified != c.IG_OK) return internal(arena, "the lowered module does not verify", verified);
+
+    frontend_state.deinit();
+    frontend_state = .init(gpa);
 
     var data: [*c]u8 = null;
     var size: usize = 0;
@@ -131,8 +170,6 @@ pub fn compile(
         defer c.ig_free(data);
         return .{ .object = try arena.dupe(u8, data[0..size]) };
     }
-    const verified = c.ig_module_verify(lowering.module);
-    if (verified != c.IG_OK) return internal(arena, "the lowered module does not verify", verified);
     const target = c.ig_target_host(ig) orelse return .{ .failed = .{ .message = "unsupported host" } };
     var options = std.mem.zeroes(c.ig_options);
     options.opt_level = settings.optimization;
@@ -142,6 +179,38 @@ pub fn compile(
     if (generated != c.IG_OK) return internal(arena, "code generation failed", generated);
     defer c.ig_free(data);
     return .{ .object = try arena.dupe(u8, data[0..size]) };
+}
+
+fn validateDeferred(
+    gpa: std.mem.Allocator,
+    output_arena: std.mem.Allocator,
+    input: *const context.Context,
+) !?context.Diagnostic {
+    var scratch: std.heap.ArenaAllocator = .init(gpa);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    const ig = c.ig_context_new() orelse return error.OutOfMemory;
+    defer c.ig_context_free(ig);
+    var validation = context.Context{
+        .arena = arena,
+        .tree = input.tree,
+        .tokens = input.tokens,
+        .packing = input.packing,
+        .names = input.names,
+        .context = ig,
+        .module = c.ig_module_new(ig, "validation") orelse return error.OutOfMemory,
+        .types = try types.Table.init(arena),
+    };
+    try defineVaList(&validation);
+    module.validateDeferred(&validation) catch |err| switch (err) {
+        error.CompileFailed => {
+            var diagnostic = validation.diagnostic;
+            diagnostic.message = try output_arena.dupe(u8, diagnostic.message);
+            return diagnostic;
+        },
+        else => return err,
+    };
+    return null;
 }
 
 // NOTE: the file being compiled goes first, as debuggers name the unit after it.

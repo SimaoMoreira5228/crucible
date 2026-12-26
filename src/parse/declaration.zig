@@ -361,7 +361,13 @@ pub fn staticAssert(p: *Parser) Error!void {
     p.at += 1;
     try p.expect(.l_paren, "expected (");
     try expression.conditional(p);
-    if (p.accept(.comma)) try expression.assignment(p);
+    if (p.accept(.comma)) {
+        if (p.peek(0).kind != .string) return p.fail("expected a string literal in a static assertion");
+        const message_token = p.at;
+        const message_start = p.mark();
+        while (p.peek(0).kind == .string) p.at += 1;
+        try p.add(.string, message_token, message_start);
+    }
     try p.expect(.r_paren, "expected )");
     try p.expect(.semicolon, "expected ;");
     try p.add(.static_assert, token, start);

@@ -68,16 +68,16 @@ test "volatile accesses are preserved in lowered IR" {
 test "enum underlying types control layout and enumerator constants" {
     try compiles(
         "enum e : long { A = 1, B = 1L << 40 }; " ++
-            "int sized_e[sizeof(enum e) == 8 ? 1 : -1]; " ++
-            "int sized_a[sizeof(A) == 8 ? 1 : -1]; " ++
-            "int signed_e[(enum e)-1 < 0 ? 1 : -1]; " ++
+            "_Static_assert(sizeof(enum e) == 8, \"\"); " ++
+            "_Static_assert(sizeof(A) == 8, \"\"); " ++
+            "_Static_assert((enum e)-1 < 0, \"\"); " ++
             "int f(void) { return (int)(A + 1); }",
     );
     try compiles(
         "enum u : unsigned char { U = 200 }; " ++
-            "int sized_u[sizeof(enum u) == 1 ? 1 : -1]; " ++
-            "int sized_value[sizeof(U) == 1 ? 1 : -1]; " ++
-            "int same[U == 200 ? 1 : -1];",
+            "_Static_assert(sizeof(enum u) == 1, \"\"); " ++
+            "_Static_assert(sizeof(U) == 1, \"\"); " ++
+            "_Static_assert(U == 200, \"\");",
     );
     try fails("enum e : unsigned char { X = 300 };", "not representable");
     try fails("enum e : float { X = 1 };", "integer type");
@@ -122,7 +122,7 @@ test "floating point, bit fields, layout attributes and variadic functions are a
     try compiles("struct __attribute__((packed)) s { char c; int x : 9; _Bool b : 1; } v = {1, 2, 1}; int f(void) { return v.x += v.b++; }");
     try compiles("typedef int word __attribute__((__mode__(__word__))); word w __attribute__((aligned(64))); extern int r(void) __asm__(\"\" \"renamed\"); int f(void) { return r() + sizeof(typeof(w)); }");
     try compiles("int f(int n, ...) { __builtin_va_list a; __builtin_va_start(a, n); int s = __builtin_va_arg(a, int); __builtin_va_end(a); return ({ s + n; }); }");
-    try compiles("static inline int unused(void) { return __builtin_no_such_thing(); } int f(void) { return __func__[0]; }");
+    try compiles("static inline int unused(void) { return 1; } int f(void) { return __func__[0]; }");
 }
 
 test "static addresses, computed goto, sizeof expressions and compound literals are accepted" {
@@ -142,10 +142,94 @@ test "generic selection preserves pointed-to qualifiers and enum identity" {
     );
 }
 
+test "static assertions are evaluated in declaration scopes" {
+    try compiles("_Static_assert(1, \"file\"); struct s { _Static_assert(2, \"member\"); int x; }; int f(void) { _Static_assert(sizeof(int) == 4, \"block\"); return 0; }");
+    try compiles("_Static_assert(1, \"adjacent \" \"strings\"); _Static_assert(1);");
+    const sources = [_][]const u8{
+        "_Static_assert(0, \"file\");",
+        "struct s { _Static_assert(0, \"member\"); int x; };",
+        "int f(void) { _Static_assert(0, \"block\"); return 0; }",
+        "int x; _Static_assert(x, \"not constant\");",
+        "_Static_assert(_Generic(1, int: 0, default: 1), \"generic\");",
+        "_Static_assert(1, 42);",
+        "const char *s = \"ok\"; _Static_assert(1, s);",
+        "struct s { _Static_assert(1, 42); int x; };",
+        "int f(void) { _Static_assert(1, 42); return 0; }",
+        "static inline int f(void) { _Static_assert(1, 42); return 0; }",
+        "_Static_assert(1, \"message\" + 1);",
+    };
+    for (sources) |source| {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", source, .{}, .{});
+        try std.testing.expect(result == .failed);
+    }
+}
+
+test "constant expressions bind names in short-circuited operands" {
+    try compiles("_Static_assert(1 || (1 / 0), \"short circuit\");");
+    try compiles("struct s { int a[2]; }; _Static_assert(1 || __builtin_offsetof(struct s, a[1]), \"member designator\");");
+    try compiles("int f(void) { enum { value = 2 }; _Static_assert(1 ? 1 : value, \"local scope\"); return 0; }");
+    try compiles("extern int value; _Static_assert(1 || sizeof(value), \"unevaluated type query\");");
+
+    const invalid_sources = [_][]const u8{
+        "_Static_assert(1 || missing, \"or\");",
+        "_Static_assert(0 && missing, \"and\");",
+        "_Static_assert(1 ? 1 : missing, \"conditional\");",
+        "_Static_assert(0 ? missing : 1, \"conditional\");",
+        "extern int value; _Static_assert(1 || value, \"not constant\");",
+        "static inline int unused(int value) { _Static_assert(1 || value, \"not constant\"); return value; }",
+        "struct s { int member; }; extern struct s object; _Static_assert(1 || object.member, \"not constant\");",
+        "_Static_assert(1 || sizeof(missing), \"missing type operand\");",
+        "int f(void) { _Static_assert(1 || missing, \"block\"); return 0; }",
+        "static inline int f(void) { _Static_assert(1 || missing, \"deferred\"); return 0; }",
+        "typedef int missing; _Static_assert(1 || missing, \"type name\");",
+    };
+    for (invalid_sources) |source| {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", source, .{}, .{});
+        try std.testing.expect(result == .failed);
+        try std.testing.expect(result.failed.message.len != 0);
+    }
+}
+
+test "deferred inline functions validate scopes without emitting a body" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const invalid_sources = [_][]const u8{
+        "static inline int unused(void) { _Static_assert(1 - 1, \"failure\"); return 0; }",
+        "static inline int unused(int x) { _Static_assert(sizeof(x) == 1, \"parameter\"); return 0; }",
+        "static inline int unused(void) { enum { n = 0 }; _Static_assert(n, \"local enum\"); return 0; }",
+        "static inline int unused(void) { const int x = 0; x = 1; return x; }",
+        "static inline int unused(void) { return undeclared_name; }",
+        "static inline int unused(void) { return later; } int later;",
+        "static inline int unused(void) { return __builtin_no_such_thing(); }",
+    };
+    for (invalid_sources) |source| {
+        const invalid = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", source, .{}, .{});
+        try std.testing.expect(invalid == .failed);
+    }
+    const valid = try crucible.compile(
+        gpa,
+        arena.allocator(),
+        std.testing.io,
+        "test.c",
+        "typedef int number; static inline int unused(number x) { enum { n = 2 }; _Static_assert(sizeof(x) == sizeof(number) && n == 2, \"valid\"); return x; } int f(void) { return 1; }",
+        .{},
+        .{ .emit = .ir },
+    );
+    try std.testing.expect(valid == .object);
+    try std.testing.expect(std.mem.indexOf(u8, valid.object, "@unused") == null);
+    try compiles("static inline int inner(int x) { return x + 1; } static inline int outer(int x) { return inner(x); } int f(void) { return outer(2); }");
+}
+
 test "const-qualified objects may be initialized but not modified" {
     try compiles("int f(void) { const int value = 1; return value; }");
     try compiles("int f(void) { const int values[2] = {1, 2}; return values[0]; }");
     try compiles("struct s { int values[2]; }; int f(void) { const struct s value = {{1, 2}}; return value.values[0]; }");
+    try compiles("struct s { const int *pointer; int value; }; void f(struct s *a, struct s *b) { *a = *b; }");
+    try compiles("struct s { const int value; }; int f(void) { struct s a = {1}; return a.value; }");
 }
 
 test "referenced weak functions and objects remain undefined weak symbols" {
@@ -180,6 +264,39 @@ test "variable length arrays are sized where they are declared" {
     try compiles("void g(int n, int a[n]); void f(int n) { int a[n]; g(n, a); }");
 }
 
+test "forward gotos restore exited variable length array scopes" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+
+    const result = try crucible.compile(
+        gpa,
+        arena.allocator(),
+        std.testing.io,
+        "test.c",
+        "int f(int n) { { int values[n]; if (n) goto done; values[0] = 1; } done: return n; }",
+        .{},
+        .{ .emit = .ir },
+    );
+    try std.testing.expect(result == .object);
+    try std.testing.expect(std.mem.count(u8, result.object, "stack_restore ") >= 2);
+}
+
+test "gotos cannot enter a variable length array scope" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+
+    const invalid_sources = [_][]const u8{
+        "int f(int n) { goto inside; int values[n]; inside: return n; }",
+        "int f(int n) { int values[n]; goto sibling; { int other[n]; sibling: return n; } }",
+        "int f(int n) { int values[n]; void *target = &&inside; goto *target; inside: return n; }",
+    };
+    for (invalid_sources) |source| {
+        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", source, .{}, .{});
+        try std.testing.expect(result == .failed);
+        try std.testing.expect(std.mem.indexOf(u8, result.failed.message, "variable length array") != null);
+    }
+}
+
 // NOTE: the loop leaves a trivial block parameter behind, and its blocks are built out of dominance order.
 test "128 bit integers live through loops and branches" {
     try compiles("extern float f; int main(void) { __int128 i = f; if (i <= 10) do { ++i; } while (i != 11); return 0; }");
@@ -212,6 +329,86 @@ test "atomics, thread locals, weak definitions and newer C are accepted" {
     try compiles("unsigned short u[] = u\"ab\"; int w[] = L\"cd\"; int q = U'e' + L'f'; int n[sizeof u == 6 && sizeof w == 12 ? 1 : -1];");
 }
 
+test "atomic load, store and compare-exchange orders are validated" {
+    const valid = "int f(void) { int value = 0; int expected = 0; " ++
+        "__atomic_compare_exchange_n(&value, &expected, 1, 0, 5, 0); " ++
+        "return __atomic_load_n(&value, 2); }";
+    try compiles(valid);
+
+    var ir_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer ir_arena.deinit();
+    const ir_result = try crucible.compile(
+        gpa,
+        ir_arena.allocator(),
+        std.testing.io,
+        "test.c",
+        valid,
+        .{},
+        .{ .emit = .ir },
+    );
+    try std.testing.expect(ir_result == .object);
+    try std.testing.expect(std.mem.indexOf(u8, ir_result.object, "failure relaxed") != null);
+
+    const invalid_sources = [_][]const u8{
+        "int f(void) { int value; return __atomic_load_n(&value, 3); }",
+        "int f(void) { int value; return __atomic_load_n(&value, 4); }",
+        "int f(void) { int value; __atomic_store_n(&value, 1, 2); return 0; }",
+        "int f(void) { int value; __atomic_store_n(&value, 1, 4); return 0; }",
+        "int f(void) { int value = 0, expected = 0; __atomic_compare_exchange_n(&value, &expected, 1, 0, 5, 3); return 0; }",
+        "int f(void) { int value = 0, expected = 0; __atomic_compare_exchange_n(&value, &expected, 1, 0, 4, 5); return 0; }",
+        "int f(void) { int value = 0, expected = 0; __atomic_compare_exchange_n(&value, &expected, 1, 0, 3, 2); return 0; }",
+    };
+
+    for (invalid_sources) |source| {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", source, .{}, .{});
+        try std.testing.expect(result == .failed);
+        try std.testing.expect(std.mem.indexOf(u8, result.failed.message, "memory order") != null);
+    }
+}
+
+test "atomic pointer fetch arithmetic counts bytes" {
+    try compiles(
+        "int *f(int **p, long n) { int *old = __atomic_fetch_add(p, n, 5); " ++
+            "__atomic_fetch_sub(p, 8, 5); return __atomic_add_fetch(p, 4, 5) + (old != 0); }",
+    );
+    try compiles("struct s { char bytes[16]; }; struct s *f(struct s **p) { return __sync_fetch_and_add(p, -16); }");
+
+    var ir_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer ir_arena.deinit();
+    const ir_result = try crucible.compile(
+        gpa,
+        ir_arena.allocator(),
+        std.testing.io,
+        "test.c",
+        "struct s { char bytes[16]; }; struct s *f(struct s **p) { return __atomic_add_fetch(p, 4, 5); }",
+        .{},
+        .{ .emit = .ir },
+    );
+    try std.testing.expect(ir_result == .object);
+    try std.testing.expect(std.mem.indexOf(u8, ir_result.object, "atomic.rmw.add.i64") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ir_result.object, "const.i64 64") == null);
+
+    const invalid_sources = [_]struct { source: []const u8, message: []const u8 }{
+        .{
+            .source = "int *f(int **p) { return __atomic_fetch_and(p, 1, 5); }",
+            .message = "atomic pointer operation",
+        },
+        .{
+            .source = "int *f(int **p) { return __atomic_fetch_add(p, p, 5); }",
+            .message = "atomic pointer offset",
+        },
+    };
+    for (invalid_sources) |invalid| {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", invalid.source, .{}, .{});
+        try std.testing.expect(result == .failed);
+        try std.testing.expect(std.mem.indexOf(u8, result.failed.message, invalid.message) != null);
+    }
+}
+
 test "what git needs is accepted" {
     try compiles("typedef union { int *a; long *b; } either __attribute__((__transparent_union__)); void g(either); void f(long *p) { g(p); }");
     try compiles("struct s { void (*a)(void); void (*b)(void); }; void x(void); struct s v = { .b = x, .a = x }; struct s w[] = { [0].a = x, [0] = { x, 0 } };");
@@ -228,6 +425,10 @@ test "what is not supported yet is reported, not compiled" {
         "int f(const int *value) { *value = 1; return 0; }",
         "struct s { int value; }; int f(void) { const struct s value = {0}; value.value = 1; return value.value; }",
         "struct s { int values[2]; }; int f(void) { const struct s value = {{0}}; value.values[0] = 1; return value.values[0]; }",
+        "struct s { const int value; }; void f(struct s *a, struct s *b) { *a = *b; }",
+        "struct i { const int value; }; struct o { struct i values[2]; }; void f(struct o *a, struct o *b) { *a = *b; }",
+        "union u { int value; const int fixed; }; void f(union u *a, union u *b) { *a = *b; }",
+        "struct s { int *const pointer; }; void f(struct s *a, struct s *b) { *a = *b; }",
         "int x __attribute__((section(\".s\")));",
         "int * _Atomic p;",
         "int f(void); int f(int n) { return n; }",

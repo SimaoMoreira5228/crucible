@@ -55,6 +55,11 @@ pub fn allocate(ctx: *Context, node: u32, kind: types.Id, alignment: u32) Error!
 // NOTE: frees what was allocated since `depth` marks were held, on the way out of the scopes that did so.
 pub fn release(ctx: *Context, node: u32, depth: usize) Error!void {
     const function = ctx.function.?;
-    if (function.terminated or function.stack_marks.items.len <= depth) return;
-    try ctx.succeed(node, c.ig_stack_restore(function.builder, function.stack_marks.items[depth]));
+    if (function.terminated) return;
+    try releaseMarks(ctx, node, function.stack_marks.items, depth);
+}
+
+pub fn releaseMarks(ctx: *Context, node: u32, stack_marks: []*c.ig_value, depth: usize) Error!void {
+    if (stack_marks.len <= depth) return;
+    try ctx.succeed(node, c.ig_stack_restore(ctx.function.?.builder, stack_marks[depth]));
 }

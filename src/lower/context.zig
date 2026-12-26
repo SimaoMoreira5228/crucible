@@ -102,8 +102,8 @@ pub const Function = struct {
     entry: ?*c.ig_block = null,
     // NOTE: every `goto *` jumps here, so that the switch over labels is emitted once.
     dispatch: ?Dispatch = null,
-    // NOTE: with how many stack marks were held where each label is.
-    defined_labels: std.AutoHashMapUnmanaged(Id, usize) = .empty,
+    defined_labels: std.AutoHashMapUnmanaged(Id, LabelState) = .empty,
+    pending_gotos: std.AutoHashMapUnmanaged(Id, std.ArrayList(PendingGoto)) = .empty,
     addressed: std.AutoHashMapUnmanaged(Id, void) = .empty,
     loop: ?Loop = null,
     // NOTE: the stack as it was before each variable length array in a scope that is still open.
@@ -112,6 +112,15 @@ pub const Function = struct {
     // NOTE: whether the current block already ends in a jump or return.
     terminated: bool = false,
     scope: usize = 0,
+};
+
+pub const LabelState = struct {
+    stack_marks: []*c.ig_value,
+};
+
+pub const PendingGoto = struct {
+    block: *c.ig_block,
+    stack_marks: []*c.ig_value,
 };
 
 pub const Context = struct {

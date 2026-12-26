@@ -118,13 +118,36 @@ fn ordering(ctx: *Context, node: u32) Error!c.ig_ordering {
     return orders[@intCast(found.value)];
 }
 
-// NOTE: a compare and swap loads when it fails, so its order then cannot release.
-fn loading(order: c.ig_ordering) c.ig_ordering {
+fn loading(ctx: *Context, node: u32, order: c.ig_ordering) Error!c.ig_ordering {
     return switch (order) {
-        c.IG_ORDERING_RELEASE => c.IG_ORDERING_RELAXED,
-        c.IG_ORDERING_ACQ_REL => c.IG_ORDERING_ACQUIRE,
+        c.IG_ORDERING_RELEASE, c.IG_ORDERING_ACQ_REL => ctx.fail(node, "invalid memory order for atomic load"),
         else => order,
     };
+}
+
+fn storing(ctx: *Context, node: u32, order: c.ig_ordering) Error!c.ig_ordering {
+    return switch (order) {
+        c.IG_ORDERING_ACQUIRE, c.IG_ORDERING_ACQ_REL => ctx.fail(node, "invalid memory order for atomic store"),
+        else => order,
+    };
+}
+
+fn failureOrdering(
+    ctx: *Context,
+    node: u32,
+    success: c.ig_ordering,
+    failure: c.ig_ordering,
+) Error!c.ig_ordering {
+    const valid = switch (failure) {
+        c.IG_ORDERING_RELAXED => true,
+        c.IG_ORDERING_ACQUIRE => success == c.IG_ORDERING_ACQUIRE or
+            success == c.IG_ORDERING_ACQ_REL or success == sequential,
+        c.IG_ORDERING_SEQ_CST => success == sequential,
+        c.IG_ORDERING_RELEASE, c.IG_ORDERING_ACQ_REL => false,
+        else => false,
+    };
+    if (!valid) return ctx.fail(node, "invalid failure memory order for atomic compare-exchange");
+    return failure;
 }
 
 fn pointee(ctx: *Context, node: u32, argument: u32) Error!Target {
@@ -151,10 +174,21 @@ const Swapped = struct {
     succeeded: Value,
 };
 
-fn swap(ctx: *Context, node: u32, target: Target, expected: Value, desired: Value, order: c.ig_ordering) Error!Swapped {
+fn swap(
+    ctx: *Context,
+    node: u32,
+    target: Target,
+    expected: Value,
+    desired: Value,
+    success: c.ig_ordering,
+    failure: c.ig_ordering,
+) Error!Swapped {
     try check(ctx, node, target.type);
     const b = ctx.function.?.builder;
-    const found = try ctx.check(node, c.ig_atomic_cmpxchg(b, target.address, expected.value, desired.value, order, loading(order), 0));
+    const found = try ctx.check(
+        node,
+        c.ig_atomic_cmpxchg(b, target.address, expected.value, desired.value, success, failure, 0),
+    );
     const same = try ctx.check(node, c.ig_icmp(b, c.IG_CMP_EQ, found, expected.value));
     const flag = try ctx.check(node, c.ig_zext(b, same, try ctx.irType(node, types.bool_type)));
     return .{ .found = .{ .type = target.type, .value = found }, .succeeded = .{ .type = types.bool_type, .value = flag } };
@@ -191,9 +225,23 @@ fn fetch(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) Err
             if (!std.mem.eql(u8, name, pattern[0])) continue;
             if (arguments.len < 2) return ctx.fail(node, "wrong number of arguments");
             const target = try pointee(ctx, node, arguments[0]);
+            if (ctx.types.get(target.type).kind == .pointer) {
+                const adding = std.mem.eql(u8, operation.text, "+");
+                const subtracting = std.mem.eql(u8, operation.text, "-");
+                if (!adding and !subtracting) {
+                    return ctx.fail(node, "atomic pointer operation is not supported");
+                }
+                const raw = try expression.rvalue(ctx, arguments[1]);
+                if (!ctx.types.isInteger(raw.type)) {
+                    return ctx.fail(node, "atomic pointer offset must be an integer");
+                }
+                const offset = try conversion.convert(ctx, node, raw, types.unsigned_long);
+                const bytes = Target{ .address = target.address, .type = types.unsigned_long };
+                const result = try update(ctx, node, bytes, operation.text, offset);
+                const selected = if (pattern[1]) result.new else result.old;
+                return try conversion.convert(ctx, node, selected, target.type);
+            }
             const right = try converted(ctx, node, arguments[1], target.type);
-            // TODO: pointer arithmetic here counts elements, while gcc counts bytes.
-            if (ctx.types.get(target.type).kind == .pointer) return ctx.fail(node, "atomic pointer arithmetic is not supported");
             const result = try update(ctx, node, target, operation.text, right);
             return if (pattern[1]) result.new else result.old;
         }
@@ -235,27 +283,29 @@ pub fn builtin(ctx: *Context, node: u32, name: []const u8, arguments: []const u3
     if (eql(u8, name, "__atomic_clear") and count == 2) {
         const flag = Target{ .address = (try pointee(ctx, node, arguments[0])).address, .type = types.unsigned_char };
         const zero = try conversion.convert(ctx, node, try expression.integer(ctx, node, types.int_type, 0), flag.type);
-        try store(ctx, node, flag.address, zero, try ordering(ctx, arguments[1]));
+        try store(ctx, node, flag.address, zero, try storing(ctx, node, try ordering(ctx, arguments[1])));
         return none;
     }
 
     const target = try pointee(ctx, node, arguments[0]);
     if (eql(u8, name, "__atomic_load_n") and count == 2) {
-        return try load(ctx, node, target.address, target.type, loading(try ordering(ctx, arguments[1])));
+        const order = try loading(ctx, node, try ordering(ctx, arguments[1]));
+        return try load(ctx, node, target.address, target.type, order);
     }
     if (eql(u8, name, "__atomic_load") and count == 3) {
         const result = try pointee(ctx, node, arguments[1]);
-        try put(ctx, node, result, try load(ctx, node, target.address, target.type, loading(try ordering(ctx, arguments[2]))));
+        const order = try loading(ctx, node, try ordering(ctx, arguments[2]));
+        try put(ctx, node, result, try load(ctx, node, target.address, target.type, order));
         return none;
     }
     if (eql(u8, name, "__atomic_store_n") and count == 3) {
         const value = try converted(ctx, node, arguments[1], target.type);
-        try store(ctx, node, target.address, value, try ordering(ctx, arguments[2]));
+        try store(ctx, node, target.address, value, try storing(ctx, node, try ordering(ctx, arguments[2])));
         return none;
     }
     if (eql(u8, name, "__atomic_store") and count == 3) {
         const value = try pointed(ctx, node, try pointee(ctx, node, arguments[1]));
-        try store(ctx, node, target.address, value, try ordering(ctx, arguments[2]));
+        try store(ctx, node, target.address, value, try storing(ctx, node, try ordering(ctx, arguments[2])));
         return none;
     }
     if (eql(u8, name, "__atomic_exchange_n") and count == 3) {
@@ -272,11 +322,14 @@ pub fn builtin(ctx: *Context, node: u32, name: []const u8, arguments: []const u3
     if ((generic or eql(u8, name, "__atomic_compare_exchange_n")) and count == 6) {
         const expected = try pointee(ctx, node, arguments[1]);
         const old = try pointed(ctx, node, expected);
+        _ = try expression.rvalue(ctx, arguments[3]);
         const desired = if (generic)
             try pointed(ctx, node, try pointee(ctx, node, arguments[2]))
         else
             try converted(ctx, node, arguments[2], target.type);
-        const result = try swap(ctx, node, target, old, desired, try ordering(ctx, arguments[4]));
+        const success = try ordering(ctx, arguments[4]);
+        const failure = try failureOrdering(ctx, node, success, try ordering(ctx, arguments[5]));
+        const result = try swap(ctx, node, target, old, desired, success, failure);
         // NOTE: what was found replaces what was expected, which changes nothing when they were equal.
         try put(ctx, node, expected, result.found);
         return result.succeeded;
@@ -285,7 +338,7 @@ pub fn builtin(ctx: *Context, node: u32, name: []const u8, arguments: []const u3
     if ((boolean or eql(u8, name, "__sync_val_compare_and_swap")) and count >= 3) {
         const old = try converted(ctx, node, arguments[1], target.type);
         const desired = try converted(ctx, node, arguments[2], target.type);
-        const result = try swap(ctx, node, target, old, desired, sequential);
+        const result = try swap(ctx, node, target, old, desired, sequential, sequential);
         return if (boolean) result.succeeded else result.found;
     }
     if (eql(u8, name, "__sync_lock_test_and_set") and count >= 2) {

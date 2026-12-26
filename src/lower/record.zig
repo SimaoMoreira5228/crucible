@@ -54,7 +54,10 @@ fn define(ctx: *Context, node: u32, record: *types.Record, parts: []const u32) E
     var fields: std.ArrayList(types.Field) = .empty;
     var members: std.ArrayList(c.ig_member) = .empty;
     for (parts) |part| {
-        if (ctx.tag(part) == .static_assert) continue;
+        if (ctx.tag(part) == .static_assert) {
+            try constant.staticAssert(ctx, part);
+            continue;
+        }
         if (ctx.tag(part) != .member) return ctx.fail(part, "unsupported member");
 
         const inner = try ctx.children(part);

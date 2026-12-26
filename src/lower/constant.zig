@@ -24,6 +24,12 @@ pub fn fit(ctx: *const Context, type_id: types.Id, value: i64) i64 {
     return @bitCast(@as(u64, @bitCast(high)) >> shift);
 }
 
+pub fn staticAssert(ctx: *Context, node: u32) Error!void {
+    const parts = try ctx.children(node);
+    const condition = try evaluate(ctx, parts[0]);
+    if (condition.value == 0) return ctx.fail(node, "static assertion failed");
+}
+
 pub fn evaluate(ctx: *Context, node: u32) Error!Constant {
     switch (ctx.tag(node)) {
         .number, .character => return literal.integer(ctx, node),
@@ -68,9 +74,11 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Constant {
             const parts = try ctx.children(node);
             const condition = try evaluate(ctx, parts[0]);
             if (parts.len != 3) return ctx.fail(node, "not a constant expression");
+            try validateUnevaluatedBindings(ctx, if (condition.value != 0) parts[2] else parts[1]);
             return evaluate(ctx, if (condition.value != 0) parts[1] else parts[2]);
         },
         .binary => return binary(ctx, node),
+        .generic => return evaluate(ctx, try expression.generic(ctx, node)),
         .types_compatible => {
             const parts = try ctx.children(node);
             const left = try declaration.typeName(ctx, parts[0]);
@@ -90,6 +98,73 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Constant {
             return .{ .value = @intCast((try offsetOf(ctx, kind, parts[1])).offset), .type = types.unsigned_long };
         },
         else => return ctx.fail(node, "not a constant expression"),
+    }
+}
+
+fn validateUnevaluatedBindings(ctx: *Context, node: u32) Error!void {
+    switch (ctx.tag(node)) {
+        .identifier => {
+            const name = ctx.token(node).text;
+            if (std.mem.eql(u8, name, "true") or std.mem.eql(u8, name, "false") or
+                std.mem.eql(u8, name, "nullptr"))
+            {
+                return;
+            }
+            if (ctx.function != null and
+                (std.mem.eql(u8, name, "__func__") or std.mem.eql(u8, name, "__FUNCTION__") or
+                    std.mem.eql(u8, name, "__PRETTY_FUNCTION__")))
+            {
+                return;
+            }
+            const symbol = ctx.symbols.get(ctx.token(node).id) orelse return ctx.undeclared(node);
+            if (symbol.storage == .type_name) return ctx.fail(node, "a type name is not an expression");
+            if (symbol.storage != .constant) return ctx.fail(node, "not a constant expression");
+        },
+        .call, .member_access, .index => return ctx.fail(node, "not a constant expression"),
+        .cast => {
+            const parts = try ctx.children(node);
+            _ = try declaration.typeName(ctx, parts[0]);
+            try validateUnevaluatedBindings(ctx, parts[1]);
+        },
+        .size_of, .align_of => {
+            const operand = (try ctx.children(node))[0];
+            if (ctx.tag(operand) == .type_name) {
+                _ = try declaration.typeName(ctx, operand);
+            } else {
+                _ = try expression.typeOf(ctx, operand);
+            }
+        },
+        .generic => {
+            const selected = try expression.generic(ctx, node);
+            try validateUnevaluatedBindings(ctx, selected);
+        },
+        .types_compatible => {
+            const parts = try ctx.children(node);
+            _ = try declaration.typeName(ctx, parts[0]);
+            _ = try declaration.typeName(ctx, parts[1]);
+        },
+        .offset_of => {
+            const parts = try ctx.children(node);
+            try validateUnevaluatedBindings(ctx, parts[0]);
+            try validateOffsetBindings(ctx, parts[1]);
+        },
+        .statement_expression => return ctx.fail(node, "cannot validate an unevaluated statement expression"),
+        else => {
+            for (try ctx.children(node)) |child| try validateUnevaluatedBindings(ctx, child);
+        },
+    }
+}
+
+fn validateOffsetBindings(ctx: *Context, node: u32) Error!void {
+    const parts = try ctx.children(node);
+    switch (ctx.tag(node)) {
+        .identifier => {},
+        .member_access => try validateOffsetBindings(ctx, parts[0]),
+        .index => {
+            try validateOffsetBindings(ctx, parts[0]);
+            try validateUnevaluatedBindings(ctx, parts[1]);
+        },
+        else => return ctx.fail(node, "unsupported member designator"),
     }
 }
 
@@ -178,8 +253,20 @@ fn binary(ctx: *Context, node: u32) Error!Constant {
             return .{ .value = @intFromBool(value), .type = types.int_type };
         }
     }.of;
-    if (std.mem.eql(u8, text, "&&")) return truth(left.value != 0 and (try evaluate(ctx, parts[1])).value != 0);
-    if (std.mem.eql(u8, text, "||")) return truth(left.value != 0 or (try evaluate(ctx, parts[1])).value != 0);
+    if (std.mem.eql(u8, text, "&&")) {
+        if (left.value == 0) {
+            try validateUnevaluatedBindings(ctx, parts[1]);
+            return truth(false);
+        }
+        return truth((try evaluate(ctx, parts[1])).value != 0);
+    }
+    if (std.mem.eql(u8, text, "||")) {
+        if (left.value != 0) {
+            try validateUnevaluatedBindings(ctx, parts[1]);
+            return truth(true);
+        }
+        return truth((try evaluate(ctx, parts[1])).value != 0);
+    }
 
     const right = try evaluate(ctx, parts[1]);
     const shifting = std.mem.eql(u8, text, "<<") or std.mem.eql(u8, text, ">>");
