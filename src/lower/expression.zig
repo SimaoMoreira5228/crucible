@@ -44,16 +44,25 @@ pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
     const b = builder(ctx);
     const found = ctx.types.get(place.type);
     const plain = ctx.types.plain(place.type);
+    const flags: u32 = if (ctx.types.isVolatile(place.type)) c.IG_FLAG_VOLATILE else 0;
     switch (place.target) {
-        .variable => |variable| return .{ .type = plain, .value = try ctx.check(node, c.ig_builder_use(b, variable)) },
+        .variable => |variable| {
+            const value = c.ig_builder_use(b, variable) orelse
+                return ctx.fail(node, "variable is used before it is written");
+            return .{ .type = plain, .value = value };
+        },
         .address => |address| {
             // NOTE: arrays and functions turn into pointers where a value is wanted.
-            if (found.kind == .array) return .{ .type = try ctx.types.pointer(ctx.arena, found.child), .value = address };
+            if (found.kind == .array) {
+                const qualifiers = found.qualifiers & (types.const_qualifier | types.volatile_qualifier);
+                const child = try inheritQualifiers(ctx, found.child, qualifiers);
+                return .{ .type = try ctx.types.pointer(ctx.arena, child), .value = address };
+            }
             if (found.kind == .function) return .{ .type = try ctx.types.pointer(ctx.arena, place.type), .value = address };
             if (found.kind == .record) return .{ .type = place.type, .value = address };
             if (found.atomic != null) return atomic.load(ctx, node, address, plain, c.IG_ORDERING_SEQ_CST);
             const ty = try ctx.irType(node, plain);
-            return .{ .type = plain, .value = try ctx.check(node, c.ig_load(b, ty, address, 0, 0)) };
+            return .{ .type = plain, .value = try ctx.check(node, c.ig_load(b, ty, address, 0, flags)) };
         },
     }
 }
@@ -73,6 +82,7 @@ fn store(ctx: *Context, node: u32, place: Place, value: Value, initializing: boo
     if (place.bits != null) return bitfield.write(ctx, node, place, value);
     const converted = try convert(ctx, node, value, ctx.types.plain(place.type));
     const b = builder(ctx);
+    const flags: u32 = if (ctx.types.isVolatile(place.type)) c.IG_FLAG_VOLATILE else 0;
     switch (place.target) {
         .variable => |variable| try ctx.succeed(node, c.ig_builder_def(b, variable, converted.value)),
         .address => |address| if (ctx.isRecord(place.type)) {
@@ -80,7 +90,7 @@ fn store(ctx: *Context, node: u32, place: Place, value: Value, initializing: boo
         } else if (ctx.types.get(place.type).atomic != null) {
             try atomic.store(ctx, node, address, converted, c.IG_ORDERING_SEQ_CST);
         } else {
-            _ = try ctx.check(node, c.ig_store(b, address, converted.value, 0, 0));
+            _ = try ctx.check(node, c.ig_store(b, address, converted.value, 0, flags));
         },
     }
     return converted;

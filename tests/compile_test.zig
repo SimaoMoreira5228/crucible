@@ -18,11 +18,98 @@ fn compiles(source: []const u8) !void {
     }
 }
 
-test "variables may be read where nothing has written them" {
-    try compiles("int f(void) { int x; return x; }");
+fn fails(source: []const u8, expected: []const u8) !void {
+    for ([_]u8{ 0, 2 }) |optimization| {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", source, .{}, .{ .optimization = optimization });
+        switch (result) {
+            .object => return error.TestUnexpectedResult,
+            .failed => |diagnostic| {
+                try std.testing.expect(std.mem.indexOf(u8, diagnostic.message, expected) != null);
+            },
+        }
+    }
+}
+
+test "variables must be written before they are read" {
     try compiles("int f(int x) { switch (x) { case 1: break; case 2: x++; } return x; }");
     try compiles("int f(int x) { return x; x++; if (x) return x; while (x) x--; end: return x; }");
-    try compiles("char *f(int x) { char *p; long n; while (x--) { p = p + n; } return p; }");
+    try compiles("int f(int x) { int y; if (x) y = 1; else y = 2; return y; }");
+    try fails("int f(void) { int x; return x; }", "used before it is written");
+    try fails("int f(int x) { int y; if (x) y = 1; return y; }", "used before it is written");
+    try fails("char *f(int x) { char *p; long n; while (x--) { p = p + n; } return p; }", "used before it is written");
+}
+
+test "volatile accesses are preserved in lowered IR" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const source =
+        \\int read(volatile int *p) { return *p; }
+        \\int local(void) { volatile int x = 1; x = x + 1; return x; }
+        \\int array(void) { volatile int a[1] = {0}; a[0] = 1; return a[0]; }
+    ;
+    const result = try crucible.compile(
+        gpa,
+        arena.allocator(),
+        std.testing.io,
+        "test.c",
+        source,
+        .{},
+        .{ .emit = .ir },
+    );
+    const ir = switch (result) {
+        .object => |bytes| bytes,
+        .failed => return error.TestUnexpectedResult,
+    };
+    try std.testing.expect(std.mem.count(u8, ir, "volatile") >= 8);
+}
+
+test "enum underlying types control layout and enumerator constants" {
+    try compiles(
+        "enum e : long { A = 1, B = 1L << 40 }; " ++
+            "int sized_e[sizeof(enum e) == 8 ? 1 : -1]; " ++
+            "int sized_a[sizeof(A) == 8 ? 1 : -1]; " ++
+            "int signed_e[(enum e)-1 < 0 ? 1 : -1]; " ++
+            "int f(void) { return (int)(A + 1); }",
+    );
+    try compiles(
+        "enum u : unsigned char { U = 200 }; " ++
+            "int sized_u[sizeof(enum u) == 1 ? 1 : -1]; " ++
+            "int sized_value[sizeof(U) == 1 ? 1 : -1]; " ++
+            "int same[U == 200 ? 1 : -1];",
+    );
+    try fails("enum e : unsigned char { X = 300 };", "not representable");
+    try fails("enum e : float { X = 1 };", "integer type");
+}
+
+test "bit-precise integers are rejected instead of becoming int" {
+    try fails("int f(void) { _BitInt(7) x = 1; return x; }", "bit-precise integers are not supported yet");
+    try fails("unsigned _BitInt(64) value;", "bit-precise integers are not supported yet");
+}
+
+test "preprocessor diagnostics keep their text and warnings reach callers" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var warnings: std.ArrayList(crucible.Warning) = .empty;
+    const result = try crucible.compile(
+        gpa,
+        arena.allocator(),
+        std.testing.io,
+        "test.c",
+        "#warning \"be careful\"\nint f(void) { return 1; }\n",
+        .{},
+        .{ .warnings = &warnings },
+    );
+    switch (result) {
+        .object => {},
+        .failed => return error.TestUnexpectedResult,
+    }
+    try std.testing.expectEqual(@as(usize, 1), warnings.items.len);
+    try std.testing.expectEqualStrings("test.c", warnings.items[0].path);
+    try std.testing.expectEqual(@as(u32, 1), warnings.items[0].line);
+    try std.testing.expectEqualStrings("#warning \"be careful\"", warnings.items[0].message);
+    try fails("#error \"bad thing\"\n", "#error \"bad thing\"");
 }
 
 test "structs, unions and elided braces are accepted" {

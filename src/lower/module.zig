@@ -48,8 +48,8 @@ pub fn translationUnit(ctx: *Context) Error!void {
 
         const name = symbol.storage.function;
         const byte = try ctx.irType(node, types.unsigned_char);
-        const global = try ctx.check(node, c.ig_global_new(ctx.module, name.ptr, byte, 1));
-        try ctx.succeed(node, c.ig_global_set_linkage(global, c.IG_LINKAGE_WEAK));
+        const declaration = try ctx.check(node, c.ig_global_new(ctx.module, name.ptr, byte, 1));
+        try ctx.succeed(node, c.ig_global_set_linkage(declaration, c.IG_LINKAGE_WEAK));
     }
 }
 
@@ -246,7 +246,11 @@ fn definition(ctx: *Context, node: u32) Error!void {
             handle = try ctx.check(node, c.ig_builder_var(function.builder, try ctx.irType(node, wanted)));
             try ctx.succeed(node, c.ig_builder_def(function.builder, handle, narrowed.value));
         }
-        if (!function.addressed.contains(parameter_id)) {
+        const stored = ctx.types.get(wanted);
+        const needs_memory = stored.kind == .array or stored.kind == .record or
+            ctx.types.isVolatile(wanted) or ctx.types.isAtomic(wanted) or
+            function.addressed.contains(parameter_id);
+        if (!needs_memory) {
             try ctx.declare(parameter_id, .{ .type = wanted, .storage = .{ .variable = handle } });
             continue;
         }
@@ -266,7 +270,8 @@ fn spill(ctx: *Context, node: u32, id: Id, kind: types.Id, handle: **c.ig_var) E
     const length = try ctx.check(node, c.ig_const_int(builder, long, @intCast(ctx.types.size(kind).?)));
     const address = try ctx.check(node, c.ig_alloca(builder, byte, length, ctx.types.alignment(kind)));
     const value = try ctx.check(node, c.ig_builder_use(builder, handle.*));
-    _ = try ctx.check(node, c.ig_store(builder, address, value, 0, 0));
+    const flags: u32 = if (ctx.types.isVolatile(kind)) c.IG_FLAG_VOLATILE else 0;
+    _ = try ctx.check(node, c.ig_store(builder, address, value, 0, flags));
     try ctx.declare(id, .{ .type = kind, .storage = .{ .local = address } });
 }
 
@@ -294,7 +299,15 @@ fn finish(ctx: *Context, node: u32, start: *c.ig_block) Error!void {
         if (!function.defined_labels.contains(label.*)) return ctx.fail(node, "undefined label");
     }
     for (function.blocks.items) |block| {
-        try ctx.succeed(node, c.ig_builder_seal(function.builder, block));
+        try builderResult(ctx, node, c.ig_builder_seal(function.builder, block));
     }
-    try ctx.succeed(node, c.ig_builder_finish(function.builder));
+    try builderResult(ctx, node, c.ig_builder_finish(function.builder));
+}
+
+fn builderResult(ctx: *Context, node: u32, status: c.ig_status) Error!void {
+    if (status == c.IG_OK) return;
+    if (status == c.IG_ERROR_INVALID_ARGUMENT) {
+        return ctx.fail(node, "variable is used before it is written");
+    }
+    return ctx.fail(node, "internal error: INGOT rejected an instruction");
 }

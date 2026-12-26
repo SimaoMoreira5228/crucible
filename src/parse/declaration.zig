@@ -173,7 +173,10 @@ fn enumeration(p: *Parser) Error!void {
     const tagged = p.identifier(0) != null;
     if (tagged) try p.leaf(.name);
     // NOTE: C23 fixes the underlying type after a colon.
-    if (p.accept(.colon)) try typeName(p);
+    if (p.is(.colon) and startsType(p, 1)) {
+        p.at += 1;
+        try typeName(p);
+    }
     if (!p.accept(.l_brace)) {
         if (!tagged) return p.fail("expected a tag or {");
         return p.add(.enumeration, token, start);

@@ -18,6 +18,8 @@ pub const Diagnostic = struct {
     message: []const u8 = "",
 };
 
+pub const Warning = @import("pp/preprocessor.zig").Diagnostic;
+
 pub const Emit = enum { object, ir, preprocessed };
 
 pub const Settings = struct {
@@ -29,6 +31,8 @@ pub const Settings = struct {
     debug: bool = false,
     // NOTE: given the path of every file included, in no particular order.
     includes: ?*std.ArrayList([]const u8) = null,
+    // NOTE: diagnostics that did not stop compilation, in emission order.
+    warnings: ?*std.ArrayList(Warning) = null,
 };
 
 pub const Result = union(enum) {
@@ -36,6 +40,21 @@ pub const Result = union(enum) {
     object: []const u8,
     failed: Diagnostic,
 };
+
+fn copyWarnings(
+    arena: std.mem.Allocator,
+    output: ?*std.ArrayList(Warning),
+    warnings: []const Warning,
+) !void {
+    const list = output orelse return;
+    for (warnings) |warning| {
+        try list.append(arena, .{
+            .path = if (warning.path.len > 0) try arena.dupe(u8, warning.path) else "",
+            .line = warning.line,
+            .message = if (warning.message.len > 0) try arena.dupe(u8, warning.message) else "",
+        });
+    }
+}
 
 // NOTE: `arena` holds everything about the translation unit and may be freed once the result is used.
 pub fn compile(
@@ -61,10 +80,14 @@ pub fn compile(
     }.place;
     pp.start(path, source) catch return .{ .failed = .{ .message = "cannot read the source" } };
     while (true) {
-        const token = pp.next() catch return .{ .failed = .{ .path = pp.diagnostic.path, .line = pp.diagnostic.line, .message = pp.diagnostic.message } };
+        const token = pp.next() catch {
+            try copyWarnings(arena, settings.warnings, pp.warnings.items);
+            return .{ .failed = .{ .path = pp.diagnostic.path, .line = pp.diagnostic.line, .message = pp.diagnostic.message } };
+        };
         if (token.kind == .end) break;
         try tokens.append(arena, token);
     }
+    try copyWarnings(arena, settings.warnings, pp.warnings.items);
     if (settings.includes) |includes| {
         var paths = pp.loaded.keyIterator();
         while (paths.next()) |found| {

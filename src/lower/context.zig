@@ -80,6 +80,7 @@ pub const Switch = struct {
     values: std.ArrayList(u64) = .empty,
     blocks: std.ArrayList(*c.ig_block) = .empty,
     fallback: ?*c.ig_block = null,
+    body_start: ?*c.ig_block = null,
 };
 
 pub const Dispatch = struct {

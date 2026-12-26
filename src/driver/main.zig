@@ -97,7 +97,11 @@ fn run(
     settings: crucible.Settings,
 ) !?[]const u8 {
     const source = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited);
-    switch (try crucible.compile(gpa, arena, io, path, source, options, settings)) {
+    const result = try crucible.compile(gpa, arena, io, path, source, options, settings);
+    if (settings.warnings) |warnings| {
+        for (warnings.items) |warning| printWarning(warning, path);
+    }
+    switch (result) {
         .object => |bytes| return bytes,
         .failed => |diagnostic| {
             const file = if (diagnostic.path.len > 0) diagnostic.path else path;
@@ -105,6 +109,11 @@ fn run(
             return null;
         },
     }
+}
+
+fn printWarning(diagnostic: anytype, fallback_path: []const u8) void {
+    const path = if (diagnostic.path.len > 0) diagnostic.path else fallback_path;
+    std.debug.print("{s}:{d}: warning: {s}\n", .{ path, diagnostic.line, diagnostic.message });
 }
 
 fn rule(
@@ -142,7 +151,8 @@ fn preprocessOne(
     defer unit.deinit();
     const arena = unit.allocator();
     var includes: std.ArrayList([]const u8) = .empty;
-    const settings = crucible.Settings{ .emit = .preprocessed, .includes = &includes };
+    var warnings: std.ArrayList(crucible.Warning) = .empty;
+    const settings = crucible.Settings{ .emit = .preprocessed, .includes = &includes, .warnings = &warnings };
     const text = try run(gpa, arena, io, path, options, settings) orelse return false;
     if (arguments.dependencies != .instead) {
         try emitText(io, arguments.output, text);
@@ -168,12 +178,14 @@ fn compileOne(
     defer unit.deinit();
     const memory = unit.allocator();
     var includes: std.ArrayList([]const u8) = .empty;
+    var warnings: std.ArrayList(crucible.Warning) = .empty;
     const settings = crucible.Settings{
         .optimization = arguments.optimization,
         .emit = if (arguments.emit_ir) .ir else .object,
         .pic = arguments.pic,
         .debug = arguments.debug,
         .includes = &includes,
+        .warnings = &warnings,
     };
     const bytes = try run(gpa, memory, io, path, options, settings) orelse return false;
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = object, .data = bytes });

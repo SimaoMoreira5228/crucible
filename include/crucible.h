@@ -38,15 +38,23 @@ typedef struct cr_options {
 
 typedef struct cr_session cr_session;
 
+typedef struct cr_warning {
+    char *path;
+    uint32_t line;
+    char *message;
+} cr_warning;
+
 typedef struct cr_result {
     uint8_t *data;
     size_t data_len;
     char *diagnostic_path;
     uint32_t diagnostic_line;
     char *diagnostic_message;
+    cr_warning *warnings;
+    size_t warning_count;
 } cr_result;
 
-#define CR_ABI_VERSION 1u
+#define CR_ABI_VERSION 2u
 
 cr_status cr_session_create(cr_session **output);
 

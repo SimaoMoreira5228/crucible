@@ -123,6 +123,14 @@ pub const Table = struct {
         return self.entries.items[id];
     }
 
+    pub fn isVolatile(self: *const Table, id: Id) bool {
+        return self.get(id).qualifiers & volatile_qualifier != 0;
+    }
+
+    pub fn isAtomic(self: *const Table, id: Id) bool {
+        return self.get(id).atomic != null;
+    }
+
     pub fn add(self: *Table, arena: std.mem.Allocator, value: Type) !Id {
         try self.entries.append(arena, value);
         return @intCast(self.entries.items.len - 1);

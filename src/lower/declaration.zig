@@ -157,6 +157,8 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
                     qualified_atomic = true;
                 } else if (std.mem.eql(u8, text, "constexpr")) {
                     result.constant = true;
+                } else if (std.mem.eql(u8, text, "_BitInt")) {
+                    return ctx.fail(node, "bit-precise integers are not supported yet");
                 }
             },
         }
@@ -252,6 +254,19 @@ pub fn declareFunction(ctx: *Context, node: u32, id: Id, kind: types.Id, note: a
     try ctx.declare(id, .{ .type = kind, .storage = .{ .function = name } });
 }
 
+fn fitsEnumValue(ctx: *Context, kind: types.Id, value: i64) bool {
+    const found = ctx.types.get(kind);
+    if (found.kind == .boolean) return value == 0 or value == 1;
+    if (!found.signed) {
+        if (value < 0) return false;
+        if (found.bits >= 64) return true;
+        return @as(u64, @intCast(value)) <= (@as(u64, 1) << @intCast(found.bits)) - 1;
+    }
+    if (found.bits >= 64) return true;
+    const limit = @as(i64, 1) << @intCast(found.bits - 1);
+    return value >= -limit and value < limit;
+}
+
 // NOTE: the tag keeps gcc's choice of compatible type, which decides how an enum bit field reads.
 fn enumeration(ctx: *Context, node: u32) Error!types.Id {
     var parts = try ctx.children(node);
@@ -260,6 +275,21 @@ fn enumeration(ctx: *Context, node: u32) Error!types.Id {
         tag = ctx.token(parts[0]).id;
         parts = parts[1..];
     }
+    var fixed: ?types.Id = null;
+    for (parts) |child| {
+        if (ctx.tag(child) != .type_name) continue;
+        const kind = try typeName(ctx, child);
+        if (!ctx.types.isInteger(kind)) return ctx.fail(child, "an enum underlying type must be an integer type");
+        fixed = kind;
+    }
+    if (tag) |id| {
+        if (ctx.tags.get(id)) |previous| {
+            if (fixed) |kind| {
+                if (!ctx.types.same(previous, kind)) return ctx.fail(node, "conflicting enum underlying type");
+            }
+        }
+    }
+
     var next: i64 = 0;
     var negative = false;
     var listed = false;
@@ -268,27 +298,34 @@ fn enumeration(ctx: *Context, node: u32) Error!types.Id {
         listed = true;
         const inner = try ctx.children(child);
         if (inner.len > 0) next = (try constant.evaluate(ctx, inner[0])).value;
-        try ctx.declare(ctx.token(child).id, .{ .type = types.int_type, .storage = .{ .constant = next } });
+        if (fixed) |kind| {
+            if (!fitsEnumValue(ctx, kind, next)) return ctx.fail(child, "enumerator value is not representable in the underlying type");
+        }
+        try ctx.declare(ctx.token(child).id, .{ .type = fixed orelse types.int_type, .storage = .{ .constant = next } });
         negative = negative or next < 0;
         next +%= 1;
     }
     if (!listed) {
         if (tag) |id| {
             if (ctx.tags.get(id)) |kind| return kind;
-            const kind = try ctx.types.enumeration(ctx.arena, types.int_type, null);
+            const kind = fixed orelse try ctx.types.enumeration(ctx.arena, types.int_type, null);
             try ctx.declareTag(id, kind);
             return kind;
         }
-        return types.int_type;
+        return fixed orelse types.int_type;
+    }
+    if (fixed) |kind| {
+        if (tag) |id| try ctx.declareTag(id, kind);
+        return kind;
     }
     const kind = if (negative) types.int_type else types.unsigned_int;
     const identity = if (tag) |id| blk: {
         const previous = ctx.tags.get(id) orelse break :blk null;
         break :blk ctx.types.get(previous).enum_identity;
     } else null;
-    const enumeration = try ctx.types.enumeration(ctx.arena, kind, identity);
-    if (tag) |id| try ctx.declareTag(id, enumeration);
-    return enumeration;
+    const enum_type = try ctx.types.enumeration(ctx.arena, kind, identity);
+    if (tag) |id| try ctx.declareTag(id, enum_type);
+    return enum_type;
 }
 
 pub fn declarator(ctx: *Context, node: u32, base: types.Id) Error!Declared {

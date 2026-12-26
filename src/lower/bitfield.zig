@@ -14,14 +14,14 @@ fn byteCount(bits: types.Bits) u8 {
     return @intCast((@as(u16, bits.shift) + bits.width + 7) / 8);
 }
 
-fn load(ctx: *Context, node: u32, address: *c.ig_value, count: u8) Error!*c.ig_value {
+fn load(ctx: *Context, node: u32, address: *c.ig_value, count: u8, flags: u32) Error!*c.ig_value {
     const b = ctx.function.?.builder;
     const long = try ctx.irType(node, types.unsigned_long);
     var result: ?*c.ig_value = null;
     for (0..count) |index| {
         const byte_type = try ctx.irType(node, types.unsigned_char);
         const at = try expression.offset(ctx, node, address, index);
-        const byte = try ctx.check(node, c.ig_load(b, byte_type, at, 1, 0));
+        const byte = try ctx.check(node, c.ig_load(b, byte_type, at, 1, flags));
         var wide = try ctx.check(node, c.ig_zext(b, byte, long));
         const amount = try ctx.check(node, c.ig_const_int(b, long, @intCast(index * 8)));
         wide = try ctx.check(node, c.ig_shl(b, wide, amount, 0));
@@ -51,7 +51,8 @@ pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
     const bits = place.bits.?;
     if (byteCount(bits) > 8) return ctx.fail(node, "this packed bit field is not supported yet");
     const b = ctx.function.?.builder;
-    var raw = try load(ctx, node, place.target.address, byteCount(bits));
+    const flags: u32 = if (ctx.types.isVolatile(place.type)) c.IG_FLAG_VOLATILE else 0;
+    var raw = try load(ctx, node, place.target.address, byteCount(bits), flags);
     const long = try ctx.irType(node, types.unsigned_long);
     const shift = try ctx.check(node, c.ig_const_int(b, long, bits.shift));
     raw = try ctx.check(node, c.ig_lshr(b, raw, shift, 0));
@@ -63,6 +64,7 @@ pub fn write(ctx: *Context, node: u32, place: Place, value: Value) Error!Value {
     const count = byteCount(bits);
     if (count > 8) return ctx.fail(node, "this packed bit field is not supported yet");
     const b = ctx.function.?.builder;
+    const flags: u32 = if (ctx.types.isVolatile(place.type)) c.IG_FLAG_VOLATILE else 0;
     const converted = try convert.convert(ctx, node, value, place.type);
     const long = try ctx.irType(node, types.unsigned_long);
     const wide = try convert.convert(ctx, node, converted, types.unsigned_long);
@@ -72,14 +74,14 @@ pub fn write(ctx: *Context, node: u32, place: Place, value: Value) Error!Value {
     const shift = try ctx.check(node, c.ig_const_int(b, long, bits.shift));
     var placed = try ctx.check(node, c.ig_shl(b, wide.value, shift, 0));
     placed = try ctx.check(node, c.ig_and(b, placed, mask, 0));
-    const old = try load(ctx, node, place.target.address, count);
+    const old = try load(ctx, node, place.target.address, count, flags);
     const keep = try ctx.check(node, c.ig_const_uint(b, long, ~(ones << bits.shift)));
     const merged = try ctx.check(node, c.ig_or(b, try ctx.check(node, c.ig_and(b, old, keep, 0)), placed, 0));
     for (0..count) |index| {
         const amount = try ctx.check(node, c.ig_const_int(b, long, @intCast(index * 8)));
         const part = try ctx.check(node, c.ig_lshr(b, merged, amount, 0));
         const byte = try ctx.check(node, c.ig_trunc(b, part, try ctx.irType(node, types.unsigned_char)));
-        _ = try ctx.check(node, c.ig_store(b, try expression.offset(ctx, node, place.target.address, index), byte, 1, 0));
+        _ = try ctx.check(node, c.ig_store(b, try expression.offset(ctx, node, place.target.address, index), byte, 1, flags));
     }
     return extend(ctx, node, place.type, bits, wide.value.?);
 }

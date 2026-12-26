@@ -44,6 +44,16 @@ fn restOfLine(pp: *Preprocessor) []const Token {
     return tokens[from..include.next];
 }
 
+fn directiveMessage(pp: *Preprocessor, prefix: []const u8, tokens: []const Token) Error![]const u8 {
+    var text: std.ArrayList(u8) = .empty;
+    try text.appendSlice(pp.arena, prefix);
+    for (tokens) |token| {
+        try text.append(pp.arena, ' ');
+        try text.appendSlice(pp.arena, token.text);
+    }
+    return text.toOwnedSlice(pp.arena);
+}
+
 // NOTE: the `#` has been consumed.
 pub fn run(pp: *Preprocessor, line: u32) Error!void {
     const tokens = restOfLine(pp);
@@ -76,8 +86,12 @@ pub fn run(pp: *Preprocessor, line: u32) Error!void {
                 try pp.addPragma(rest);
             }
         },
-        .@"error" => return pp.fail(line, "#error"),
-        .warning => try pp.warnings.append(pp.arena, .{ .path = current(pp).name, .line = line, .message = "#warning" }),
+        .@"error" => return pp.fail(line, try directiveMessage(pp, "#error", rest)),
+        .warning => try pp.warnings.append(pp.arena, .{
+            .path = current(pp).name,
+            .line = line,
+            .message = try directiveMessage(pp, "#warning", rest),
+        }),
         .line => try renumber(pp, rest, line),
         .ident => {},
     }

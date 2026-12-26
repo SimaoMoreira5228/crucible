@@ -301,7 +301,9 @@ fn switchStatement(ctx: *Context, node: u32) Error!void {
         .exit_depth = function.stack_marks.items.len,
         .next_depth = if (outer_loop) |found| found.next_depth else 0,
     };
-    control.at(ctx, try control.newBlock(ctx, node));
+    const body_start = try control.newBlock(ctx, node);
+    cases.body_start = body_start;
+    control.at(ctx, body_start);
     try statement(ctx, parts[1]);
     try control.jump(ctx, node, exit);
     function.switching = outer_switch;
@@ -337,7 +339,12 @@ fn caseLabel(ctx: *Context, node: u32) Error!void {
     const cases = function.switching orelse return ctx.fail(node, "case outside a switch");
     const parts = try ctx.children(node);
     const block = try control.newBlock(ctx, node);
-    try control.jump(ctx, node, block);
+    if (function.current.? == cases.body_start.?) {
+        try ctx.succeed(node, c.ig_builder_unreachable(function.builder));
+        function.terminated = true;
+    } else {
+        try control.jump(ctx, node, block);
+    }
 
     var body = parts;
     if (ctx.tag(node) == .case_range) {

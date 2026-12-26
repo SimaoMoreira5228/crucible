@@ -1,8 +1,11 @@
 #include <crucible.h>
+#include <string.h>
 
 int main(void) {
     static const uint8_t source[] = "int answer(void) { return 42; }\n";
     static const uint8_t bad_source[] = "int answer( {\n";
+    static const uint8_t warning_source[] = "#warning \"api warning\"\nint answer(void) { return 42; }\n";
+    static const uint8_t error_source[] = "#error api failure\n";
     cr_options options = {
         .struct_size = sizeof(cr_options),
         .abi_version = CR_ABI_VERSION,
@@ -29,6 +32,21 @@ int main(void) {
     }
     if (result.diagnostic_path == NULL || result.diagnostic_message == NULL) return 6;
     if (result.diagnostic_line == 0) return 7;
+    cr_result_destroy(&result);
+
+    if (cr_compile(session, "warn.c", warning_source, sizeof(warning_source) - 1, &options, &result) != CR_OK) {
+        return 9;
+    }
+    if (result.warning_count != 1 || result.warnings == NULL) return 10;
+    if (result.warnings[0].line != 1 || result.warnings[0].message == NULL) return 11;
+    if (strstr(result.warnings[0].message, "#warning") == NULL) return 12;
+    cr_result_destroy(&result);
+    if (result.warning_count != 0 || result.warnings != NULL) return 13;
+
+    if (cr_compile(session, "error.c", error_source, sizeof(error_source) - 1, &options, &result) != CR_COMPILE_ERROR) {
+        return 14;
+    }
+    if (result.diagnostic_message == NULL || strstr(result.diagnostic_message, "api failure") == NULL) return 15;
     cr_result_destroy(&result);
 
     const char *invalid_directories[] = {NULL};

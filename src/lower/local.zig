@@ -65,11 +65,14 @@ fn variable(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id, 
     if (initial) |found| kind = try global.completeArray(ctx, found, kind);
     const size = ctx.types.size(kind) orelse return ctx.fail(node, "a variable of incomplete type");
 
-    if (ctx.types.get(kind).kind != .array and !ctx.isRecord(kind) and !function.addressed.contains(id)) {
+    const kind_type = ctx.types.get(kind);
+    const needs_memory = kind_type.kind == .array or kind_type.kind == .record or
+        ctx.types.isVolatile(kind) or ctx.types.isAtomic(kind) or function.addressed.contains(id);
+    if (!needs_memory) {
         const handle = try ctx.check(node, c.ig_builder_var(function.builder, try ctx.irType(node, kind)));
         try ctx.declare(id, .{ .type = kind, .storage = .{ .variable = handle } });
-        if (initial) |found| {
-            const value = try expression.rvalue(ctx, found);
+        if (initial) |item| {
+            const value = try expression.rvalue(ctx, item);
             _ = try expression.initializeWrite(ctx, node, .{ .type = kind, .target = .{ .variable = handle } }, value);
         }
         return;
