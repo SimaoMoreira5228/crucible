@@ -21,6 +21,16 @@ pub const Diagnostic = struct {
     message: []const u8 = "",
 };
 
+pub const IncludeProbe = struct {
+    name: []const u8,
+    angled: bool,
+    next: bool,
+    found: bool,
+    from_path: []const u8,
+    from_directory: ?usize,
+    resolved_path: ?[]const u8,
+};
+
 pub const Options = struct {
     // NOTE: searched by `"..."` before the system directories, and not by `<...>`.
     quote_directories: []const []const u8 = &.{},
@@ -80,6 +90,7 @@ pub const Preprocessor = struct {
     diagnostic: Diagnostic = .{},
     warnings: std.ArrayList(Diagnostic) = .empty,
     pragmas: std.ArrayList(Pragma) = .empty,
+    probes: std.ArrayList(IncludeProbe) = .empty,
     // NOTE: the files `#embed` has read.
     embedded: std.ArrayList([]const u8) = .empty,
     returned: u64 = 0,
@@ -358,6 +369,15 @@ pub const Preprocessor = struct {
         from_directory: ?usize,
         resolved: ?*File,
     ) Error!void {
+        try self.probes.append(self.arena, .{
+            .name = name,
+            .angled = angled,
+            .next = next_search,
+            .found = found,
+            .from_path = from_path,
+            .from_directory = from_directory,
+            .resolved_path = if (resolved) |file| file.path else null,
+        });
         if (self.trace) |rec| {
             try rec.events.append(self.arena, .{ .observe_include = .{
                 .name = name,
@@ -497,6 +517,15 @@ pub const Preprocessor = struct {
                             return false;
                         }
                     }
+                    try self.probes.append(self.arena, .{
+                        .name = include.name,
+                        .angled = include.angled,
+                        .next = include.next,
+                        .found = include.found,
+                        .from_path = include.from_path,
+                        .from_directory = include.from_directory,
+                        .resolved_path = if (resolved) |file| file.path else null,
+                    });
                 },
                 .emit_token, .warning => {},
             }

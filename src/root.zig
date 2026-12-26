@@ -7,6 +7,7 @@ pub const LexicalCache = @import("lex/cache.zig").LexicalCache;
 pub const Capsule = @import("pp/capsule.zig").Capsule;
 pub const CapsuleEvent = @import("pp/capsule.zig").Event;
 pub const CapsuleCache = @import("pp/capsule.zig").Cache;
+pub const IncludeProbe = @import("pp/preprocessor.zig").IncludeProbe;
 pub const Preprocessor = @import("pp/preprocessor.zig").Preprocessor;
 pub const Options = @import("pp/preprocessor.zig").Options;
 pub const Parser = @import("parse/parser.zig").Parser;

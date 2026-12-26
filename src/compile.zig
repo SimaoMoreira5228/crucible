@@ -5,6 +5,7 @@ const support = @import("support.zig");
 const c = @import("ingot");
 const Preprocessor = @import("pp/preprocessor.zig").Preprocessor;
 const Options = @import("pp/preprocessor.zig").Options;
+pub const IncludeProbe = @import("pp/preprocessor.zig").IncludeProbe;
 const Token = @import("pp/token.zig").Token;
 const Parser = @import("parse/parser.zig").Parser;
 const context = @import("lower/context.zig");
@@ -32,6 +33,7 @@ pub const Settings = struct {
     debug: bool = false,
     // NOTE: given the path of every file included, in no particular order.
     includes: ?*std.ArrayList([]const u8) = null,
+    probes: ?*std.ArrayList(IncludeProbe) = null,
     // NOTE: diagnostics that did not stop compilation, in emission order.
     warnings: ?*std.ArrayList(Warning) = null,
     semantic_cache: ?*semantic_capsule.Cache = null,
@@ -50,6 +52,25 @@ fn failure(arena: std.mem.Allocator, path: []const u8, line: u32, message: []con
         .line = line,
         .message = if (message.len > 0) try arena.dupe(u8, message) else "",
     } };
+}
+
+fn copyProbes(
+    arena: std.mem.Allocator,
+    output: ?*std.ArrayList(IncludeProbe),
+    probes: []const IncludeProbe,
+) !void {
+    const list = output orelse return;
+    for (probes) |probe| {
+        try list.append(arena, .{
+            .name = try arena.dupe(u8, probe.name),
+            .angled = probe.angled,
+            .next = probe.next,
+            .found = probe.found,
+            .from_path = try arena.dupe(u8, probe.from_path),
+            .from_directory = probe.from_directory,
+            .resolved_path = if (probe.resolved_path) |path| try arena.dupe(u8, path) else null,
+        });
+    }
 }
 
 fn copyWarnings(
@@ -256,6 +277,7 @@ fn compilePass(
         try tokens.append(frontend, token);
     }
     try copyWarnings(arena, settings.warnings, pp.warnings.items);
+    try copyProbes(arena, settings.probes, pp.probes.items);
     if (settings.includes) |includes| {
         var paths = pp.loaded.keyIterator();
         while (paths.next()) |found| {

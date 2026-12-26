@@ -4,6 +4,8 @@ const toolchain = @import("toolchain.zig");
 const dependencies = @import("dependencies.zig");
 const manifest = @import("manifest.zig");
 
+pub const Session = @import("session.zig");
+
 const ProjectOptions = struct {
     commands: []const u8,
     link_plan: []const u8,
@@ -15,6 +17,7 @@ const ProjectOptions = struct {
     capsule_cache_dir: ?[]const u8 = null,
     semantic_cache: bool = true,
     semantic_cache_dir: ?[]const u8 = null,
+    session_dir: ?[]const u8 = null,
 };
 
 const TaskResult = struct {
@@ -64,6 +67,14 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, arena: std.mem.Allocator, args: [
         .capsule = if (project.capsule_cache) &capsule_cache else null,
         .semantic = if (project.semantic_cache) &semantic_cache else null,
     };
+    var session_storage: ?Session.Store = null;
+    defer if (session_storage) |*store| store.deinit();
+    if (project.session_dir) |directory| {
+        const resolved = try manifest.resolvePath(arena, cwd, directory);
+        session_storage = try Session.Store.init(gpa, io, resolved);
+    }
+    const session_store: ?*Session.Store = if (session_storage) |*store| store else null;
+
     const parsed = try manifest.parse(
         arena,
         io,
@@ -85,6 +96,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, arena: std.mem.Allocator, args: [
         .gpa = gpa,
         .io = io,
         .verbose = project.verbose,
+        .session = session_store,
     };
     const threads = try arena.alloc(std.Thread, worker_count - 1);
     var spawned: usize = 0;
@@ -120,6 +132,15 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, arena: std.mem.Allocator, args: [
             semantic.misses,
             semantic.entries,
         });
+        if (session_store) |store| {
+            const session = store.stats();
+            std.debug.print("crucible: session hits={d} misses={d} entries={d} bytes={d}\n", .{
+                session.hits,
+                session.misses,
+                session.entries,
+                session.bytes,
+            });
+        }
     }
 
     var failed = false;
@@ -171,6 +192,7 @@ const Work = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     verbose: bool,
+    session: ?*Session.Store,
 };
 
 fn requestedWorkers(requested: ?usize, count: usize) usize {
@@ -184,22 +206,57 @@ fn worker(work: *Work) void {
     while (true) {
         const index = work.next.fetchAdd(1, .monotonic);
         if (index >= work.tasks.len) return;
-        compileTask(work.gpa, work.io, &work.tasks[index], work.verbose) catch |err| {
+        compileTask(work.gpa, work.io, &work.tasks[index], work.verbose, work.session) catch |err| {
             work.tasks[index].failure = err;
         };
     }
 }
 
-fn compileTask(gpa: std.mem.Allocator, io: std.Io, task: *TaskResult, verbose: bool) !void {
+fn compileTask(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    task: *TaskResult,
+    verbose: bool,
+    session_store: ?*Session.Store,
+) !void {
     var unit: std.heap.ArenaAllocator = .init(gpa);
     defer unit.deinit();
     const memory = unit.allocator();
     const source = try std.Io.Dir.cwd().readFileAlloc(io, task.spec.source, memory, .unlimited);
     var includes: std.ArrayList([]const u8) = .empty;
     var warnings: std.ArrayList(crucible.Warning) = .empty;
+    var probes: std.ArrayList(crucible.IncludeProbe) = .empty;
     var settings = task.spec.settings;
     settings.includes = &includes;
     settings.warnings = &warnings;
+    settings.probes = &probes;
+    var session_key: ?[32]u8 = null;
+    if (session_store) |store| {
+        const key = Session.entryKey(task.spec.source, source, task.spec.options, settings);
+        session_key = key;
+        if (try store.load(memory, key)) |entry| {
+            if (try Session.validate(memory, io, entry, task.spec.options)) {
+                try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = task.spec.object, .data = entry.object });
+                task.byte_count = entry.object.len;
+                store.recordHit();
+                if (verbose) {
+                    std.debug.print("crucible: project reused {s} -> {s}\n", .{
+                        task.spec.source,
+                        task.spec.object,
+                    });
+                }
+                if (task.spec.dependencies_mode == .beside) {
+                    const headers = try memory.alloc([]const u8, entry.dependencies.len);
+                    for (entry.dependencies, headers) |dep, *path| path.* = dep.path;
+                    try writeDependencies(io, memory, task, headers);
+                }
+                return;
+            }
+            store.recordMiss();
+        } else {
+            store.recordMiss();
+        }
+    }
     if (verbose) {
         std.debug.print("crucible: project compiling {s} -> {s}\n", .{
             task.spec.source,
@@ -229,8 +286,22 @@ fn compileTask(gpa: std.mem.Allocator, io: std.Io, task: *TaskResult, verbose: b
     };
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = task.spec.object, .data = bytes });
     task.byte_count = bytes.len;
-    if (task.spec.dependencies_mode != .beside) return;
+    if (task.spec.dependencies_mode == .beside) try writeDependencies(io, memory, task, includes.items);
+    if (session_store) |store| {
+        if (session_key) |key| {
+            if (try Session.collectDependencies(memory, io, includes.items)) |collected| {
+                store.store(key, bytes, collected, probes.items) catch {};
+            }
+        }
+    }
+}
 
+fn writeDependencies(
+    io: std.Io,
+    memory: std.mem.Allocator,
+    task: *TaskResult,
+    headers: []const []const u8,
+) !void {
     const target = task.spec.dependency_target orelse task.spec.object;
     const dependency_path = task.spec.dependency_file orelse blk: {
         const extension = std.fs.path.extension(task.spec.object);
@@ -240,7 +311,7 @@ fn compileTask(gpa: std.mem.Allocator, io: std.Io, task: *TaskResult, verbose: b
     const found = dependencies.Rule{
         .target = target,
         .source = task.spec.source,
-        .headers = includes.items,
+        .headers = headers,
         .excluded = if (task.spec.system_dependencies) &.{} else task.spec.excluded_directories,
         .phony = task.spec.phony_dependencies,
     };
@@ -353,6 +424,16 @@ fn parseArguments(io: std.Io, args: []const []const u8) !?ProjectOptions {
             options.semantic_cache_dir = argument["--semantic-cache-dir=".len..];
             continue;
         }
+        if (std.mem.eql(u8, argument, "--session-dir")) {
+            if (index >= args.len) return error.MissingValue;
+            options.session_dir = args[index];
+            index += 1;
+            continue;
+        }
+        if (std.mem.startsWith(u8, argument, "--session-dir=")) {
+            options.session_dir = argument["--session-dir=".len..];
+            continue;
+        }
         if (std.mem.eql(u8, argument, "-j") or std.mem.eql(u8, argument, "--jobs")) {
             if (index >= args.len) return error.MissingValue;
             options.jobs = std.fmt.parseInt(usize, args[index], 10) catch return error.InvalidValue;
@@ -400,6 +481,7 @@ fn printHelp(io: std.Io) void {
             "  -jN, --jobs=N      compile up to N translation units at once\n" ++
             "  --capsule-cache=DIR store validated preprocessing capsules on disk\n" ++
             "  --semantic-cache-dir=DIR store validated semantic capsules on disk\n" ++
+            "  --session-dir=DIR  reuse validated per-TU artifacts across builds\n" ++
             "  --no-lexical-cache disable shared raw-token caching\n" ++
             "  --no-capsule-cache disable shared preprocessing capsules\n" ++
             "  --no-semantic-cache disable shared semantic declaration capsules\n" ++
