@@ -111,6 +111,8 @@ pub const Note = struct {
     symbol: ?u32 = null,
     unsupported: bool = false,
     weak: bool = false,
+    gnu_inline: bool = false,
+    always_inline: bool = false,
     visibility: ?Visibility = null,
     // NOTE: the priority a constructor or destructor runs at.
     constructor: ?u16 = null,
@@ -141,6 +143,8 @@ pub const Note = struct {
         if (other.symbol != null) self.symbol = other.symbol;
         self.unsupported = self.unsupported or other.unsupported;
         self.weak = self.weak or other.weak;
+        self.gnu_inline = self.gnu_inline or other.gnu_inline;
+        self.always_inline = self.always_inline or other.always_inline;
         if (other.visibility != null) self.visibility = other.visibility;
         if (other.constructor != null) self.constructor = other.constructor;
         if (other.destructor != null) self.destructor = other.destructor;

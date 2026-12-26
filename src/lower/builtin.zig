@@ -6,6 +6,7 @@ const expression = @import("expression.zig");
 const constant = @import("constant.zig");
 const atomic = @import("atomic.zig");
 const library = @import("library.zig");
+const x86_builtin = @import("x86_builtin.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -149,6 +150,9 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
     if (library.find(rest)) |found| return try library.call(ctx, node, found, arguments);
     // NOTE: a hint to a processor that is waiting in a loop, which may be left out.
     if (eql(u8, rest, "ia32_pause")) return none;
+    if (std.mem.startsWith(u8, rest, "ia32_")) {
+        if (try x86_builtin.call(ctx, node, rest["ia32_".len..], arguments)) |result| return result;
+    }
     if (arguments.len == 0) return ctx.fail(node, try std.fmt.allocPrint(ctx.arena, "{s} is not supported yet", .{name}));
     if (eql(u8, rest, "va_start") or eql(u8, rest, "c23_va_start")) {
         try ctx.succeed(node, c.ig_va_start(b, try list(ctx, arguments[0])));

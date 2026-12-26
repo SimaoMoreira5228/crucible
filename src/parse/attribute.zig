@@ -151,6 +151,10 @@ fn gnuAttributes(self: *Parser, from: u32) Error!void {
             note.transparent = true;
         } else if (std.mem.eql(u8, name, "weak")) {
             note.weak = true;
+        } else if (std.mem.eql(u8, name, "gnu_inline")) {
+            note.gnu_inline = true;
+        } else if (std.mem.eql(u8, name, "always_inline")) {
+            note.always_inline = true;
         } else if (std.mem.eql(u8, name, "visibility")) {
             const value = argument orelse return self.fail("visibility requires a string argument");
             if (value.kind != .string or value.text.len < 2) {

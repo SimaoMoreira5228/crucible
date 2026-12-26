@@ -124,6 +124,7 @@ pub fn build(b: *std.Build) void {
         "tests/array_length_test.zig",
         "tests/alias_test.zig",
         "tests/vector_test.zig",
+        "tests/intrinsics_test.zig",
         "tests/indeterminate_test.zig",
         "tests/project_test.zig",
     }) |path| {

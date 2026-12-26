@@ -78,7 +78,10 @@ pub fn validateDeferred(ctx: *Context) Error!void {
     for (try ctx.children(ctx.tree.root())) |node| {
         try ctx.checkCancelled();
         switch (ctx.tag(node)) {
-            .function_definition => if (try isOptional(ctx, node)) {
+            .function_definition => if (try isInlineOnly(ctx, node)) {
+                // NOTE: system headers define these for builtins that only matter where they are called.
+                _ = try declare(ctx, node);
+            } else if (try isOptional(ctx, node)) {
                 try validateDefinition(ctx, node, &pack);
             } else {
                 _ = try declare(ctx, node);
@@ -124,7 +127,24 @@ fn packHash(packing: []const @import("../pp/pack.zig").Change) u64 {
     return snapshot.final();
 }
 
+// NOTE: `extern inline` under GNU rules never makes a symbol, and when it also has to be inlined the
+// body here is the one that runs, so it is compiled like a `static inline` function.
+fn isInlineOnly(ctx: *Context, node: u32) Error!bool {
+    const note = try ctx.note(node);
+    if (!note.gnu_inline or !note.always_inline) return false;
+    var external = false;
+    var inlined = false;
+    for (try ctx.children(node)) |part| {
+        if (ctx.tag(part) != .specifier) continue;
+        const text = ctx.token(part).text;
+        if (std.mem.eql(u8, text, "extern")) external = true;
+        if (std.mem.indexOf(u8, text, "inline") != null) inlined = true;
+    }
+    return external and inlined;
+}
+
 fn isOptional(ctx: *Context, node: u32) Error!bool {
+    if (try isInlineOnly(ctx, node)) return true;
     var static = false;
     var inlined = false;
     for (try ctx.children(node)) |part| {
@@ -309,8 +329,9 @@ fn definition(ctx: *Context, node: u32) Error!void {
             parameters.len,
             result,
         ));
-    if (specified.static) try ctx.succeed(node, c.ig_func_set_linkage(emitted, c.IG_LINKAGE_LOCAL));
-    try declarations.applyFunctionVisibility(ctx, node, emitted, declared_symbol.visibility, specified.static);
+    const local = specified.static or try isInlineOnly(ctx, node);
+    if (local) try ctx.succeed(node, c.ig_func_set_linkage(emitted, c.IG_LINKAGE_LOCAL));
+    try declarations.applyFunctionVisibility(ctx, node, emitted, declared_symbol.visibility, local);
     const function_note = try ctx.note(node);
     if (function_note.tail) return ctx.fail(node, "musttail applies only to return statements");
     const declared_weak = ctx.weak.swapRemove(header.id);
