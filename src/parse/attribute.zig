@@ -158,12 +158,13 @@ fn gnuAttributes(self: *Parser, from: u32) Error!void {
             const spelling = value.text[1 .. value.text.len - 1];
             if (std.mem.eql(u8, spelling, "default")) {
                 note.visibility = .default;
-            } else if (std.mem.eql(u8, spelling, "hidden")) {
+            } else if (std.mem.eql(u8, spelling, "hidden") or std.mem.eql(u8, spelling, "internal")) {
+                // NOTE: `internal` only promises more than `hidden`, so hidden is a correct reading of it.
                 note.visibility = .hidden;
             } else if (std.mem.eql(u8, spelling, "protected")) {
                 note.visibility = .protected;
             } else {
-                return self.fail("unsupported visibility; expected default, hidden or protected");
+                return self.fail("unsupported visibility; expected default, hidden, internal or protected");
             }
         } else if (std.mem.eql(u8, name, "constructor") or std.mem.eql(u8, name, "destructor")) {
             var priority: u16 = ast.default_priority;

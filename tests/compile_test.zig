@@ -44,6 +44,11 @@ test "variables may be read on paths that never write them" {
     try compiles("int f(int x) { if (x) goto skip; int y = 1; skip: return y; }");
 }
 
+test "internal visibility is accepted" {
+    try compiles("__attribute__((visibility(\"internal\"))) int f(void) { return 1; }");
+    try compiles("extern __attribute__((visibility(\"internal\"))) const int table[4]; int g(void) { return table[1]; }");
+}
+
 test "volatile accesses are preserved in lowered IR" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();

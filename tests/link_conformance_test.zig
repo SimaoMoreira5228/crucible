@@ -263,7 +263,7 @@ test "PIC objects and symbol visibility match GCC and Clang shared libraries" {
     try std.testing.expect(tested > 0);
 
     for ([_][]const u8{
-        "__attribute__((visibility(\"internal\"))) long f(void) { return 0; }",
+        "__attribute__((visibility(\"external\"))) long f(void) { return 0; }",
         "int value __attribute__((constructor));",
     }) |source| {
         const result = try crucible.compile(gpa, arena, std.testing.io, "bad.c", source, .{}, .{});
