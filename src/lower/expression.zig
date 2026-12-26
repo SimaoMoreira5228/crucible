@@ -53,7 +53,7 @@ pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
     switch (place.target) {
         .variable => |variable| {
             const value = c.ig_builder_use(b, variable) orelse
-                return ctx.fail(node, "variable is used before it is written");
+                return ctx.fail(node, "internal error: a variable has no value");
             if (found.kind == .pointer and found.gc_ref) try ctx.ensureGcStrategy(node);
             if (secret) try ctx.succeed(node, c.ig_mark_secret(b, value));
             return .{ .type = plain, .value = value, .bound = ctx.types.boundsOf(place.type) };

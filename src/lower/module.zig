@@ -342,6 +342,8 @@ fn definition(ctx: *Context, node: u32) Error!void {
         .convention_name = signature.convention_name,
         .gc_explicit = declared_symbol.gc_strategy,
     };
+    // NOTE: a C object read before it is written holds an indeterminate value, which zero is.
+    try ctx.succeed(node, c.ig_builder_set_uninitialized_policy(function.builder, c.IG_UNINITIALIZED_ZERO));
     ctx.function = &function;
     defer ctx.function = null;
     if (function.gc_explicit != null or signatureUsesGcRef(ctx, signature)) {
@@ -477,9 +479,5 @@ fn finish(ctx: *Context, node: u32, start: *c.ig_block) Error!void {
 }
 
 fn builderResult(ctx: *Context, node: u32, status: c.ig_status) Error!void {
-    if (status == c.IG_OK) return;
-    if (status == c.IG_ERROR_INVALID_ARGUMENT) {
-        return ctx.fail(node, "variable is used before it is written");
-    }
-    return ctx.fail(node, "internal error: INGOT rejected an instruction");
+    if (status != c.IG_OK) return ctx.fail(node, "internal error: INGOT rejected an instruction");
 }

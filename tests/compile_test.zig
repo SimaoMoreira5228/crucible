@@ -32,13 +32,16 @@ fn fails(source: []const u8, expected: []const u8) !void {
     }
 }
 
-test "variables must be written before they are read" {
+test "variables may be read on paths that never write them" {
     try compiles("int f(int x) { switch (x) { case 1: break; case 2: x++; } return x; }");
     try compiles("int f(int x) { return x; x++; if (x) return x; while (x) x--; end: return x; }");
     try compiles("int f(int x) { int y; if (x) y = 1; else y = 2; return y; }");
-    try fails("int f(void) { int x; return x; }", "used before it is written");
-    try fails("int f(int x) { int y; if (x) y = 1; return y; }", "used before it is written");
-    try fails("char *f(int x) { char *p; long n; while (x--) { p = p + n; } return p; }", "used before it is written");
+    try compiles("int f(void) { int x; return x; }");
+    try compiles("int f(int x) { int y; if (x) y = 1; return y; }");
+    try compiles("char *f(int x) { char *p; long n; while (x--) { p = p + n; } return p; }");
+    try compiles("double f(int x) { double d; float g; if (x) { d = 1; g = 2; } return d + g; }");
+    try compiles("int f(int x) { switch (x) { int y; case 1: y = 2; return y; default: return y; } }");
+    try compiles("int f(int x) { if (x) goto skip; int y = 1; skip: return y; }");
 }
 
 test "volatile accesses are preserved in lowered IR" {
