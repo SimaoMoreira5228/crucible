@@ -294,9 +294,13 @@ pub fn declareFunction(ctx: *Context, node: u32, id: Id, kind: types.Id, note: a
     if (note.section != null) return ctx.fail(node, "section on a function is not supported yet");
     const constructor = note.constructor orelse if (previous) |found| found.constructor else null;
     const destructor = note.destructor orelse if (previous) |found| found.destructor else null;
+    var inlining = if (previous) |found| found.inlining else c.IG_INLINING_AUTOMATIC;
+    if (note.always_inline and inlining == c.IG_INLINING_AUTOMATIC) inlining = c.IG_INLINING_ALWAYS;
+    if (note.no_inline) inlining = c.IG_INLINING_NEVER;
     try ctx.declare(id, .{
         .type = kind,
         .storage = .{ .function = name },
+        .inlining = inlining,
         .gc_strategy = declared_gc orelse previous_gc,
         .visibility = visibility,
         .constructor = constructor,

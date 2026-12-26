@@ -113,6 +113,7 @@ pub const Note = struct {
     weak: bool = false,
     gnu_inline: bool = false,
     always_inline: bool = false,
+    no_inline: bool = false,
     visibility: ?Visibility = null,
     // NOTE: the priority a constructor or destructor runs at.
     constructor: ?u16 = null,
@@ -145,6 +146,7 @@ pub const Note = struct {
         self.weak = self.weak or other.weak;
         self.gnu_inline = self.gnu_inline or other.gnu_inline;
         self.always_inline = self.always_inline or other.always_inline;
+        self.no_inline = self.no_inline or other.no_inline;
         if (other.visibility != null) self.visibility = other.visibility;
         if (other.constructor != null) self.constructor = other.constructor;
         if (other.destructor != null) self.destructor = other.destructor;

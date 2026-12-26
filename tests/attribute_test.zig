@@ -54,6 +54,22 @@ test "musttail attributes lower direct and indirect tail calls" {
     try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, plain_ir, " tail "));
 }
 
+test "always_inline and noinline reach INGOT from any declaration" {
+    const source =
+        \\static __inline__ __attribute__((always_inline)) int forced(int x) { return x + 1; }
+        \\static int declared(int x) __attribute__((__noinline__));
+        \\static int declared(int x) { return x + 2; }
+        \\__attribute__((noinline)) int written(int x) { return x + 3; }
+        \\int plain(int x) { return forced(x) + declared(x) + written(x); }
+    ;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "inline.c", source, .{}, .{ .emit = .ir });
+    const ir = try expectObject(result);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, ir, " inline(always) {"));
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, ir, " inline(never) {"));
+}
+
 test "musttail misuse produces conservative diagnostics" {
     const cases = [_]struct { []const u8, []const u8 }{
         .{ "int f(int x) { [[ingot::tail]] return x; }\n", "musttail applies only to returning a function call" },
