@@ -1,7 +1,7 @@
 const std = @import("std");
 const crucible = @import("crucible");
 
-const abi_version: u32 = 2;
+const abi_version: u32 = crucible.api_abi_version;
 
 const Session = opaque {};
 const Snapshot = opaque {};
@@ -214,7 +214,7 @@ fn destroyResult(output: *Result) void {
 }
 
 export fn cr_capabilities() callconv(.c) u32 {
-    return 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024;
+    return crucible.capabilities();
 }
 
 export fn cr_session_create(output: ?*?*Session) callconv(.c) Status {

@@ -41,7 +41,9 @@ enum {
     CR_CAP_SECRET = 128,
     CR_CAP_GC = 256,
     CR_CAP_CANCEL = 512,
-    CR_CAP_SNAPSHOT = 1024
+    CR_CAP_SNAPSHOT = 1024,
+    CR_CAP_JIT = 2048,
+    CR_CAP_RUNTIME_HOOKS = 4096
 };
 
 typedef struct cr_options {

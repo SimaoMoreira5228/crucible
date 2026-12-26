@@ -67,6 +67,7 @@ int main(void) {
 
     options.include_dirs = NULL;
     options.include_dir_count = 0;
+    if ((cr_capabilities() & CR_CAP_JIT) == 0) return 90;
     static const uint8_t jit_source[] =
         "int add(int a, int b) { return a + b; }\n"
         "int answer(void) { return 42; }\n";
@@ -299,7 +300,10 @@ int main(void) {
     cr_result_destroy(&result);
     options.emit = CR_EMIT_OBJECT;
 
-    if ((cr_capabilities() & CR_CAP_GC) == 0) return 48;
+    if ((cr_capabilities() & (CR_CAP_GC | CR_CAP_RUNTIME_HOOKS)) !=
+        (CR_CAP_GC | CR_CAP_RUNTIME_HOOKS)) {
+        return 91;
+    }
     static const uint8_t gc_source[] =
         "#pragma ingot gc_strategy toy poll(toy_poll)\n"
         "typedef struct node node;\n"

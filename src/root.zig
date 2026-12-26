@@ -46,3 +46,37 @@ pub const LspDaemon = @import("lsp/daemon.zig");
 pub const Warning = @import("compile.zig").Warning;
 pub const Emit = @import("compile.zig").Emit;
 pub const Settings = @import("compile.zig").Settings;
+
+pub const api_abi_version: u32 = 2;
+
+pub const capability = struct {
+    pub const check_overflow: u32 = 1;
+    pub const check_bounds: u32 = 2;
+    pub const check_null: u32 = 4;
+    pub const musttail: u32 = 8;
+    pub const preserve_none: u32 = 16;
+    pub const preserve_most: u32 = 32;
+    pub const custom_callconv: u32 = 64;
+    pub const secret: u32 = 128;
+    pub const gc: u32 = 256;
+    pub const cancel: u32 = 512;
+    pub const snapshot: u32 = 1024;
+    pub const jit: u32 = 2048;
+    pub const runtime_hooks: u32 = 4096;
+};
+
+pub fn capabilities() u32 {
+    return capability.check_overflow |
+        capability.check_bounds |
+        capability.check_null |
+        capability.musttail |
+        capability.preserve_none |
+        capability.preserve_most |
+        capability.custom_callconv |
+        capability.secret |
+        capability.gc |
+        capability.cancel |
+        capability.snapshot |
+        capability.jit |
+        capability.runtime_hooks;
+}
