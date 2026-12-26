@@ -89,6 +89,59 @@ pub const Reader = struct {
     }
 };
 
+pub fn readFromReader(
+    arena: std.mem.Allocator,
+    reader: *std.Io.Reader,
+    limits: Limits,
+    cancel: ?cancel_mod.Cancellation,
+) !?[]const u8 {
+    if (cancel) |token| try token.check();
+    var header: std.ArrayList(u8) = .empty;
+    while (true) {
+        const byte = reader.takeByte() catch |err| switch (err) {
+            error.EndOfStream => {
+                if (header.items.len == 0) return null;
+                return error.UnexpectedEof;
+            },
+            error.ReadFailed => return error.ReadFailed,
+        };
+        if (cancel) |token| try token.check();
+        try header.append(arena, byte);
+        if (header.items.len > limits.max_header_bytes) return error.HeaderTooLarge;
+        if (header.items.len >= 4 and
+            std.mem.eql(u8, header.items[header.items.len - 4 ..], "\r\n\r\n"))
+        {
+            break;
+        }
+    }
+    const content_length = parseHeader(header.items[0 .. header.items.len - 4]) orelse
+        return error.InvalidHeader;
+    if (content_length > limits.max_content_bytes) return error.MessageTooLarge;
+    if (content_length == 0) return "";
+    const result = try arena.alloc(u8, content_length);
+    var written: usize = 0;
+    while (written < content_length) {
+        if (cancel) |token| try token.check();
+        const got = try reader.readSliceShort(result[written..]);
+        if (got == 0) return error.UnexpectedEof;
+        written += got;
+    }
+    return result;
+}
+
+pub fn writeToWriter(
+    writer: *std.Io.Writer,
+    payload: []const u8,
+    limits: Limits,
+) !void {
+    if (payload.len > limits.max_content_bytes) return error.MessageTooLarge;
+    var header_buffer: [64]u8 = undefined;
+    const header = try std.fmt.bufPrint(&header_buffer, "Content-Length: {d}\r\n\r\n", .{payload.len});
+    try writer.writeAll(header);
+    try writer.writeAll(payload);
+    try writer.flush();
+}
+
 pub fn appendFrame(
     arena: std.mem.Allocator,
     output: *std.ArrayList(u8),

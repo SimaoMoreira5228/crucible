@@ -42,6 +42,7 @@ pub const LspStats = @import("lsp.zig").Stats;
 pub const LspTransport = @import("lsp/transport.zig");
 pub const LspSession = @import("lsp/session.zig").Session;
 pub const LspFrameOutcome = @import("lsp/session.zig").FrameOutcome;
+pub const LspDaemon = @import("lsp/daemon.zig");
 pub const Warning = @import("compile.zig").Warning;
 pub const Emit = @import("compile.zig").Emit;
 pub const Settings = @import("compile.zig").Settings;

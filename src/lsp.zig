@@ -19,6 +19,7 @@ pub const Config = struct {
     options: tooling.Options = .{},
     settings: tooling.Settings = .{},
     workspace_root: ?[]const u8 = null,
+    supported_protocol_version: ?u32 = null,
 };
 
 pub const Stats = struct {
@@ -55,6 +56,7 @@ const RequestError = error{
     InvalidParams,
     UnknownDocument,
     Cancelled,
+    UnsupportedProtocolVersion,
     OutOfMemory,
 };
 
@@ -65,6 +67,7 @@ pub const Server = struct {
     options: tooling.Options,
     settings: tooling.Settings,
     workspace_root: ?[]const u8,
+    supported_protocol_version: ?u32,
     documents: std.StringHashMapUnmanaged(Document) = .empty,
     active_requests: std.StringHashMapUnmanaged(*cancel_mod.Cancel) = .empty,
     active_mutex: std.Io.Mutex = .init,
@@ -83,6 +86,7 @@ pub const Server = struct {
             .options = config.options,
             .settings = config.settings,
             .workspace_root = config.workspace_root,
+            .supported_protocol_version = config.supported_protocol_version,
         };
     }
 
@@ -174,6 +178,7 @@ pub const Server = struct {
                 error.Cancelled => Payload{ .failed = .{ .code = -32800, .message = "request cancelled" } },
                 error.UnknownDocument => Payload{ .failed = .{ .code = -32602, .message = "unknown document" } },
                 error.InvalidParams => Payload{ .failed = .{ .code = -32602, .message = "invalid params" } },
+                error.UnsupportedProtocolVersion => Payload{ .failed = .{ .code = -32001, .message = "unsupported protocol version" } },
             };
             if (request_cancel) |token| {
                 token.check() catch {
@@ -235,8 +240,12 @@ pub const Server = struct {
         cancel: ?cancel_mod.Cancellation,
     ) RequestError!Payload {
         if (std.mem.eql(u8, method, "initialize")) {
+            if (self.supported_protocol_version) |supported| {
+                const requested = initializeProtocolVersion(params) orelse return error.UnsupportedProtocolVersion;
+                if (requested != supported) return error.UnsupportedProtocolVersion;
+            }
             self.initialized = true;
-            return .{ .result = "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"diagnosticProvider\":{\"interFileDependencies\":false,\"workspaceDiagnostics\":false},\"experimental\":{\"crucibleQuery\":true}},\"serverInfo\":{\"name\":\"crucible\",\"version\":\"" ++ protocol_version ++ "\"}}" };
+            return .{ .result = "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"diagnosticProvider\":{\"interFileDependencies\":false,\"workspaceDiagnostics\":false},\"experimental\":{\"crucibleQuery\":true}},\"serverInfo\":{\"name\":\"crucible\",\"version\":\"" ++ protocol_version ++ "\"},\"protocolVersion\":1}" };
         }
         if (std.mem.eql(u8, method, "shutdown")) {
             self.shutdown_requested = true;
@@ -597,6 +606,16 @@ fn formatRequestKey(gpa: std.mem.Allocator, id: std.json.Value) !?[]const u8 {
         else => return null,
     }
     return try key.toOwnedSlice(gpa);
+}
+
+fn initializeProtocolVersion(params: std.json.Value) ?u32 {
+    const object = paramsObject(params) orelse return null;
+    const options = object.get("initializationOptions") orelse return null;
+    if (options != .object) return null;
+    const version_value = options.object.get("protocolVersion") orelse return null;
+    if (version_value != .integer) return null;
+    if (version_value.integer < 0 or version_value.integer > std.math.maxInt(u32)) return null;
+    return @intCast(version_value.integer);
 }
 
 fn paramsObject(params: std.json.Value) ?std.json.ObjectMap {
