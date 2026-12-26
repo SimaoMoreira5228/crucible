@@ -43,6 +43,9 @@ pub const Section = struct {
     out_addr: u64 = 0,
     out_offset: u64 = 0,
     debug_base: u64 = 0,
+    has_group: bool = false,
+    in_group: bool = false,
+    discarded: bool = false,
 };
 
 pub const Relocation = struct {
@@ -53,10 +56,16 @@ pub const Relocation = struct {
     addend: i64,
 };
 
+pub const Group = struct {
+    signature: []const u8,
+    members: []const usize,
+};
+
 pub const Object = struct {
     sections: []Section,
     symbols: []Symbol,
     relocations: []Relocation,
+    groups: []const Group,
 };
 
 pub const ParseError = error{
@@ -90,6 +99,8 @@ const sht_x86_64_unwind: u32 = 0x70000001;
 const sht_nobits: u32 = 8;
 const sht_init_array: u32 = 14;
 const sht_fini_array: u32 = 15;
+const sht_group: u32 = 17;
+const grp_comdat: u32 = 1;
 const shf_write: u64 = 0x1;
 const shf_alloc: u64 = 0x2;
 const shf_execinstr: u64 = 0x4;
@@ -132,7 +143,9 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) ParseError!Object {
     @memset(section_map, null);
     var sections: std.ArrayList(Section) = .empty;
     var rela_sections: std.ArrayList(RawSection) = .empty;
+    var group_sections: std.ArrayList(RawSection) = .empty;
     var symtab: ?RawSection = null;
+    var symtab_index: ?usize = null;
 
     var index: usize = 1;
     while (index < section_count) : (index += 1) {
@@ -142,10 +155,15 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) ParseError!Object {
         if (raw.section_type == sht_symtab) {
             if (symtab != null) return error.InvalidObject;
             symtab = raw;
+            symtab_index = index;
             continue;
         }
         if (raw.section_type == sht_rela) {
             try rela_sections.append(arena, raw);
+            continue;
+        }
+        if (raw.section_type == sht_group) {
+            try group_sections.append(arena, raw);
             continue;
         }
         if (std.mem.startsWith(u8, name, ".debug")) {
@@ -161,11 +179,15 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) ParseError!Object {
                 .size = raw.size,
                 .copy_size = raw.size,
                 .alignment = alignment,
+                .has_group = raw.flags & shf_group != 0,
             });
             continue;
         }
-        if (raw.flags & shf_alloc == 0) continue;
-        if (raw.flags & (shf_tls | shf_group | shf_compressed) != 0) return error.UnsupportedSection;
+        if (raw.flags & shf_alloc == 0) {
+            if (raw.flags & shf_group != 0) return error.InvalidObject;
+            continue;
+        }
+        if (raw.flags & (shf_tls | shf_compressed) != 0) return error.UnsupportedSection;
         if (std.mem.eql(u8, name, ".eh_frame_hdr") or
             std.mem.eql(u8, name, ".ctors") or
             std.mem.eql(u8, name, ".dtors") or
@@ -211,10 +233,12 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) ParseError!Object {
             .size = raw.size,
             .copy_size = raw.size,
             .alignment = alignment,
+            .has_group = raw.flags & shf_group != 0,
         });
     }
 
     const symtab_raw = symtab orelse return error.InvalidObject;
+    const actual_symtab_index = symtab_index orelse return error.InvalidObject;
     const string_table = try rawSection(bytes, section_offset, section_entry_size, symtab_raw.link);
     if (string_table.section_type != sht_strtab) return error.InvalidObject;
     const symbol_names = try checkedSlice(bytes, string_table.offset, string_table.size);
@@ -255,6 +279,41 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) ParseError!Object {
         };
     }
 
+    var groups: std.ArrayList(Group) = .empty;
+    for (group_sections.items) |raw| {
+        if (raw.link != actual_symtab_index) return error.InvalidObject;
+        if (raw.info >= symbols.len) return error.InvalidObject;
+        if (raw.entsize != 4) return error.InvalidObject;
+        const data = try checkedSlice(bytes, raw.offset, raw.size);
+        if (data.len < 8 or data.len % 4 != 0) return error.InvalidObject;
+        if (readU32(data, 0) != grp_comdat) return error.UnsupportedSection;
+        const signature = symbols[raw.info].name;
+        if (signature.len == 0) return error.InvalidObject;
+        const count = data.len / 4 - 1;
+        var members: std.ArrayList(usize) = .empty;
+        var member_position: usize = 0;
+        while (member_position < count) : (member_position += 1) {
+            const raw_member = readU32(data, 4 + member_position * 4);
+            if (raw_member == 0 or raw_member >= section_count) return error.InvalidObject;
+            const member = section_map[raw_member] orelse {
+                const member_header = try rawSection(bytes, section_offset, section_entry_size, raw_member);
+                if (member_header.section_type == sht_rela) continue;
+                return error.UnsupportedSection;
+            };
+            if (!sections.items[member].has_group) return error.InvalidObject;
+            if (sections.items[member].in_group) return error.InvalidObject;
+            sections.items[member].in_group = true;
+            try members.append(arena, member);
+        }
+        try groups.append(arena, .{
+            .signature = signature,
+            .members = try members.toOwnedSlice(arena),
+        });
+    }
+    for (sections.items) |section| {
+        if (section.has_group and !section.in_group) return error.InvalidObject;
+    }
+
     var relocations: std.ArrayList(Relocation) = .empty;
     for (rela_sections.items) |raw| {
         if (raw.info >= section_count) return error.InvalidObject;
@@ -285,6 +344,7 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) ParseError!Object {
         .sections = try sections.toOwnedSlice(arena),
         .symbols = symbols,
         .relocations = try relocations.toOwnedSlice(arena),
+        .groups = try groups.toOwnedSlice(arena),
     };
 }
 

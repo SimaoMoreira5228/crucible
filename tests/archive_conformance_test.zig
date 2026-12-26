@@ -150,7 +150,7 @@ test "static archives resolve members lazily across GCC and Clang objects" {
 
     const caps = crucible.image.capabilities(.x86_64_linux, .freestanding_exit_main) orelse
         return error.TestUnexpectedResult;
-    try std.testing.expect(caps.archives and caps.weak and !caps.comdat);
+    try std.testing.expect(caps.archives and caps.weak and caps.comdat);
 
     const crucible_main = try compileCrucible(arena, "archive_main.c", archive_main_source, 2);
     const crucible_a = try compileCrucible(arena, "member_a.c", archive_member_a, 2);

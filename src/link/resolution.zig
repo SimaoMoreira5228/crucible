@@ -16,6 +16,7 @@ const State = struct {
     defined: std.StringHashMapUnmanaged(Defined) = .empty,
     required: std.StringHashMapUnmanaged(void) = .empty,
     required_order: std.ArrayList([]const u8) = .empty,
+    groups: std.StringHashMapUnmanaged(void) = .empty,
 };
 
 pub fn select(
@@ -52,11 +53,33 @@ fn require(
     try state.required_order.append(arena, name);
 }
 
+fn recordDefinition(
+    arena: std.mem.Allocator,
+    state: *State,
+    name: []const u8,
+    weak: bool,
+) !void {
+    if (state.defined.getPtr(name)) |existing| {
+        if (!existing.weak and !weak) return error.DuplicateSymbol;
+        if (existing.weak and !weak) existing.weak = false;
+    } else {
+        try state.defined.put(arena, name, .{ .weak = weak });
+    }
+    _ = state.required.remove(name);
+}
+
 fn addObject(
     arena: std.mem.Allocator,
     state: *State,
     object: elf.Object,
 ) !void {
+    for (object.groups) |group| {
+        if (state.groups.contains(group.signature)) {
+            for (group.members) |member| object.sections[member].discarded = true;
+        } else {
+            try state.groups.put(arena, group.signature, {});
+        }
+    }
     for (object.symbols) |symbol| {
         if (symbol.bind == .local or symbol.name.len == 0) continue;
         switch (symbol.location) {
@@ -65,15 +88,11 @@ fn addObject(
                 try require(arena, state, symbol.name);
             },
             .dropped => {},
-            .absolute, .section => {
-                const weak = symbol.bind == .weak;
-                if (state.defined.getPtr(symbol.name)) |existing| {
-                    if (!existing.weak and !weak) return error.DuplicateSymbol;
-                    if (existing.weak and !weak) existing.weak = false;
-                } else {
-                    try state.defined.put(arena, symbol.name, .{ .weak = weak });
-                }
-                _ = state.required.remove(symbol.name);
+            .absolute => try recordDefinition(arena, state, symbol.name, symbol.bind == .weak),
+            .section => |location| {
+                if (location.index >= object.sections.len) return error.InvalidObject;
+                if (object.sections[location.index].discarded) continue;
+                try recordDefinition(arena, state, symbol.name, symbol.bind == .weak);
             },
         }
     }

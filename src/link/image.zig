@@ -58,7 +58,7 @@ pub const Result = struct {
 
 // NOTE: Profile contract: static non-PIE x86_64 Linux image whose built-in `_start` runs
 // `.init_array`, calls `main`, runs `.fini_array` in reverse and exits through `exit_group`;
-// archive members are selected lazily; TLS, COMDAT groups and dynamic linking are excluded.
+// archive members are selected lazily and COMDAT groups are deduplicated; TLS and dynamic linking are excluded.
 // Debug sections and `.eh_frame` are preserved for inspection.
 pub fn capabilities(target: Target, profile: Profile) ?Capabilities {
     if (target != .x86_64_linux or profile != .freestanding_exit_main) return null;
@@ -75,7 +75,7 @@ pub fn capabilities(target: Target, profile: Profile) ?Capabilities {
         .constructors = true,
         .archives = true,
         .weak = true,
-        .comdat = false,
+        .comdat = true,
         .unwind = false,
         .debug = true,
         .builtin_start = true,
@@ -145,7 +145,7 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
 
     for (objects) |*object| {
         for (object.sections) |*section| {
-            if (section.kind == .bss) continue;
+            if (section.kind == .bss or section.discarded) continue;
             const length: usize = @intCast(section.copy_size);
             const offset: usize = @intCast(section.out_offset);
             if (offset > image.len or length > image.len - offset) return error.ImageTooLarge;
@@ -157,6 +157,7 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
     for (objects) |*object| {
         for (object.symbols) |symbol| {
             if (symbol.bind == .local) continue;
+            if (try symbolIsDiscarded(object, symbol)) continue;
             const address = switch (symbol.location) {
                 .undefined, .dropped => continue,
                 .absolute => |value| value,
@@ -185,6 +186,7 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
         for (object.relocations) |relocation| {
             if (relocation.section_index >= object.sections.len) return error.InvalidObject;
             const section = &object.sections[relocation.section_index];
+            if (section.discarded) continue;
             const width: u64 = switch (relocation.kind) {
                 elf.r_x86_64_none => continue,
                 elf.r_x86_64_64 => 8,
@@ -295,7 +297,7 @@ fn layoutImage(
     const text_start = runtime_offset;
     for (objects) |*object| {
         for (object.sections) |*section| {
-            if (section.kind == .text) cursor = try placeLoaded(section, cursor);
+            if (section.kind == .text and !section.discarded) cursor = try placeLoaded(section, cursor);
         }
     }
     const text_end = cursor;
@@ -306,7 +308,7 @@ fn layoutImage(
     var has_rodata = false;
     for (objects) |*object| {
         for (object.sections) |*section| {
-            if (section.kind != .rodata) continue;
+            if (section.kind != .rodata or section.discarded) continue;
             has_rodata = true;
             cursor = try placeLoaded(section, cursor);
         }
@@ -320,7 +322,7 @@ fn layoutImage(
     var has_eh = false;
     for (objects) |*object| {
         for (object.sections) |*section| {
-            if (section.kind != .eh_frame) continue;
+            if (section.kind != .eh_frame or section.discarded) continue;
             has_eh = true;
             section.copy_size = trimmedEhSize(section);
             const aligned = try alignUpAddressAndPlace(section, cursor, section.copy_size);
@@ -339,7 +341,7 @@ fn layoutImage(
     var has_data = false;
     for (objects) |*object| {
         for (object.sections) |*section| {
-            if (section.kind != .data) continue;
+            if (section.kind != .data or section.discarded) continue;
             has_data = true;
             cursor = try placeLoaded(section, cursor);
         }
@@ -351,6 +353,8 @@ fn layoutImage(
     var got_count: usize = 0;
     for (objects) |*object| {
         for (object.relocations) |relocation| {
+            if (relocation.section_index >= object.sections.len) return error.InvalidObject;
+            if (object.sections[relocation.section_index].discarded) continue;
             if (isGotRelocation(relocation.kind)) got_count += 1;
         }
     }
@@ -368,7 +372,7 @@ fn layoutImage(
         cursor = init_start;
         for (objects) |*object| {
             for (object.sections) |*section| {
-                if (section.kind == .init_array) cursor = try placeLoaded(section, cursor);
+                if (section.kind == .init_array and !section.discarded) cursor = try placeLoaded(section, cursor);
             }
         }
         init_end = cursor;
@@ -382,7 +386,7 @@ fn layoutImage(
         cursor = fini_start;
         for (objects) |*object| {
             for (object.sections) |*section| {
-                if (section.kind == .fini_array) cursor = try placeLoaded(section, cursor);
+                if (section.kind == .fini_array and !section.discarded) cursor = try placeLoaded(section, cursor);
             }
         }
         fini_end = cursor;
@@ -398,7 +402,7 @@ fn layoutImage(
     var has_bss = false;
     for (objects) |*object| {
         for (object.sections) |*section| {
-            if (section.kind != .bss) continue;
+            if (section.kind != .bss or section.discarded) continue;
             has_bss = true;
             bss_cursor = try placeBss(section, bss_cursor);
         }
@@ -413,7 +417,7 @@ fn layoutImage(
     var debug_names: std.ArrayList([]const u8) = .empty;
     for (objects) |*object| {
         for (object.sections) |section| {
-            if (section.kind != .debug) continue;
+            if (section.kind != .debug or section.discarded) continue;
             var found = false;
             for (debug_names.items) |name| {
                 if (std.mem.eql(u8, name, section.name)) found = true;
@@ -427,7 +431,7 @@ fn layoutImage(
         var local_cursor: u64 = 0;
         for (objects) |*object| {
             for (object.sections) |*section| {
-                if (section.kind != .debug or !std.mem.eql(u8, section.name, name)) continue;
+                if (section.kind != .debug or section.discarded or !std.mem.eql(u8, section.name, name)) continue;
                 local_cursor = alignUpU64(local_cursor, section.alignment) catch return error.ImageTooLarge;
                 section.debug_base = local_cursor;
                 section.out_offset = cursor + local_cursor;
@@ -533,10 +537,20 @@ fn placeBss(section: *elf.Section, cursor: u64) !u64 {
 fn hasKind(objects: []const elf.Object, kind: elf.SectionKind) bool {
     for (objects) |object| {
         for (object.sections) |section| {
-            if (section.kind == kind) return true;
+            if (section.kind == kind and !section.discarded) return true;
         }
     }
     return false;
+}
+
+fn symbolIsDiscarded(object: *const elf.Object, symbol: elf.Symbol) !bool {
+    return switch (symbol.location) {
+        .section => |location| blk: {
+            if (location.index >= object.sections.len) return error.InvalidObject;
+            break :blk object.sections[location.index].discarded;
+        },
+        else => false,
+    };
 }
 
 fn trimmedEhSize(section: *const elf.Section) u64 {
@@ -569,7 +583,14 @@ fn resolveSymbol(
         .absolute => |value| value,
         .section => |location| blk: {
             if (location.index >= object.sections.len) return error.InvalidObject;
-            break :blk try symbolAddress(&object.sections[location.index], location.offset);
+            const section = &object.sections[location.index];
+            if (section.discarded) {
+                if (symbol.bind == .local) return error.UnsupportedSection;
+                if (globals.get(symbol.name)) |resolved| break :blk resolved.address;
+                if (symbol.bind == .weak) break :blk 0;
+                return error.UndefinedSymbol;
+            }
+            break :blk try symbolAddress(section, location.offset);
         },
         .undefined => blk: {
             if (symbol.bind == .local) return error.UndefinedSymbol;

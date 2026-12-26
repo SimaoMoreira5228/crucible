@@ -118,7 +118,7 @@ test "integrated native image matches clean linked behavior and deterministic by
     try std.testing.expect(caps.executable and caps.static and caps.deterministic);
     try std.testing.expect(!caps.pie and !caps.shared and !caps.relocatable and !caps.tls);
     try std.testing.expect(caps.constructors and !caps.unwind and caps.debug);
-    try std.testing.expect(caps.archives and caps.weak and !caps.comdat);
+    try std.testing.expect(caps.archives and caps.weak and caps.comdat);
     try std.testing.expect(caps.builtin_start);
     try std.testing.expectEqualStrings("_start", caps.entry_symbol);
     try std.testing.expectEqualStrings("main", caps.runtime_symbol);

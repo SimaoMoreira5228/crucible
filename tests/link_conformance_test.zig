@@ -316,7 +316,7 @@ test "constructors and destructors match GCC, Clang and the integrated runtime" 
 
     const crucible_events = try compileCrucible(arena, "ctor_events.c", ctor_events, .{ .optimization = 2 });
     const caps = crucible.image.capabilities(.x86_64_linux, .freestanding_exit_main) orelse return error.TestUnexpectedResult;
-    try std.testing.expect(caps.constructors and caps.archives and caps.weak and !caps.comdat);
+    try std.testing.expect(caps.constructors and caps.archives and caps.weak and caps.comdat);
 
     var tested: usize = 0;
     for ([_][]const u8{ "gcc", "clang" }) |tool| {
