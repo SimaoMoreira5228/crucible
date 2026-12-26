@@ -476,6 +476,7 @@ fn putNote(list: *std.ArrayList(u8), gpa: std.mem.Allocator, saved: NoteSig) !vo
     if (saved.note.unsupported) flags |= 2;
     if (saved.note.weak) flags |= 4;
     if (saved.note.transparent) flags |= 8;
+    if (saved.note.tail) flags |= 16;
     try putU8(list, gpa, flags);
     try putU32(list, gpa, saved.note.alignment);
     try putU32(list, gpa, saved.note.mode);
@@ -632,6 +633,7 @@ fn readNotes(reader: *Reader, arena: std.mem.Allocator) ![]const NoteSig {
             .unsupported = flags & 2 != 0,
             .weak = flags & 4 != 0,
             .transparent = flags & 8 != 0,
+            .tail = flags & 16 != 0,
         };
         if (try reader.flag()) note.symbol = try reader.readU32();
         saved.* = .{ .node = node, .note = note };

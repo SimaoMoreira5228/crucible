@@ -102,6 +102,7 @@ pub const Note = struct {
     weak: bool = false,
     transparent: bool = false,
     bounds: u32 = 0,
+    tail: bool = false,
 
     pub fn merge(self: *Note, other: Note) void {
         self.packed_layout = self.packed_layout or other.packed_layout;
@@ -112,6 +113,7 @@ pub const Note = struct {
         self.weak = self.weak or other.weak;
         self.transparent = self.transparent or other.transparent;
         self.bounds = @max(self.bounds, other.bounds);
+        self.tail = self.tail or other.tail;
     }
 };
 

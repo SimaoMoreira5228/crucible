@@ -33,6 +33,8 @@ fn declareImplicitly(ctx: *Context, node: u32, id: Id) Error!context.Symbol {
 }
 
 pub fn lower(ctx: *Context, node: u32) Error!Value {
+    const tail = ctx.tail_call;
+    ctx.tail_call = false;
     const parts = try ctx.children(node);
     const callee = parts[0];
     var direct: ?[:0]const u8 = null;
@@ -42,8 +44,14 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
     var symbol = if (ctx.tag(callee) == .identifier) ctx.symbols.get(ctx.token(callee).id) else null;
     if (symbol == null and ctx.tag(callee) == .identifier) {
         const name = ctx.token(callee).text;
-        if (try builtin.call(ctx, node, name, parts[1..])) |result| return result;
-        if (library.find(name)) |found| return library.call(ctx, node, found, parts[1..]);
+        if (try builtin.call(ctx, node, name, parts[1..])) |result| {
+            if (tail) return ctx.fail(node, "musttail does not support builtin calls");
+            return result;
+        }
+        if (library.find(name)) |found| {
+            if (tail) return ctx.fail(node, "musttail does not support library calls");
+            return library.call(ctx, node, found, parts[1..]);
+        }
         symbol = try declareImplicitly(ctx, node, ctx.token(callee).id);
     }
     if (symbol != null and symbol.?.storage == .function) {
@@ -84,6 +92,7 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
         argument.* = value.value orelse return ctx.fail(part, "a void value is passed");
     }
 
+    if (tail) try validateTailCall(ctx, node, found);
     const builder = ctx.function.?.builder;
     if (ctx.check_null) {
         if (indirect) |pointer| {
@@ -91,7 +100,12 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
         }
     }
     const result = try ctx.irType(node, found.child);
-    const emitted = if (direct) |name|
+    const emitted = if (tail)
+        (if (direct) |name|
+            c.ig_call_symbol_ex(builder, name.ptr, result, arguments.ptr, count, c.IG_CC_C, 1)
+        else
+            c.ig_call_indirect_ex(builder, indirect, arguments.ptr, count, result, c.IG_CC_C, 1))
+    else if (direct) |name|
         c.ig_call_symbol(builder, name.ptr, result, arguments.ptr, count, c.IG_CC_C)
     else
         c.ig_call_indirect(builder, indirect, arguments.ptr, count, result, c.IG_CC_C);
@@ -111,4 +125,55 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
     }
     if (found.child == types.void_type) return .{ .type = types.void_type };
     return .{ .type = found.child, .value = value };
+}
+
+fn validateTailCall(ctx: *Context, node: u32, found: @import("../sema/types.zig").Type) Error!void {
+    const function = ctx.function.?;
+    if (found.variadic or found.unprototyped) {
+        return ctx.fail(node, "musttail does not support variadic or unprototyped calls");
+    }
+    if (!ctx.types.same(found.child, function.result)) {
+        return ctx.fail(node, "musttail call result type must match the enclosing return type");
+    }
+    var int_count: usize = 0;
+    var float_count: usize = 0;
+    for (found.parameters) |kind| {
+        const parameter = ctx.types.get(kind);
+        switch (parameter.kind) {
+            .boolean, .integer => {
+                if (!tailIntegerWidth(parameter.bits)) return ctx.fail(node, "musttail argument width is not supported");
+                int_count += 1;
+                if (int_count > 8) return ctx.fail(node, "musttail supports at most eight integer arguments");
+            },
+            .floating => {
+                if (parameter.bits != 32 and parameter.bits != 64) {
+                    return ctx.fail(node, "musttail argument width is not supported");
+                }
+                float_count += 1;
+                if (float_count > 8) return ctx.fail(node, "musttail supports at most eight floating arguments");
+            },
+            .pointer => {
+                int_count += 1;
+                if (int_count > 8) return ctx.fail(node, "musttail supports at most eight integer arguments");
+            },
+            else => return ctx.fail(node, "musttail arguments must be scalar"),
+        }
+    }
+    if (found.child != types.void_type) {
+        const result = ctx.types.get(found.child);
+        switch (result.kind) {
+            .boolean, .integer => if (!tailIntegerWidth(result.bits)) {
+                return ctx.fail(node, "musttail return width is not supported");
+            },
+            .floating => if (result.bits != 32 and result.bits != 64) {
+                return ctx.fail(node, "musttail return width is not supported");
+            },
+            .pointer => {},
+            else => return ctx.fail(node, "musttail result must be scalar or void"),
+        }
+    }
+}
+
+fn tailIntegerWidth(bits: u16) bool {
+    return bits == 1 or bits == 8 or bits == 16 or bits == 32 or bits == 64;
 }

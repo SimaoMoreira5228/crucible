@@ -173,7 +173,7 @@ fn destroyResult(output: *Result) void {
 }
 
 export fn cr_capabilities() callconv(.c) u32 {
-    return 1 | 2 | 4;
+    return 1 | 2 | 4 | 8;
 }
 
 export fn cr_session_create(output: ?*?*Session) callconv(.c) Status {

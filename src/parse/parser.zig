@@ -495,21 +495,30 @@ pub const Parser = struct {
                 return;
             }
             const first = self.peek(0);
-            if (first.kind == .identifier and std.mem.eql(u8, first.text, "ingot")) {
-                if (!self.peek(1).is(.colon_colon)) return self.fail("expected :: in ingot attribute");
+            if (first.kind == .identifier and
+                (std.mem.eql(u8, first.text, "ingot") or std.mem.eql(u8, first.text, "clang")))
+            {
+                if (!self.peek(1).is(.colon_colon)) return self.fail("expected :: in attribute namespace");
                 const name = self.peek(2);
-                if (name.kind != .identifier) return self.fail("expected an ingot attribute name");
+                if (name.kind != .identifier) return self.fail("expected an attribute name");
                 self.at += 3;
-                if (!std.mem.eql(u8, name.text, "bounds")) return self.fail("unsupported ingot attribute");
-                try self.expect(.l_paren, "expected ( after ingot::bounds");
-                const argument = self.peek(0);
-                if (argument.kind != .number) return self.fail("expected a positive integer in ingot::bounds");
-                const count = std.fmt.parseInt(u32, argument.text, 0) catch
-                    return self.fail("invalid ingot::bounds argument");
-                if (count == 0) return self.fail("ingot::bounds must be positive");
-                self.at += 1;
-                try self.expect(.r_paren, "expected ) after ingot::bounds argument");
-                try self.pending.append(self.arena, .{ .bounds = count });
+                if (std.mem.eql(u8, name.text, "bounds") and std.mem.eql(u8, first.text, "ingot")) {
+                    try self.expect(.l_paren, "expected ( after ingot::bounds");
+                    const argument = self.peek(0);
+                    if (argument.kind != .number) return self.fail("expected a positive integer in ingot::bounds");
+                    const count = std.fmt.parseInt(u32, argument.text, 0) catch
+                        return self.fail("invalid ingot::bounds argument");
+                    if (count == 0) return self.fail("ingot::bounds must be positive");
+                    self.at += 1;
+                    try self.expect(.r_paren, "expected ) after ingot::bounds argument");
+                    try self.pending.append(self.arena, .{ .bounds = count });
+                } else if (std.mem.eql(u8, name.text, "tail") and std.mem.eql(u8, first.text, "ingot")) {
+                    try self.pending.append(self.arena, .{ .tail = true });
+                } else if (std.mem.eql(u8, name.text, "musttail") and std.mem.eql(u8, first.text, "clang")) {
+                    try self.pending.append(self.arena, .{ .tail = true });
+                } else if (std.mem.eql(u8, first.text, "ingot")) {
+                    return self.fail("unsupported ingot attribute");
+                }
             } else {
                 try self.skipAttributeEntry();
             }
@@ -562,6 +571,8 @@ pub const Parser = struct {
                 note.transparent = true;
             } else if (std.mem.eql(u8, name, "weak")) {
                 note.weak = true;
+            } else if (std.mem.eql(u8, name, "musttail") or std.mem.eql(u8, name, "tail")) {
+                note.tail = true;
             } else if (std.mem.eql(u8, name, "packed")) {
                 note.packed_layout = true;
             } else if (std.mem.eql(u8, name, "aligned")) {

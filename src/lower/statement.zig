@@ -234,8 +234,20 @@ pub fn finishDispatch(ctx: *Context, node: u32) Error!void {
 fn returnStatement(ctx: *Context, node: u32) Error!void {
     const function = ctx.function.?;
     const parts = try ctx.children(node);
+    const note = try ctx.note(node);
     var value: ?*c.ig_value = null;
-    if (parts.len > 0) {
+    if (note.tail) {
+        if (parts.len != 1 or ctx.tag(parts[0]) != .call) {
+            return ctx.fail(node, "musttail applies only to returning a function call");
+        }
+        ctx.tail_call = true;
+        defer ctx.tail_call = false;
+        const found = try expression.rvalue(ctx, parts[0]);
+        if (function.result != types.void_type and found.value == null) {
+            return ctx.fail(node, "return without a value");
+        }
+        value = found.value;
+    } else if (parts.len > 0) {
         const found = try expression.rvalue(ctx, parts[0]);
         if (function.result != types.void_type) {
             value = (try expression.convert(ctx, node, found, function.result)).value;

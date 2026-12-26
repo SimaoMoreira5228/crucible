@@ -137,6 +137,7 @@ pub const Context = struct {
     check_overflow: bool = false,
     check_bounds: bool = false,
     check_null: bool = false,
+    tail_call: bool = false,
     tree: *const ast.Ast,
     tokens: []const Token,
     // NOTE: the variables holding the lengths of variable length arrays.

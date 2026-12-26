@@ -201,6 +201,7 @@ fn builtinType(ctx: *const Context, name: []const u8) ?types.Id {
 pub fn attributed(ctx: *Context, node: u32, kind: types.Id) Error!types.Id {
     const note = try ctx.note(node);
     if (note.bounds != 0) return ctx.fail(node, "ingot::bounds applies only to parameters");
+    if (note.tail) return ctx.fail(node, "musttail applies only to return statements");
     if (note.transparent) {
         const found = ctx.types.get(kind);
         if (found.kind != .record or !found.record.?.is_union) return ctx.fail(node, "only a union can be transparent");

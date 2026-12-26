@@ -198,6 +198,18 @@ int main(void) {
     options.flags = 0;
     options.emit = CR_EMIT_OBJECT;
 
+    if ((cr_capabilities() & CR_CAP_MUSTTAIL) == 0) return 37;
+    static const uint8_t musttail_source[] =
+        "long target(long x) { return x + 1; }\n"
+        "long call(long x) { [[ingot::tail]] return target(x); }\n";
+    options.emit = CR_EMIT_IR;
+    if (cr_compile(session, "tail.c", musttail_source, sizeof(musttail_source) - 1, &options, &result) != CR_OK ||
+        result.data == NULL || !has_text(result.data, result.data_len, " tail ")) {
+        return 38;
+    }
+    cr_result_destroy(&result);
+    options.emit = CR_EMIT_OBJECT;
+
     cr_session_destroy(session);
     return 0;
 }

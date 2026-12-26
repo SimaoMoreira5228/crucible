@@ -263,8 +263,10 @@ fn definition(ctx: *Context, node: u32) Error!void {
         result,
     ));
     if (specified.static) try ctx.succeed(node, c.ig_func_set_linkage(emitted, c.IG_LINKAGE_LOCAL));
+    const function_note = try ctx.note(node);
+    if (function_note.tail) return ctx.fail(node, "musttail applies only to return statements");
     const declared_weak = ctx.weak.swapRemove(header.id);
-    if (declared_weak or (try ctx.note(node)).weak) try ctx.succeed(node, c.ig_func_set_linkage(emitted, c.IG_LINKAGE_WEAK));
+    if (declared_weak or function_note.weak) try ctx.succeed(node, c.ig_func_set_linkage(emitted, c.IG_LINKAGE_WEAK));
     for (signature.parameters, 0..) |kind, index| {
         if (!ctx.isRecord(kind)) continue;
         const layout = try record.layout(ctx, node, kind);

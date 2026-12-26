@@ -30,9 +30,31 @@ fn item(p: *Parser) Error!void {
     if (!is_label and declaration.startsType(p, 0)) {
         // NOTE: an attribute alone is a statement, as `__attribute__((fallthrough));`.
         const before = p.at;
+        const before_notes = p.noted();
         try p.skipAttributes();
-        if (p.is(.semicolon)) return statement(p);
+        const statement_keyword = if (p.keyword(0)) |keyword| switch (keyword) {
+            .@"if",
+            .@"switch",
+            .@"while",
+            .do,
+            .@"for",
+            .goto,
+            .@"continue",
+            .@"break",
+            .@"return",
+            .case,
+            .default,
+            .@"asm",
+            => true,
+            else => false,
+        } else false;
+        if (p.is(.semicolon) or p.is(.l_brace) or statement_keyword) {
+            p.at = before;
+            p.pending.items.len = before_notes;
+            return statement(p);
+        }
         p.at = before;
+        p.pending.items.len = before_notes;
         return declaration.declaration(p, false);
     }
     try statement(p);
@@ -47,7 +69,9 @@ fn parenthesized(p: *Parser) Error!void {
 pub fn statement(p: *Parser) Error!void {
     try p.deeper();
     defer p.depth -= 1;
+    const notes = p.noted();
     try p.skipAttributes();
+    defer p.pending.items.len = notes;
     const token = p.at;
     const start = p.mark();
     if (p.is(.l_brace)) return compound(p);
@@ -58,8 +82,14 @@ pub fn statement(p: *Parser) Error!void {
         return p.add(.label, token, start);
     }
 
-    const keyword = p.keyword(0) orelse return expressionStatement(p);
-    switch (keyword) {
+    const keyword = p.keyword(0);
+    if (keyword == null or keyword.? != .@"return") {
+        for (p.pending.items[notes..]) |note| {
+            if (note.tail) return p.fail("musttail applies only to return statements");
+        }
+    }
+    if (keyword == null) return expressionStatement(p);
+    switch (keyword.?) {
         .@"if" => {
             p.at += 1;
             try parenthesized(p);
@@ -104,6 +134,7 @@ pub fn statement(p: *Parser) Error!void {
             if (!p.is(.semicolon)) try expression.comma(p);
             try p.expect(.semicolon, "expected ;");
             try p.add(.@"return", token, start);
+            try p.annotate(notes, false);
         },
         .case => {
             p.at += 1;
