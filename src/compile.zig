@@ -47,11 +47,20 @@ pub const Result = union(enum) {
 };
 
 fn failure(arena: std.mem.Allocator, path: []const u8, line: u32, message: []const u8) !Result {
-    return .{ .failed = .{
+    return .{ .failed = try makeDiagnostic(arena, path, line, message) };
+}
+
+fn makeDiagnostic(
+    arena: std.mem.Allocator,
+    path: []const u8,
+    line: u32,
+    message: []const u8,
+) !Diagnostic {
+    return .{
         .path = if (path.len > 0) try arena.dupe(u8, path) else "",
         .line = line,
         .message = if (message.len > 0) try arena.dupe(u8, message) else "",
-    } };
+    };
 }
 
 fn copyProbes(
@@ -243,7 +252,16 @@ fn containsString(items: []const []const u8, wanted: []const u8) bool {
     return false;
 }
 
-fn compilePass(
+const Lowered = union(enum) {
+    failed: Diagnostic,
+    preprocessed: []const u8,
+    ready: struct {
+        context: *c.ig_context,
+        module: *c.ig_module,
+    },
+};
+
+fn prepare(
     gpa: std.mem.Allocator,
     arena: std.mem.Allocator,
     io: std.Io,
@@ -251,7 +269,7 @@ fn compilePass(
     source: []const u8,
     preprocessor_options: Options,
     settings: Settings,
-) !Result {
+) !Lowered {
     var frontend_state = std.heap.ArenaAllocator.init(gpa);
     defer frontend_state.deinit();
     const frontend = frontend_state.allocator();
@@ -262,16 +280,16 @@ fn compilePass(
     var pp = try Preprocessor.init(gpa, frontend, io, supported);
     defer pp.deinit();
     var tokens: std.ArrayList(Token) = .empty;
-    pp.start(path, source) catch return try failure(arena, "", 0, "cannot read the source");
+    pp.start(path, source) catch return .{ .failed = try makeDiagnostic(arena, "", 0, "cannot read the source") };
     while (true) {
         const token = pp.next() catch {
             try copyWarnings(arena, settings.warnings, pp.warnings.items);
-            return try failure(
+            return .{ .failed = try makeDiagnostic(
                 arena,
                 pp.diagnostic.path,
                 pp.diagnostic.line,
                 pp.diagnostic.message,
-            );
+            ) };
         };
         if (token.kind == .end) break;
         try tokens.append(frontend, token);
@@ -292,12 +310,12 @@ fn compilePass(
     if (settings.emit == .preprocessed) {
         var text: std.Io.Writer.Allocating = .init(arena);
         try print.write(&text.writer, &pp, tokens.items);
-        return .{ .object = text.written() };
+        return .{ .preprocessed = text.written() };
     }
     var packing: std.ArrayList(pack.Change) = .empty;
     if (try pack.changes(frontend, &pp, &packing)) |bad| {
         const name = if (bad.file < pp.file_names.items.len) pp.file_names.items[bad.file] else "";
-        return try failure(arena, name, bad.line, "unsupported #pragma pack");
+        return .{ .failed = try makeDiagnostic(arena, name, bad.line, "unsupported #pragma pack") };
     }
     var parser = try Parser.init(gpa, frontend, &pp.identifiers, tokens.items);
     parser.capsule_cache = settings.semantic_cache;
@@ -309,15 +327,16 @@ fn compilePass(
             }
         }
     }
-    const tree = parser.parse() catch return try failure(
+    const tree = parser.parse() catch return .{ .failed = try makeDiagnostic(
         arena,
         if (parser.diagnostic.file < pp.file_names.items.len) pp.file_names.items[parser.diagnostic.file] else "",
         parser.diagnostic.line,
         parser.diagnostic.message,
-    );
+    ) };
 
     const ig = c.ig_context_new() orelse return error.OutOfMemory;
-    defer c.ig_context_free(ig);
+    var keep_context = false;
+    defer if (!keep_context) c.ig_context_free(ig);
     var body_scratch: std.heap.ArenaAllocator = .init(gpa);
     defer body_scratch.deinit();
     var lowering = context.Context{
@@ -338,40 +357,132 @@ fn compilePass(
     if (try module.hasDeferred(&lowering)) {
         if (try validateDeferred(gpa, arena, &lowering)) |diagnostic| {
             const name = if (diagnostic.file < pp.file_names.items.len) pp.file_names.items[diagnostic.file] else "";
-            return try failure(arena, name, diagnostic.line, diagnostic.message);
+            return .{ .failed = try makeDiagnostic(arena, name, diagnostic.line, diagnostic.message) };
         }
     }
     module.translationUnit(&lowering) catch |err| switch (err) {
         error.CompileFailed => {
             const diagnostic = lowering.diagnostic;
             const name = if (diagnostic.file < pp.file_names.items.len) pp.file_names.items[diagnostic.file] else "";
-            return try failure(arena, name, diagnostic.line, diagnostic.message);
+            return .{ .failed = try makeDiagnostic(arena, name, diagnostic.line, diagnostic.message) };
         },
         else => return err,
     };
 
     const verified = c.ig_module_verify(lowering.module);
-    if (verified != c.IG_OK) return internal(arena, "the lowered module does not verify", verified);
+    if (verified != c.IG_OK) {
+        return .{ .failed = try internalDiagnostic(arena, "the lowered module does not verify", verified) };
+    }
 
     frontend_state.deinit();
     frontend_state = .init(gpa);
+    keep_context = true;
+    return .{ .ready = .{ .context = ig, .module = lowering.module } };
+}
 
-    var data: [*c]u8 = null;
-    var size: usize = 0;
-    if (settings.emit == .ir) {
-        if (c.ig_module_print(lowering.module, &data, &size) != c.IG_OK) return error.OutOfMemory;
-        defer c.ig_free(data);
-        return .{ .object = try arena.dupe(u8, data[0..size]) };
+fn compilePass(
+    gpa: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    io: std.Io,
+    path: []const u8,
+    source: []const u8,
+    preprocessor_options: Options,
+    settings: Settings,
+) !Result {
+    const lowered = try prepare(gpa, arena, io, path, source, preprocessor_options, settings);
+    switch (lowered) {
+        .failed => |diagnostic| return .{ .failed = diagnostic },
+        .preprocessed => |bytes| return .{ .object = bytes },
+        .ready => |unit| {
+            defer c.ig_context_free(unit.context);
+            var data: [*c]u8 = null;
+            var size: usize = 0;
+            if (settings.emit == .ir) {
+                if (c.ig_module_print(unit.module, &data, &size) != c.IG_OK) return error.OutOfMemory;
+                defer c.ig_free(data);
+                return .{ .object = try arena.dupe(u8, data[0..size]) };
+            }
+            const target = c.ig_target_host(unit.context) orelse return .{ .failed = .{
+                .message = "unsupported host",
+            } };
+            var options = std.mem.zeroes(c.ig_options);
+            options.opt_level = settings.optimization;
+            options.pic = @intFromBool(settings.pic);
+            options.debug_info = @intFromBool(settings.debug);
+            const generated = c.ig_compile_object_mem(unit.module, target, &options, &data, &size);
+            if (generated != c.IG_OK) {
+                return .{ .failed = try internalDiagnostic(arena, "code generation failed", generated) };
+            }
+            defer c.ig_free(data);
+            return .{ .object = try arena.dupe(u8, data[0..size]) };
+        },
     }
-    const target = c.ig_target_host(ig) orelse return .{ .failed = .{ .message = "unsupported host" } };
-    var options = std.mem.zeroes(c.ig_options);
-    options.opt_level = settings.optimization;
-    options.pic = @intFromBool(settings.pic);
-    options.debug_info = @intFromBool(settings.debug);
-    const generated = c.ig_compile_object_mem(lowering.module, target, &options, &data, &size);
-    if (generated != c.IG_OK) return internal(arena, "code generation failed", generated);
-    defer c.ig_free(data);
-    return .{ .object = try arena.dupe(u8, data[0..size]) };
+}
+
+pub const Jit = struct {
+    allocator: std.mem.Allocator,
+    context: *c.ig_context,
+    jit: *c.ig_jit,
+
+    pub fn deinit(self: *Jit) void {
+        c.ig_jit_free(self.jit);
+        c.ig_context_free(self.context);
+        self.allocator.destroy(self);
+    }
+
+    pub fn lookup(self: *Jit, name: [:0]const u8) ?*anyopaque {
+        return c.ig_jit_lookup(self.jit, name.ptr);
+    }
+};
+
+pub const JitResult = union(enum) {
+    jit: *Jit,
+    failed: Diagnostic,
+};
+
+pub fn compileJit(
+    gpa: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    io: std.Io,
+    path: []const u8,
+    source: []const u8,
+    preprocessor_options: Options,
+    settings_input: Settings,
+) !JitResult {
+    var settings = settings_input;
+    settings.emit = .object;
+    const lowered = try prepare(gpa, arena, io, path, source, preprocessor_options, settings);
+    switch (lowered) {
+        .failed => |diagnostic| return .{ .failed = diagnostic },
+        .preprocessed => unreachable,
+        .ready => |unit| {
+            var keep_context = false;
+            defer if (!keep_context) c.ig_context_free(unit.context);
+            const target = c.ig_target_host(unit.context) orelse return .{ .failed = .{
+                .message = "unsupported host",
+            } };
+            const jit = c.ig_jit_new(unit.context, target) orelse return error.OutOfMemory;
+            var added = false;
+            defer if (!added) c.ig_jit_free(jit);
+            var options = std.mem.zeroes(c.ig_options);
+            options.opt_level = settings.optimization;
+            options.pic = @intFromBool(settings.pic);
+            options.debug_info = @intFromBool(settings.debug);
+            const status = c.ig_jit_add_module(jit, unit.module, &options);
+            if (status != c.IG_OK) {
+                return .{ .failed = try internalDiagnostic(arena, "JIT compilation failed", status) };
+            }
+            added = true;
+            const handle = try gpa.create(Jit);
+            handle.* = .{
+                .allocator = gpa,
+                .context = unit.context,
+                .jit = jit,
+            };
+            keep_context = true;
+            return .{ .jit = handle };
+        },
+    }
 }
 
 fn validateDeferred(
@@ -422,10 +533,10 @@ fn addFiles(arena: std.mem.Allocator, target: *c.ig_module, path: []const u8, na
     return numbers;
 }
 
-fn internal(arena: std.mem.Allocator, what: []const u8, status: c.ig_status) !Result {
+fn internalDiagnostic(arena: std.mem.Allocator, what: []const u8, status: c.ig_status) !Diagnostic {
     const reason = std.mem.span(c.ig_status_string(status));
     const message = try std.fmt.allocPrint(arena, "internal error: {s}: {s}", .{ what, reason });
-    return .{ .failed = .{ .message = message } };
+    return .{ .message = message };
 }
 
 // NOTE: the x86-64 `va_list`, an array of one record so that it is passed by address.

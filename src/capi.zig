@@ -4,6 +4,7 @@ const crucible = @import("crucible");
 const abi_version: u32 = 2;
 
 const Session = opaque {};
+const Jit = opaque {};
 
 const SessionState = struct {
     threaded_io: std.Io.Threaded = .init_single_threaded,
@@ -41,6 +42,78 @@ const Result = extern struct {
     warnings: ?[*]Warning,
     warning_count: usize,
 };
+
+const Request = struct {
+    settings: crucible.Settings,
+    preprocessor_options: crucible.Options,
+};
+
+const RequestStatus = union(enum) {
+    ok: Request,
+    failed: Status,
+};
+
+fn parseRequest(arena: std.mem.Allocator, options: ?*const Options) error{OutOfMemory}!RequestStatus {
+    var request = Request{
+        .settings = .{},
+        .preprocessor_options = .{},
+    };
+    if (options) |provided| {
+        if (provided.struct_size < @sizeOf(Options) or provided.abi_version != abi_version) {
+            return .{ .failed = .invalid_argument };
+        }
+        if (provided.optimization > 3 or provided.emit > 2 or provided.flags & ~@as(u16, 3) != 0) {
+            return .{ .failed = .invalid_argument };
+        }
+        request.settings.optimization = provided.optimization;
+        request.settings.emit = @fromBackingInt(@intCast(provided.emit));
+        request.settings.pic = provided.flags & 1 != 0;
+        request.settings.debug = provided.flags & 2 != 0;
+        if (provided.include_dir_count > 0) {
+            const dirs = provided.include_dirs orelse return .{ .failed = .invalid_argument };
+            const copied = arena.alloc([]const u8, provided.include_dir_count) catch return error.OutOfMemory;
+            for (copied, 0..) |*directory, index| {
+                const item = dirs[index] orelse return .{ .failed = .invalid_argument };
+                directory.* = std.mem.span(item);
+            }
+            request.preprocessor_options.directories = copied;
+        }
+    }
+    return .{ .ok = request };
+}
+
+fn emptyResult() Result {
+    return .{
+        .data = null,
+        .data_len = 0,
+        .diagnostic_path = null,
+        .diagnostic_line = 0,
+        .diagnostic_message = null,
+        .warnings = null,
+        .warning_count = 0,
+    };
+}
+
+fn setFailure(output: *Result, diagnostic: crucible.Diagnostic) Status {
+    const diagnostic_path = std.fmt.allocPrintSentinel(
+        std.heap.c_allocator,
+        "{s}",
+        .{diagnostic.path},
+        0,
+    ) catch {
+        destroyResult(output);
+        return .out_of_memory;
+    };
+    const message = std.fmt.allocPrintSentinel(std.heap.c_allocator, "{s}", .{diagnostic.message}, 0) catch {
+        freeCString(diagnostic_path.ptr);
+        destroyResult(output);
+        return .out_of_memory;
+    };
+    output.diagnostic_path = diagnostic_path;
+    output.diagnostic_line = diagnostic.line;
+    output.diagnostic_message = message;
+    return .compile_error;
+}
 
 fn freeCString(text: [*:0]u8) void {
     const bytes = std.mem.span(text);
@@ -118,15 +191,7 @@ export fn cr_compile(
     output: ?*Result,
 ) callconv(.c) Status {
     const result = output orelse return .invalid_argument;
-    result.* = .{
-        .data = null,
-        .data_len = 0,
-        .diagnostic_path = null,
-        .diagnostic_line = 0,
-        .diagnostic_message = null,
-        .warnings = null,
-        .warning_count = 0,
-    };
+    result.* = emptyResult();
     const handle = session orelse return .invalid_argument;
     const source_path = path orelse return .invalid_argument;
     if (source_len > 0 and source == null) return .invalid_argument;
@@ -135,31 +200,12 @@ export fn cr_compile(
     defer arena.deinit();
     const arena_allocator = arena.allocator();
     var warnings: std.ArrayList(crucible.Warning) = .empty;
-    var settings = crucible.Settings{ .warnings = &warnings };
-    var preprocessor_options = crucible.Options{};
-    if (options) |provided| {
-        if (provided.struct_size < @sizeOf(Options) or provided.abi_version != abi_version) {
-            return .invalid_argument;
-        }
-        if (provided.optimization > 3 or provided.emit > 2 or provided.flags & ~@as(u16, 3) != 0) {
-            return .invalid_argument;
-        }
-        settings.optimization = provided.optimization;
-        settings.emit = @fromBackingInt(@intCast(provided.emit));
-        settings.pic = provided.flags & 1 != 0;
-        settings.debug = provided.flags & 2 != 0;
-        if (provided.include_dir_count > 0) {
-            const dirs = provided.include_dirs orelse return .invalid_argument;
-            const copied = arena_allocator.alloc([]const u8, provided.include_dir_count) catch {
-                return .out_of_memory;
-            };
-            for (copied, 0..) |*directory, index| {
-                const item = dirs[index] orelse return .invalid_argument;
-                directory.* = std.mem.span(item);
-            }
-            preprocessor_options.directories = copied;
-        }
-    }
+    const parsed = parseRequest(arena_allocator, options) catch return .out_of_memory;
+    var request = switch (parsed) {
+        .ok => |value| value,
+        .failed => |status| return status,
+    };
+    request.settings.warnings = &warnings;
 
     const state = sessionState(handle);
     const input = if (source) |bytes| bytes[0..source_len] else "";
@@ -169,8 +215,8 @@ export fn cr_compile(
         state.threaded_io.io(),
         std.mem.span(source_path),
         input,
-        preprocessor_options,
-        settings,
+        request.preprocessor_options,
+        request.settings,
     ) catch return .out_of_memory;
     copyWarnings(warnings.items, result) catch return .out_of_memory;
 
@@ -184,27 +230,72 @@ export fn cr_compile(
             result.data_len = owned.len;
             return .ok;
         },
-        .failed => |diagnostic| {
-            const diagnostic_path = std.fmt.allocPrintSentinel(
-                std.heap.c_allocator,
-                "{s}",
-                .{diagnostic.path},
-                0,
-            ) catch {
-                destroyResult(result);
-                return .out_of_memory;
-            };
-            const message = std.fmt.allocPrintSentinel(std.heap.c_allocator, "{s}", .{diagnostic.message}, 0) catch {
-                freeCString(diagnostic_path.ptr);
-                destroyResult(result);
-                return .out_of_memory;
-            };
-            result.diagnostic_path = diagnostic_path;
-            result.diagnostic_line = diagnostic.line;
-            result.diagnostic_message = message;
-            return .compile_error;
-        },
+        .failed => |diagnostic| return setFailure(result, diagnostic),
     }
+}
+
+export fn cr_jit_compile(
+    session: ?*Session,
+    path: ?[*:0]const u8,
+    source: ?[*]const u8,
+    source_len: usize,
+    options: ?*const Options,
+    output: ?*Result,
+    jit_output: ?*?*Jit,
+) callconv(.c) Status {
+    const result = output orelse return .invalid_argument;
+    result.* = emptyResult();
+    const jit_slot = jit_output orelse return .invalid_argument;
+    jit_slot.* = null;
+    const handle = session orelse return .invalid_argument;
+    const source_path = path orelse return .invalid_argument;
+    if (source_len > 0 and source == null) return .invalid_argument;
+
+    var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer arena.deinit();
+    const arena_allocator = arena.allocator();
+    var warnings: std.ArrayList(crucible.Warning) = .empty;
+    const parsed = parseRequest(arena_allocator, options) catch return .out_of_memory;
+    var request = switch (parsed) {
+        .ok => |value| value,
+        .failed => |status| return status,
+    };
+    if (request.settings.emit != .object) return .invalid_argument;
+    request.settings.warnings = &warnings;
+
+    const state = sessionState(handle);
+    const input = if (source) |bytes| bytes[0..source_len] else "";
+    const compiled = crucible.compileJit(
+        std.heap.c_allocator,
+        arena_allocator,
+        state.threaded_io.io(),
+        std.mem.span(source_path),
+        input,
+        request.preprocessor_options,
+        request.settings,
+    ) catch return .out_of_memory;
+    copyWarnings(warnings.items, result) catch return .out_of_memory;
+    switch (compiled) {
+        .jit => |jit| {
+            jit_slot.* = @ptrCast(jit);
+            return .ok;
+        },
+        .failed => |diagnostic| return setFailure(result, diagnostic),
+    }
+}
+
+export fn cr_jit_lookup(jit: ?*Jit, name: ?[*:0]const u8) callconv(.c) ?*anyopaque {
+    const handle = jit orelse return null;
+    const text = name orelse return null;
+    const implementation: *crucible.Jit = @ptrCast(@alignCast(handle));
+    const symbol: [:0]const u8 = std.mem.span(text);
+    return implementation.lookup(symbol);
+}
+
+export fn cr_jit_destroy(jit: ?*Jit) callconv(.c) void {
+    const handle = jit orelse return;
+    const implementation: *crucible.Jit = @ptrCast(@alignCast(handle));
+    implementation.deinit();
 }
 
 fn sessionState(session: *Session) *SessionState {

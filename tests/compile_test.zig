@@ -570,3 +570,78 @@ test "capsule verification reports mismatched replay output" {
     }
     try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 1, .misses = 1, .entries = 1 }, cache.stats());
 }
+
+test "JIT compilation exposes native code and diagnostics" {
+    const source =
+        \\int answer(void) { return 42; }
+        \\int add(int a, int b) { return a + b; }
+    ;
+    for ([_]u8{ 0, 2 }) |optimization| {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        var warnings: std.ArrayList(crucible.Warning) = .empty;
+        const result = try crucible.compileJit(
+            gpa,
+            arena.allocator(),
+            std.testing.io,
+            "jit.c",
+            source,
+            .{},
+            .{ .optimization = optimization, .warnings = &warnings },
+        );
+        const jit = switch (result) {
+            .jit => |handle| handle,
+            .failed => return error.TestUnexpectedResult,
+        };
+        defer jit.deinit();
+        try std.testing.expectEqual(@as(usize, 0), warnings.items.len);
+
+        const answer_address = jit.lookup("answer") orelse return error.TestUnexpectedResult;
+        const answer: *const fn () callconv(.c) i32 = @ptrCast(@alignCast(answer_address));
+        try std.testing.expectEqual(@as(i32, 42), answer());
+
+        const add_address = jit.lookup("add") orelse return error.TestUnexpectedResult;
+        const add: *const fn (i32, i32) callconv(.c) i32 = @ptrCast(@alignCast(add_address));
+        try std.testing.expectEqual(@as(i32, 42), add(20, 22));
+        try std.testing.expectEqual(@as(i32, 0), add(-10, 10));
+        try std.testing.expect(jit.lookup("missing") == null);
+    }
+
+    var failed_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer failed_arena.deinit();
+    const failed = try crucible.compileJit(
+        gpa,
+        failed_arena.allocator(),
+        std.testing.io,
+        "bad_jit.c",
+        "int bad(void) { return missing; }\n",
+        .{},
+        .{},
+    );
+    switch (failed) {
+        .jit => return error.TestUnexpectedResult,
+        .failed => |diagnostic| {
+            try std.testing.expect(std.mem.indexOf(u8, diagnostic.message, "missing is not declared") != null);
+        },
+    }
+
+    var warned_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer warned_arena.deinit();
+    var warned: std.ArrayList(crucible.Warning) = .empty;
+    const warned_result = try crucible.compileJit(
+        gpa,
+        warned_arena.allocator(),
+        std.testing.io,
+        "warn_jit.c",
+        "#warning \"jit warning\"\nint answer(void) { return 1; }\n",
+        .{},
+        .{ .warnings = &warned },
+    );
+    const warned_jit = switch (warned_result) {
+        .jit => |handle| handle,
+        .failed => return error.TestUnexpectedResult,
+    };
+    defer warned_jit.deinit();
+    try std.testing.expectEqual(@as(usize, 1), warned.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, warned.items[0].message, "#warning") != null);
+}

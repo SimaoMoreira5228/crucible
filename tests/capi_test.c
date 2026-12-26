@@ -55,6 +55,54 @@ int main(void) {
     if (cr_compile(session, "api.c", source, sizeof(source) - 1, &options, &result) != CR_INVALID_ARGUMENT) {
         return 8;
     }
+
+    options.include_dirs = NULL;
+    options.include_dir_count = 0;
+    static const uint8_t jit_source[] =
+        "int add(int a, int b) { return a + b; }\n"
+        "int answer(void) { return 42; }\n";
+    cr_jit *jit = NULL;
+    if (cr_jit_compile(session, "jit.c", jit_source, sizeof(jit_source) - 1, &options, &result, &jit) != CR_OK ||
+        jit == NULL) {
+        return 16;
+    }
+    if (result.data != NULL || result.data_len != 0) return 17;
+    int (*add)(int, int) = (int (*)(int, int))cr_jit_lookup(jit, "add");
+    int (*answer)(void) = (int (*)(void))cr_jit_lookup(jit, "answer");
+    if (add == NULL || answer == NULL || add(20, 22) != 42 || answer() != 42) return 18;
+    if (cr_jit_lookup(jit, "missing") != NULL) return 19;
+    if (cr_jit_lookup(NULL, "add") != NULL) return 20;
+    cr_jit_destroy(jit);
+    cr_jit_destroy(NULL);
+
+    jit = (cr_jit *)1;
+    if (cr_jit_compile(session, "bad_jit.c", bad_source, sizeof(bad_source) - 1, &options, &result, &jit) !=
+            CR_COMPILE_ERROR ||
+        jit != NULL || result.diagnostic_message == NULL) {
+        return 21;
+    }
+    cr_result_destroy(&result);
+
+    options.emit = CR_EMIT_PREPROCESSED;
+    if (cr_jit_compile(session, "jit.c", jit_source, sizeof(jit_source) - 1, &options, &result, &jit) !=
+        CR_INVALID_ARGUMENT) {
+        return 22;
+    }
+    options.emit = CR_EMIT_OBJECT;
+
+    static const uint8_t jit_warning_source[] =
+        "#warning \"jit warning\"\nint answer(void) { return 1; }\n";
+    if (cr_jit_compile(session, "warn_jit.c", jit_warning_source, sizeof(jit_warning_source) - 1, &options,
+            &result, &jit) != CR_OK ||
+        jit == NULL || result.warning_count != 1) {
+        return 23;
+    }
+    int (*warned_answer)(void) = (int (*)(void))cr_jit_lookup(jit, "answer");
+    if (warned_answer == NULL || warned_answer() != 1) return 24;
+    cr_jit_destroy(jit);
+    jit = NULL;
+    cr_result_destroy(&result);
+
     cr_session_destroy(session);
     return 0;
 }

@@ -37,6 +37,7 @@ typedef struct cr_options {
 } cr_options;
 
 typedef struct cr_session cr_session;
+typedef struct cr_jit cr_jit;
 
 typedef struct cr_warning {
     char *path;
@@ -66,6 +67,20 @@ cr_status cr_compile(
     size_t source_len,
     const cr_options *options,
     cr_result *output);
+
+cr_status cr_jit_compile(
+    cr_session *session,
+    const char *path,
+    const uint8_t *source,
+    size_t source_len,
+    const cr_options *options,
+    cr_result *result,
+    cr_jit **output);
+
+/* Looked up addresses remain valid until the JIT is destroyed; missing names return NULL. */
+void *cr_jit_lookup(cr_jit *jit, const char *name);
+
+void cr_jit_destroy(cr_jit *jit);
 
 void cr_session_destroy(cr_session *session);
 
