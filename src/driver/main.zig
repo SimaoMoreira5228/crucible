@@ -4,6 +4,8 @@ const Arguments = @import("arguments.zig").Arguments;
 const toolchain = @import("toolchain.zig");
 const dependencies = @import("dependencies.zig");
 const project = @import("project.zig");
+const sdk = @import("sdk.zig");
+const sdk_image = @import("sdk_image");
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
@@ -13,6 +15,14 @@ pub fn main(init: std.process.Init) !void {
     if (words.len >= 2 and std.mem.eql(u8, words[1], "project")) {
         const ok = project.run(init.gpa, init.io, arena, words[2..]) catch |err| {
             std.debug.print("crucible: project build failed: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        if (!ok) std.process.exit(1);
+        return;
+    }
+    if (words.len >= 2 and std.mem.eql(u8, words[1], "sdk")) {
+        const ok = sdk.run(init.gpa, init.io, arena, words[2..]) catch |err| {
+            std.debug.print("crucible: sdk image build failed: {s}\n", .{@errorName(err)});
             std.process.exit(1);
         };
         if (!ok) std.process.exit(1);
@@ -42,12 +52,14 @@ pub fn main(init: std.process.Init) !void {
                 "  -jN, --jobs=N      compile up to N translation units at once\n" ++
                 "  --capsule-cache=DIR store validated preprocessing capsules on disk\n" ++
                 "  --semantic-cache-dir=DIR store validated semantic capsules on disk\n" ++
+                "  --sdk-image=DIR    load a validated immutable header capsule image\n" ++
                 "  --no-lexical-cache disable shared raw-token caching\n" ++
                 "  --no-capsule-cache disable shared preprocessing capsules\n" ++
                 "  --no-semantic-cache disable shared semantic declaration capsules\n" ++
                 "  --verify-capsules  compare capsule replays against clean preprocessing\n" ++
                 "  -v, --verbose      show compiler and linker actions\n" ++
                 "  crucible project build <compile_commands.json> --link-plan <link.json>\n" ++
+                "  crucible sdk build --sysroot DIR --target ARCH --output IMAGE\n" ++
                 "  --version          show version\n",
         );
         return;
@@ -69,11 +81,44 @@ pub fn main(init: std.process.Init) !void {
     const system = try toolchain.Toolchain.detect(arena, init.io, arguments.verbose);
     var lexical_cache = crucible.LexicalCache.init(init.gpa, init.io);
     defer lexical_cache.deinit();
-    var capsule_cache = if (arguments.capsule_cache and arguments.capsule_cache_dir != null)
-        try crucible.CapsuleCache.initPersistent(init.gpa, init.io, arguments.capsule_cache_dir.?)
-    else
-        crucible.CapsuleCache.init(init.gpa, init.io);
-    defer capsule_cache.deinit();
+    const loaded_image = if (arguments.sdk_image) |image_path| blk: {
+        const cwd = try std.process.currentPathAlloc(init.io, arena);
+        const resolved = if (std.fs.path.isAbsolute(image_path))
+            try std.fs.path.resolveAlloc(arena, &.{image_path})
+        else
+            try std.fs.path.resolveAlloc(arena, &.{ cwd, image_path });
+        const loaded = try sdk_image.load(
+            arena,
+            init.io,
+            resolved,
+            sdk_image.hostTarget(),
+            system.predefines,
+        );
+        if (arguments.verbose) {
+            if (loaded) |image| {
+                std.debug.print(
+                    "crucible: sdk image loaded: headers={d} capsules={d}\n",
+                    .{ image.headers, image.capsules },
+                );
+            } else {
+                std.debug.print("crucible: sdk image unavailable; falling back to ordinary compilation\n", .{});
+            }
+        }
+        break :blk loaded;
+    } else null;
+    var capsule_cache: crucible.CapsuleCache = undefined;
+    var capsule_cache_ready = false;
+    defer if (capsule_cache_ready) capsule_cache.deinit();
+    if (loaded_image != null and arguments.capsule_cache) {
+        capsule_cache = try crucible.CapsuleCache.initReadOnly(init.gpa, init.io, loaded_image.?.capsule_dir);
+        capsule_cache_ready = true;
+    } else if (arguments.capsule_cache and arguments.capsule_cache_dir != null) {
+        capsule_cache = try crucible.CapsuleCache.initPersistent(init.gpa, init.io, arguments.capsule_cache_dir.?);
+        capsule_cache_ready = true;
+    } else {
+        capsule_cache = crucible.CapsuleCache.init(init.gpa, init.io);
+        capsule_cache_ready = true;
+    }
     var semantic_cache = if (arguments.semantic_cache and arguments.semantic_cache_dir != null)
         try crucible.SemanticCache.initPersistent(init.gpa, init.io, arguments.semantic_cache_dir.?)
     else

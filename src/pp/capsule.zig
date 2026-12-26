@@ -77,6 +77,7 @@ pub const Cache = struct {
     io: std.Io,
     arena: std.heap.ArenaAllocator,
     directory: ?[]const u8 = null,
+    read_only: bool = false,
     entries: std.AutoHashMapUnmanaged(ContentId, std.ArrayListUnmanaged(*Capsule)) = .empty,
     mutex: std.Io.Mutex = .init,
     hits: usize = 0,
@@ -99,6 +100,14 @@ pub const Cache = struct {
         errdefer cache.deinit();
         cache.directory = try gpa.dupe(u8, directory);
         std.Io.Dir.cwd().createDirPath(io, directory) catch {};
+        return cache;
+    }
+
+    pub fn initReadOnly(gpa: std.mem.Allocator, io: std.Io, directory: []const u8) !Cache {
+        var cache = init(gpa, io);
+        errdefer cache.deinit();
+        cache.directory = try gpa.dupe(u8, directory);
+        cache.read_only = true;
         return cache;
     }
 
@@ -159,7 +168,7 @@ pub const Cache = struct {
         if (!entry.found_existing) entry.value_ptr.* = .empty;
         try entry.value_ptr.append(self.gpa, capsule);
         self.misses += 1;
-        self.persistLocked(id) catch {};
+        if (!self.read_only) self.persistLocked(id) catch {};
     }
 
     pub fn recordHit(self: *Cache) void {
@@ -346,7 +355,7 @@ fn allowedDirective(name: []const u8) bool {
 const store_magic = "IGCP";
 const store_version: u16 = 1;
 const store_header_len = 74;
-const max_store_bytes = 8 * 1024 * 1024;
+pub const max_store_bytes = 8 * 1024 * 1024;
 const max_candidates = 64;
 const max_events = 250_000;
 

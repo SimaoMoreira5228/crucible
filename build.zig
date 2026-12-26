@@ -21,6 +21,13 @@ pub fn build(b: *std.Build) void {
     crucible_mod.addImport("ingot", ingot_header.createModule());
     crucible_mod.addObjectFile(b.graph.cwdRelativePath(library_path));
 
+    const sdk_image_mod = b.createModule(.{
+        .root_source_file = b.path("src/sdk/image.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    sdk_image_mod.addImport("crucible", crucible_mod);
     const driver_mod = b.createModule(.{
         .root_source_file = b.path("src/driver/main.zig"),
         .target = target,
@@ -28,6 +35,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     driver_mod.addImport("crucible", crucible_mod);
+    driver_mod.addImport("sdk_image", sdk_image_mod);
     const driver = b.addExecutable(.{
         .name = "crucible",
         .root_module = driver_mod,
@@ -88,6 +96,7 @@ pub fn build(b: *std.Build) void {
         "tests/arguments_test.zig",
         "tests/semantic_capsule_test.zig",
         "tests/persistent_semantic_test.zig",
+        "tests/sdk_image_test.zig",
         "tests/project_test.zig",
     }) |path| {
         const test_mod = b.createModule(.{
@@ -99,6 +108,7 @@ pub fn build(b: *std.Build) void {
         test_mod.addImport("crucible", crucible_mod);
         test_mod.addImport("arguments", arguments_mod);
         test_mod.addImport("project", project_mod);
+        test_mod.addImport("sdk_image", sdk_image_mod);
         const tests = b.addTest(.{ .root_module = test_mod });
         test_step.dependOn(&b.addRunArtifact(tests).step);
     }
