@@ -3,6 +3,7 @@ const crucible = @import("crucible");
 const toolchain = @import("toolchain.zig");
 const dependencies = @import("dependencies.zig");
 const manifest = @import("manifest.zig");
+const sdk_image = @import("sdk_image");
 
 pub const Session = @import("session.zig");
 
@@ -17,6 +18,7 @@ const ProjectOptions = struct {
     capsule_cache_dir: ?[]const u8 = null,
     semantic_cache: bool = true,
     semantic_cache_dir: ?[]const u8 = null,
+    sdk_image: ?[]const u8 = null,
     session_dir: ?[]const u8 = null,
 };
 
@@ -45,23 +47,60 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, arena: std.mem.Allocator, args: [
     const commands_path = try manifest.resolvePath(arena, cwd, project.commands);
     const link_path = try manifest.resolvePath(arena, cwd, project.link_plan);
 
-    var lexical_cache = crucible.LexicalCache.init(gpa, io);
-    defer lexical_cache.deinit();
-    var capsule_cache = if (project.capsule_cache and project.capsule_cache_dir != null)
-        try crucible.CapsuleCache.initPersistent(gpa, io, project.capsule_cache_dir.?)
-    else
-        crucible.CapsuleCache.init(gpa, io);
-    defer capsule_cache.deinit();
-    var semantic_cache = if (project.semantic_cache and project.semantic_cache_dir != null)
-        try crucible.SemanticCache.initPersistent(gpa, io, project.semantic_cache_dir.?)
-    else
-        crucible.SemanticCache.init(gpa, io);
-    defer semantic_cache.deinit();
-
     const system = toolchain.Toolchain.detect(arena, io, project.verbose) catch |err| {
         manifest.report("cannot detect the system compiler: {s}", .{@errorName(err)});
         return false;
     };
+    const loaded_image = if (project.sdk_image) |image_path| blk: {
+        const resolved = try manifest.resolvePath(arena, cwd, image_path);
+        const loaded = try sdk_image.load(
+            arena,
+            io,
+            resolved,
+            sdk_image.hostTarget(),
+            system.predefines,
+        );
+        if (project.verbose) {
+            if (loaded) |image| {
+                std.debug.print(
+                    "crucible: sdk image loaded: headers={d} capsules={d} semantic={d}\n",
+                    .{ image.headers, image.capsules, image.semantic },
+                );
+            } else {
+                std.debug.print("crucible: sdk image unavailable; falling back to ordinary compilation\n", .{});
+            }
+        }
+        break :blk loaded;
+    } else null;
+
+    var lexical_cache = crucible.LexicalCache.init(gpa, io);
+    defer lexical_cache.deinit();
+    var capsule_cache: crucible.CapsuleCache = undefined;
+    var capsule_ready = false;
+    defer if (capsule_ready) capsule_cache.deinit();
+    if (loaded_image != null and project.capsule_cache) {
+        capsule_cache = try crucible.CapsuleCache.initReadOnly(gpa, io, loaded_image.?.capsule_dir);
+        capsule_ready = true;
+    } else if (project.capsule_cache and project.capsule_cache_dir != null) {
+        capsule_cache = try crucible.CapsuleCache.initPersistent(gpa, io, project.capsule_cache_dir.?);
+        capsule_ready = true;
+    } else {
+        capsule_cache = crucible.CapsuleCache.init(gpa, io);
+        capsule_ready = true;
+    }
+    var semantic_cache: crucible.SemanticCache = undefined;
+    var semantic_ready = false;
+    defer if (semantic_ready) semantic_cache.deinit();
+    if (loaded_image != null and project.semantic_cache) {
+        semantic_cache = try crucible.SemanticCache.initReadOnly(gpa, io, loaded_image.?.semantic_dir);
+        semantic_ready = true;
+    } else if (project.semantic_cache and project.semantic_cache_dir != null) {
+        semantic_cache = try crucible.SemanticCache.initPersistent(gpa, io, project.semantic_cache_dir.?);
+        semantic_ready = true;
+    } else {
+        semantic_cache = crucible.SemanticCache.init(gpa, io);
+        semantic_ready = true;
+    }
     const caches = manifest.Caches{
         .lexical = if (project.lexical_cache) &lexical_cache else null,
         .capsule = if (project.capsule_cache) &capsule_cache else null,
@@ -424,6 +463,16 @@ fn parseArguments(io: std.Io, args: []const []const u8) !?ProjectOptions {
             options.semantic_cache_dir = argument["--semantic-cache-dir=".len..];
             continue;
         }
+        if (std.mem.eql(u8, argument, "--sdk-image")) {
+            if (index >= args.len) return error.MissingValue;
+            options.sdk_image = args[index];
+            index += 1;
+            continue;
+        }
+        if (std.mem.startsWith(u8, argument, "--sdk-image=")) {
+            options.sdk_image = argument["--sdk-image=".len..];
+            continue;
+        }
         if (std.mem.eql(u8, argument, "--session-dir")) {
             if (index >= args.len) return error.MissingValue;
             options.session_dir = args[index];
@@ -481,6 +530,7 @@ fn printHelp(io: std.Io) void {
             "  -jN, --jobs=N      compile up to N translation units at once\n" ++
             "  --capsule-cache=DIR store validated preprocessing capsules on disk\n" ++
             "  --semantic-cache-dir=DIR store validated semantic capsules on disk\n" ++
+            "  --sdk-image=DIR    load a validated immutable header capsule image\n" ++
             "  --session-dir=DIR  reuse validated per-TU artifacts across builds\n" ++
             "  --no-lexical-cache disable shared raw-token caching\n" ++
             "  --no-capsule-cache disable shared preprocessing capsules\n" ++

@@ -166,6 +166,7 @@ pub const Cache = struct {
     io: std.Io,
     arena: std.heap.ArenaAllocator,
     directory: ?[]const u8 = null,
+    read_only: bool = false,
     buckets: std.AutoHashMapUnmanaged(BucketKey, std.ArrayListUnmanaged(*Capsule)) = .empty,
     checked: std.AutoHashMapUnmanaged(BucketKey, void) = .empty,
     validated: std.AutoHashMapUnmanaged(ValidationKey, void) = .empty,
@@ -187,6 +188,14 @@ pub const Cache = struct {
         errdefer cache.deinit();
         cache.directory = try gpa.dupe(u8, directory);
         std.Io.Dir.cwd().createDirPath(io, directory) catch {};
+        return cache;
+    }
+
+    pub fn initReadOnly(gpa: std.mem.Allocator, io: std.Io, directory: []const u8) !Cache {
+        var cache = init(gpa, io);
+        errdefer cache.deinit();
+        cache.directory = try gpa.dupe(u8, directory);
+        cache.read_only = true;
         return cache;
     }
 
@@ -283,7 +292,7 @@ pub const Cache = struct {
         try entry.value_ptr.append(self.gpa, capsule);
         if (self.directory != null) try self.checked.put(self.gpa, key, {});
         self.entries += 1;
-        self.persistLocked(key) catch {};
+        if (!self.read_only) self.persistLocked(key) catch {};
     }
 
     fn loadLocked(self: *Cache, key: BucketKey) !void {

@@ -2,13 +2,16 @@ const std = @import("std");
 const builtin = @import("builtin");
 const crucible = @import("crucible");
 
-pub const schema_version = 1;
+pub const schema_version = 2;
 pub const max_headers = 4096;
 pub const max_header_bytes = 16 * 1024 * 1024;
 pub const max_total_header_bytes = 256 * 1024 * 1024;
 pub const max_capsules = 4096;
 pub const max_capsule_bytes = 8 * 1024 * 1024;
 pub const max_total_capsule_bytes = 512 * 1024 * 1024;
+pub const max_semantic_capsules = 4096;
+pub const max_semantic_bytes = 8 * 1024 * 1024;
+pub const max_total_semantic_bytes = 512 * 1024 * 1024;
 pub const max_manifest_bytes = 16 * 1024 * 1024;
 
 const ManifestHeader = struct {
@@ -29,7 +32,9 @@ pub const Loaded = struct {
     predefine_digest: [32]u8,
     headers: usize,
     capsules: usize,
+    semantic: usize,
     capsule_dir: []const u8,
+    semantic_dir: []const u8,
 };
 
 pub const GenerateOptions = struct {
@@ -100,6 +105,13 @@ pub fn generate(
     };
     var capsules = try crucible.CapsuleCache.initPersistent(gpa, io, capsule_dir);
     defer capsules.deinit();
+    const semantic_dir = try std.fs.path.join(arena, &.{ staging, "semantic" });
+    std.Io.Dir.cwd().createDirPath(io, semantic_dir) catch {
+        report("cannot create semantic capsule directory", .{});
+        return false;
+    };
+    var semantic = try crucible.SemanticCache.initPersistent(gpa, io, semantic_dir);
+    defer semantic.deinit();
     var lexical = crucible.LexicalCache.init(gpa, io);
     defer lexical.deinit();
 
@@ -147,13 +159,25 @@ pub fn generate(
             .preprocessor_cache = &capsules,
         });
         defer pp.deinit();
+        var tokens: std.ArrayList(crucible.Token) = .empty;
         const processed = blk: {
             pp.start("sdk-image.c", include_source) catch break :blk false;
             while (true) {
                 const token = pp.next() catch break :blk false;
                 if (token.kind == .end) break :blk true;
+                tokens.append(header_arena.allocator(), token) catch break :blk false;
             }
         };
+        if (processed) {
+            var parser = crucible.Parser.init(
+                gpa,
+                header_arena.allocator(),
+                &pp.identifiers,
+                tokens.items,
+            ) catch return error.OutOfMemory;
+            parser.capsule_cache = &semantic;
+            _ = parser.parse() catch {};
+        }
         if (options.verbose and !processed) {
             std.debug.print("crucible: sdk: skipped uncacheable header {s}\n", .{relative});
         }
@@ -187,7 +211,43 @@ pub fn generate(
         try capsule_records.append(arena, .{ .name = name, .size = bytes.len, .digest = digest });
     }
 
-    const manifest = try buildManifest(arena, options.target, sysroot, options.predefines, header_records.items, capsule_records.items);
+    var semantic_records: std.ArrayList(ManifestCapsule) = .empty;
+    var total_semantic_bytes: u64 = 0;
+    var semantic_directory = try std.Io.Dir.cwd().openDir(io, semantic_dir, .{ .iterate = true });
+    defer semantic_directory.close(io);
+    var semantic_files: std.ArrayList([]const u8) = .empty;
+    var semantic_iterator = semantic_directory.iterate();
+    while (try semantic_iterator.next(io)) |entry| {
+        if (!std.mem.endsWith(u8, entry.name, ".igsem")) continue;
+        try semantic_files.append(arena, try arena.dupe(u8, entry.name));
+    }
+    std.mem.sort([]const u8, semantic_files.items, {}, stringLessThan);
+    if (semantic_files.items.len > max_semantic_capsules) {
+        report("image has too many semantic capsules", .{});
+        return false;
+    }
+    for (semantic_files.items) |name| {
+        const path = try std.fs.path.join(arena, &.{ semantic_dir, name });
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(max_semantic_bytes));
+        total_semantic_bytes += bytes.len;
+        if (total_semantic_bytes > max_total_semantic_bytes) {
+            report("image semantic capsules exceed size limit", .{});
+            return false;
+        }
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+        try semantic_records.append(arena, .{ .name = name, .size = bytes.len, .digest = digest });
+    }
+
+    const manifest = try buildManifest(
+        arena,
+        options.target,
+        sysroot,
+        options.predefines,
+        header_records.items,
+        capsule_records.items,
+        semantic_records.items,
+    );
     const manifest_path = try std.fs.path.join(arena, &.{ staging, "index.json" });
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = manifest_path, .data = manifest });
     var manifest_digest: [32]u8 = undefined;
@@ -204,8 +264,13 @@ pub fn generate(
     keep_staging = true;
     if (options.verbose) {
         std.debug.print(
-            "crucible: sdk: wrote image {s} headers={d} capsules={d}\n",
-            .{ output, header_records.items.len, capsule_records.items.len },
+            "crucible: sdk: wrote image {s} headers={d} capsules={d} semantic={d}\n",
+            .{
+                output,
+                header_records.items.len,
+                capsule_records.items.len,
+                semantic_records.items.len,
+            },
         );
     }
     return true;
@@ -285,13 +350,38 @@ pub fn load(
         total_capsule_bytes += bytes.len;
         if (total_capsule_bytes > max_total_capsule_bytes) return null;
     }
+
+    const semantic_value = object.get("semantic") orelse return null;
+    if (semantic_value != .array or semantic_value.array.items.len > max_semantic_capsules) return null;
+    var total_semantic_bytes: u64 = 0;
+    const semantic_dir = try std.fs.path.join(arena, &.{ image_path, "semantic" });
+    for (semantic_value.array.items) |item| {
+        if (item != .object) return null;
+        const name = jsonString(item.object, "name") orelse return null;
+        if (!safeSemanticName(name)) return null;
+        const size = jsonInteger(item.object, "size") orelse return null;
+        if (size < 0 or size > max_semantic_bytes) return null;
+        const digest_text = jsonString(item.object, "digest") orelse return null;
+        const expected = parseDigest(digest_text) orelse return null;
+        const absolute = try std.fs.path.join(arena, &.{ semantic_dir, name });
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, absolute, arena, .limited(max_semantic_bytes)) catch return null;
+        if (bytes.len != size) return null;
+        if (bytes.len < 4 or !std.mem.eql(u8, bytes[0..4], "IGSM")) return null;
+        var actual: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(bytes, &actual, .{});
+        if (!std.mem.eql(u8, &actual, &expected)) return null;
+        total_semantic_bytes += bytes.len;
+        if (total_semantic_bytes > max_total_semantic_bytes) return null;
+    }
     return .{
         .sysroot = sysroot_text,
         .target = image_target,
         .predefine_digest = expected_profile,
         .headers = headers_value.array.items.len,
         .capsules = capsules_value.array.items.len,
+        .semantic = semantic_value.array.items.len,
         .capsule_dir = capsule_dir,
+        .semantic_dir = semantic_dir,
     };
 }
 
@@ -352,6 +442,7 @@ fn buildManifest(
     predefines: []const u8,
     headers: []const ManifestHeader,
     capsules: []const ManifestCapsule,
+    semantic: []const ManifestCapsule,
 ) ![]const u8 {
     var text: std.ArrayList(u8) = .empty;
     try text.appendSlice(arena, "{\"schema\":");
@@ -376,6 +467,16 @@ fn buildManifest(
     }
     try text.appendSlice(arena, "],\"capsules\":[");
     for (capsules, 0..) |capsule, index| {
+        if (index > 0) try text.append(arena, ',');
+        try text.appendSlice(arena, "{\"name\":");
+        try appendJsonString(arena, &text, capsule.name);
+        try text.print(arena, ",\"size\":{d},\"digest\":\"", .{capsule.size});
+        const hex = std.fmt.bytesToHex(capsule.digest, .lower);
+        try text.appendSlice(arena, &hex);
+        try text.appendSlice(arena, "\"}");
+    }
+    try text.appendSlice(arena, "],\"semantic\":[");
+    for (semantic, 0..) |capsule, index| {
         if (index > 0) try text.append(arena, ',');
         try text.appendSlice(arena, "{\"name\":");
         try appendJsonString(arena, &text, capsule.name);
@@ -443,6 +544,13 @@ fn safeRelative(path: []const u8) bool {
 
 fn safeCapsuleName(name: []const u8) bool {
     if (name.len == 0 or !std.mem.endsWith(u8, name, ".igpc")) return false;
+    if (std.mem.indexOfAny(u8, name, "/\\") != null) return false;
+    if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return false;
+    return true;
+}
+
+fn safeSemanticName(name: []const u8) bool {
+    if (name.len == 0 or !std.mem.endsWith(u8, name, ".igsem")) return false;
     if (std.mem.indexOfAny(u8, name, "/\\") != null) return false;
     if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) return false;
     return true;

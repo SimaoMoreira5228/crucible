@@ -86,6 +86,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     project_mod.addImport("crucible", crucible_mod);
+    project_mod.addImport("sdk_image", sdk_image_mod);
     project_mod.addObjectFile(b.graph.cwdRelativePath(library_path));
     const test_step = b.step("test", "Run unit tests");
     for ([_][]const u8{
