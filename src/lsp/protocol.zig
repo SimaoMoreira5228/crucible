@@ -187,17 +187,20 @@ pub fn encodeEmptyDiagnosticsNotification(arena: std.mem.Allocator, uri: []const
     return output.items;
 }
 
-pub fn encodeLimitNotification(
+pub fn encodeDocumentErrorNotification(
     arena: std.mem.Allocator,
     uri: []const u8,
     version: i64,
+    code: []const u8,
     message: []const u8,
 ) ![]const u8 {
     var output: std.ArrayList(u8) = .empty;
     try output.appendSlice(arena, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":");
     try appendJsonString(arena, &output, uri);
     try output.print(arena, ",\"version\":{d},\"diagnostics\":[{{", .{version});
-    try output.appendSlice(arena, "\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"severity\":1,\"source\":\"crucible\",\"code\":\"limit\",\"message\":");
+    try output.appendSlice(arena, "\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"severity\":1,\"source\":\"crucible\",\"code\":");
+    try appendJsonString(arena, &output, code);
+    try output.appendSlice(arena, ",\"message\":");
     try appendJsonString(arena, &output, message);
     try output.appendSlice(arena, "}]}}");
     return output.items;

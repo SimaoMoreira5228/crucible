@@ -18,6 +18,7 @@ pub const Config = struct {
     limits: Limits = .{},
     options: tooling.Options = .{},
     settings: tooling.Settings = .{},
+    workspace_root: ?[]const u8 = null,
 };
 
 pub const Stats = struct {
@@ -63,6 +64,7 @@ pub const Server = struct {
     limits: Limits,
     options: tooling.Options,
     settings: tooling.Settings,
+    workspace_root: ?[]const u8,
     documents: std.StringHashMapUnmanaged(Document) = .empty,
     active_requests: std.StringHashMapUnmanaged(*cancel_mod.Cancel) = .empty,
     active_mutex: std.Io.Mutex = .init,
@@ -80,6 +82,7 @@ pub const Server = struct {
             .limits = config.limits,
             .options = config.options,
             .settings = config.settings,
+            .workspace_root = config.workspace_root,
         };
     }
 
@@ -100,6 +103,12 @@ pub const Server = struct {
         self.active_mutex.lockUncancelable(self.io);
         defer self.active_mutex.unlock(self.io);
         return self.active_requests.count();
+    }
+
+    pub fn isExited(self: *Server) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.exited;
     }
 
     pub fn stats(self: *Server) Stats {
@@ -278,6 +287,7 @@ pub const Server = struct {
         }
         if (std.mem.eql(u8, method, "exit")) {
             self.exited = true;
+            self.clearDocumentsLocked();
             return null;
         }
         return null;
@@ -298,7 +308,8 @@ pub const Server = struct {
         const text = jsonString(document_object, "text") orelse return null;
         const version = jsonInteger(document_object, "version") orelse 0;
         self.openDocumentLocked(uri, text, version) catch |err| switch (err) {
-            error.SourceTooLarge, error.SessionLimit => return try protocol.encodeLimitNotification(arena, uri, version, "document exceeds tooling limits"),
+            error.SourceTooLarge, error.SessionLimit => return try protocol.encodeDocumentErrorNotification(arena, uri, version, "limit", "document exceeds tooling limits"),
+            error.OutsideWorkspace => return try protocol.encodeDocumentErrorNotification(arena, uri, version, "workspace", "document is outside workspace"),
             error.OutOfMemory => return error.OutOfMemory,
         };
         return try self.publishDiagnosticsLocked(arena, uri, cancel);
@@ -442,6 +453,18 @@ pub const Server = struct {
             self.gpa.free(owned_uri);
             return err;
         };
+        if (self.workspace_root) |root| {
+            const inside = pathInsideWorkspace(self.gpa, root, path) catch |err| {
+                self.gpa.free(path);
+                self.gpa.free(owned_uri);
+                return err;
+            };
+            if (!inside) {
+                self.gpa.free(path);
+                self.gpa.free(owned_uri);
+                return error.OutsideWorkspace;
+            }
+        }
         var document = Document{
             .uri = owned_uri,
             .path = path,
@@ -538,6 +561,14 @@ pub const Server = struct {
         );
     }
 
+    fn clearDocumentsLocked(self: *Server) void {
+        var iterator = self.documents.valueIterator();
+        while (iterator.next()) |document| document.deinit(self.gpa);
+        self.documents.deinit(self.gpa);
+        self.documents = .empty;
+        self.total_bytes = 0;
+    }
+
     fn statsLocked(self: *Server) Stats {
         var revisions: usize = 0;
         var iterator = self.documents.valueIterator();
@@ -589,6 +620,17 @@ fn jsonInteger(object: std.json.ObjectMap, key: []const u8) ?i64 {
         .integer => |number| number,
         else => null,
     };
+}
+
+fn pathInsideWorkspace(gpa: std.mem.Allocator, root: []const u8, path: []const u8) !bool {
+    const normalized_root = try std.fs.path.resolveAlloc(gpa, &.{root});
+    defer gpa.free(normalized_root);
+    const normalized_path = try std.fs.path.resolveAlloc(gpa, &.{path});
+    defer gpa.free(normalized_path);
+    if (normalized_path.len <= normalized_root.len) return false;
+    if (!std.mem.startsWith(u8, normalized_path, normalized_root)) return false;
+    if (normalized_root[normalized_root.len - 1] == std.fs.path.sep) return true;
+    return normalized_path[normalized_root.len] == std.fs.path.sep;
 }
 
 fn pathFromUri(gpa: std.mem.Allocator, uri: []const u8) ![]u8 {
