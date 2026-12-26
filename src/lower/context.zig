@@ -98,6 +98,7 @@ pub const Function = struct {
     builder: *c.ig_builder,
     name: []const u8,
     result: types.Id,
+    convention: types.CallingConvention = .c,
     // NOTE: sealed only at the end, when every predecessor is known.
     blocks: std.ArrayList(*c.ig_block) = .empty,
     labels: std.AutoHashMapUnmanaged(Id, *c.ig_block) = .empty,

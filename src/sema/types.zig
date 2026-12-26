@@ -3,6 +3,12 @@ const std = @import("std");
 pub const Id = u32;
 const NameId = @import("../lex/identifiers.zig").Id;
 
+pub const CallingConvention = enum {
+    c,
+    preserve_none,
+    preserve_most,
+};
+
 pub const Kind = enum {
     void,
     boolean,
@@ -67,6 +73,7 @@ pub const Type = struct {
     variadic: bool = false,
     // NOTE: a function declared with `()`, whose calls are not checked.
     unprototyped: bool = false,
+    convention: CallingConvention = .c,
 };
 
 pub const void_type: Id = 0;
@@ -195,6 +202,7 @@ pub const Table = struct {
             // NOTE: an array of unknown length is compatible with any length.
             .array => (x.count == null or y.count == null or x.count.? == y.count.?) and self.same(x.child, y.child),
             .function => {
+                if (x.convention != y.convention) return false;
                 if (x.parameters.len != y.parameters.len or !self.same(x.child, y.child)) return false;
                 for (x.parameters, y.parameters) |p, q| {
                     if (!self.same(self.plain(p), self.plain(q))) return false;

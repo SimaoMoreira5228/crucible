@@ -103,6 +103,8 @@ pub const Note = struct {
     transparent: bool = false,
     bounds: u32 = 0,
     tail: bool = false,
+    preserve_none: bool = false,
+    preserve_most: bool = false,
 
     pub fn merge(self: *Note, other: Note) void {
         self.packed_layout = self.packed_layout or other.packed_layout;
@@ -114,6 +116,8 @@ pub const Note = struct {
         self.transparent = self.transparent or other.transparent;
         self.bounds = @max(self.bounds, other.bounds);
         self.tail = self.tail or other.tail;
+        self.preserve_none = self.preserve_none or other.preserve_none;
+        self.preserve_most = self.preserve_most or other.preserve_most;
     }
 };
 

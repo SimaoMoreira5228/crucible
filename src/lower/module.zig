@@ -192,14 +192,15 @@ fn declare(ctx: *Context, node: u32) Error!Header {
     const specified = try declarations.specifiers(ctx, parts);
     const declared = try declarations.declarator(ctx, parts[specified.count], specified.type);
     const id = declared.name orelse return ctx.fail(node, "a function without a name");
-    if (ctx.types.get(declared.type).kind != .function) return ctx.fail(node, "not a function");
-    var header_type = declared.type;
+    const note = try ctx.note(node);
+    var header_type = try declarations.applyConvention(ctx, node, declared.type, note);
+    if (ctx.types.get(header_type).kind != .function) return ctx.fail(node, "not a function");
     var written: []const types.Id = &.{};
     if (ctx.types.get(header_type).unprototyped and declared.parameters.len > 0) {
         written = try oldStyleTypes(ctx, parts[specified.count + 1 .. parts.len - 1], declared.parameters);
         header_type = try promotedSignature(ctx, header_type, written);
     }
-    try declarations.declareFunction(ctx, node, id, header_type, try ctx.note(node));
+    try declarations.declareFunction(ctx, node, id, header_type, note);
     return .{
         .declared = .{ .type = header_type, .name = declared.name, .parameters = declared.parameters },
         .written = written,
@@ -257,7 +258,7 @@ fn definition(ctx: *Context, node: u32) Error!void {
     const emitted = try ctx.check(node, c.ig_func_new(
         ctx.module,
         name.ptr,
-        c.IG_CC_C,
+        declarations.irConvention(signature.convention),
         parameters.ptr,
         parameters.len,
         result,
@@ -290,6 +291,7 @@ fn definition(ctx: *Context, node: u32) Error!void {
         .builder = try ctx.check(node, c.ig_builder_new(emitted)),
         .name = ctx.names.name(header.id),
         .result = signature.child,
+        .convention = signature.convention,
     };
     ctx.function = &function;
     defer ctx.function = null;

@@ -33,7 +33,9 @@ enum {
     CR_CAP_CHECK_OVERFLOW = 1,
     CR_CAP_CHECK_BOUNDS = 2,
     CR_CAP_CHECK_NULL = 4,
-    CR_CAP_MUSTTAIL = 8
+    CR_CAP_MUSTTAIL = 8,
+    CR_CAP_PRESERVE_NONE = 16,
+    CR_CAP_PRESERVE_MOST = 32
 };
 
 typedef struct cr_options {

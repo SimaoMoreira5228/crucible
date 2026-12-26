@@ -4,6 +4,7 @@ const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const expression = @import("expression.zig");
 const record = @import("record.zig");
+const declaration = @import("declaration.zig");
 const builtin = @import("builtin.zig");
 const library = @import("library.zig");
 const Id = @import("../lex/identifiers.zig").Id;
@@ -68,6 +69,7 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
         signature = found.child;
     }
 
+    try declaration.validateConventionType(ctx, node, signature);
     const found = ctx.types.get(signature);
     const count = parts.len - 1;
     if (!found.unprototyped and (count < found.parameters.len or (!found.variadic and count > found.parameters.len))) {
@@ -100,15 +102,16 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
         }
     }
     const result = try ctx.irType(node, found.child);
+    const cc = declaration.irConvention(found.convention);
     const emitted = if (tail)
         (if (direct) |name|
-            c.ig_call_symbol_ex(builder, name.ptr, result, arguments.ptr, count, c.IG_CC_C, 1)
+            c.ig_call_symbol_ex(builder, name.ptr, result, arguments.ptr, count, cc, 1)
         else
-            c.ig_call_indirect_ex(builder, indirect, arguments.ptr, count, result, c.IG_CC_C, 1))
+            c.ig_call_indirect_ex(builder, indirect, arguments.ptr, count, result, cc, 1))
     else if (direct) |name|
-        c.ig_call_symbol(builder, name.ptr, result, arguments.ptr, count, c.IG_CC_C)
+        c.ig_call_symbol(builder, name.ptr, result, arguments.ptr, count, cc)
     else
-        c.ig_call_indirect(builder, indirect, arguments.ptr, count, result, c.IG_CC_C);
+        c.ig_call_indirect(builder, indirect, arguments.ptr, count, result, cc);
     const value = try ctx.check(node, emitted);
     if (found.variadic or found.unprototyped) {
         const named: u32 = @intCast(if (found.unprototyped) count else found.parameters.len);
@@ -129,6 +132,12 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
 
 fn validateTailCall(ctx: *Context, node: u32, found: @import("../sema/types.zig").Type) Error!void {
     const function = ctx.function.?;
+    if (found.convention == .preserve_most) {
+        return ctx.fail(node, "musttail does not support preserve_most calls");
+    }
+    if (found.convention != function.convention) {
+        return ctx.fail(node, "musttail call convention must match the enclosing function");
+    }
     if (found.variadic or found.unprototyped) {
         return ctx.fail(node, "musttail does not support variadic or unprototyped calls");
     }

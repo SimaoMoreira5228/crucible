@@ -432,7 +432,7 @@ pub fn tokenSig(token: Token) TokenSig {
 }
 
 const store_magic = "IGSM";
-const store_version: u16 = 2;
+const store_version: u16 = 3;
 const StoreError = error{ CorruptStore, StoreTooLarge, OutOfMemory };
 
 fn storePath(gpa: std.mem.Allocator, directory: []const u8, key: BucketKey) ![]u8 {
@@ -477,6 +477,8 @@ fn putNote(list: *std.ArrayList(u8), gpa: std.mem.Allocator, saved: NoteSig) !vo
     if (saved.note.weak) flags |= 4;
     if (saved.note.transparent) flags |= 8;
     if (saved.note.tail) flags |= 16;
+    if (saved.note.preserve_none) flags |= 32;
+    if (saved.note.preserve_most) flags |= 64;
     try putU8(list, gpa, flags);
     try putU32(list, gpa, saved.note.alignment);
     try putU32(list, gpa, saved.note.mode);
@@ -625,6 +627,7 @@ fn readNotes(reader: *Reader, arena: std.mem.Allocator) ![]const NoteSig {
     for (result) |*saved| {
         const node = try reader.readU32();
         const flags = try reader.byte();
+        if (flags & 0x80 != 0 or flags & 96 == 96) return error.CorruptStore;
         var note = ast.Note{
             .packed_layout = flags & 1 != 0,
             .alignment = try reader.readU32(),
@@ -634,6 +637,8 @@ fn readNotes(reader: *Reader, arena: std.mem.Allocator) ![]const NoteSig {
             .weak = flags & 4 != 0,
             .transparent = flags & 8 != 0,
             .tail = flags & 16 != 0,
+            .preserve_none = flags & 32 != 0,
+            .preserve_most = flags & 64 != 0,
         };
         if (try reader.flag()) note.symbol = try reader.readU32();
         saved.* = .{ .node = node, .note = note };

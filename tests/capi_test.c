@@ -210,6 +210,32 @@ int main(void) {
     cr_result_destroy(&result);
     options.emit = CR_EMIT_OBJECT;
 
+    if ((cr_capabilities() & (CR_CAP_PRESERVE_NONE | CR_CAP_PRESERVE_MOST)) !=
+        (CR_CAP_PRESERVE_NONE | CR_CAP_PRESERVE_MOST)) {
+        return 39;
+    }
+    static const uint8_t preserve_source[] =
+        "long none(long x) __attribute__((preserve_none)) { return x + 1; }\n"
+        "long most(long x) __attribute__((preserve_most)) { return x + 2; }\n"
+        "long call(long x) { return none(x) + most(x); }\n";
+    options.emit = CR_EMIT_IR;
+    if (cr_compile(session, "preserve.c", preserve_source, sizeof(preserve_source) - 1, &options, &result) !=
+            CR_OK ||
+        result.data == NULL || !has_text(result.data, result.data_len, "func preserve_none @none") ||
+        !has_text(result.data, result.data_len, "func preserve_most @most")) {
+        return 40;
+    }
+    cr_result_destroy(&result);
+    static const uint8_t bad_preserve_source[] = "int value __attribute__((preserve_none));\n";
+    if (cr_compile(session, "bad_preserve.c", bad_preserve_source, sizeof(bad_preserve_source) - 1, &options,
+            &result) != CR_COMPILE_ERROR ||
+        result.diagnostic_message == NULL ||
+        !has_text(result.diagnostic_message, strlen(result.diagnostic_message), "apply only to functions")) {
+        return 41;
+    }
+    cr_result_destroy(&result);
+    options.emit = CR_EMIT_OBJECT;
+
     cr_session_destroy(session);
     return 0;
 }

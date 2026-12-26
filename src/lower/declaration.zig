@@ -202,19 +202,119 @@ pub fn attributed(ctx: *Context, node: u32, kind: types.Id) Error!types.Id {
     const note = try ctx.note(node);
     if (note.bounds != 0) return ctx.fail(node, "ingot::bounds applies only to parameters");
     if (note.tail) return ctx.fail(node, "musttail applies only to return statements");
+    var result = try applyConvention(ctx, node, kind, note);
     if (note.transparent) {
-        const found = ctx.types.get(kind);
+        const found = ctx.types.get(result);
         if (found.kind != .record or !found.record.?.is_union) return ctx.fail(node, "only a union can be transparent");
         found.record.?.transparent = true;
     }
-    if (note.mode == 0) return kind;
-    if (!ctx.types.isInteger(kind)) return ctx.fail(node, "this mode is not supported yet");
-    const signed = ctx.types.get(kind).signed;
-    return switch (note.mode) {
+    if (note.mode == 0) return result;
+    if (!ctx.types.isInteger(result)) return ctx.fail(node, "this mode is not supported yet");
+    const signed = ctx.types.get(result).signed;
+    result = switch (note.mode) {
         8 => if (signed) types.signed_char else types.unsigned_char,
         16 => if (signed) types.short_type else types.unsigned_short,
         32 => if (signed) types.int_type else types.unsigned_int,
         else => if (signed) types.long_type else types.unsigned_long,
+    };
+    return result;
+}
+
+pub fn applyConvention(ctx: *Context, node: u32, kind: types.Id, note: ast.Note) Error!types.Id {
+    if (note.preserve_none and note.preserve_most) {
+        return ctx.fail(node, "conflicting preserve_none and preserve_most attributes");
+    }
+    var result = kind;
+    if (note.preserve_none or note.preserve_most) {
+        const convention: types.CallingConvention = if (note.preserve_none) .preserve_none else .preserve_most;
+        const found = ctx.types.get(result);
+        if (found.kind == .function) {
+            var value = found;
+            value.convention = convention;
+            result = try ctx.types.add(ctx.arena, value);
+        } else if (found.kind == .pointer and ctx.types.get(found.child).kind == .function) {
+            var pointee = ctx.types.get(found.child);
+            pointee.convention = convention;
+            var pointer = found;
+            pointer.child = try ctx.types.add(ctx.arena, pointee);
+            result = try ctx.types.add(ctx.arena, pointer);
+        } else {
+            return ctx.fail(node, "preserve_none and preserve_most apply only to functions or function pointers");
+        }
+    }
+    try validateConventionType(ctx, node, result);
+    return result;
+}
+
+pub fn validateConventionType(ctx: *Context, node: u32, kind: types.Id) Error!void {
+    const found = ctx.types.get(kind);
+    if (found.kind == .function) return validateConventionSignature(ctx, node, found);
+    if (found.kind == .pointer) {
+        const pointee = ctx.types.get(found.child);
+        if (pointee.kind == .function) return validateConventionSignature(ctx, node, pointee);
+    }
+}
+
+fn validateConventionSignature(ctx: *Context, node: u32, signature: types.Type) Error!void {
+    if (signature.convention == .c) return;
+    if (signature.variadic or signature.unprototyped) {
+        return ctx.fail(node, "preserve_none and preserve_most do not support variadic or unprototyped functions");
+    }
+    if (signature.child != types.void_type) {
+        const result = ctx.types.get(signature.child);
+        switch (result.kind) {
+            .boolean => {},
+            .integer => if (!conventionIntegerWidth(result.bits)) {
+                return ctx.fail(node, "preserve_none and preserve_most require a supported scalar result width");
+            },
+            .floating => if (result.bits != 32 and result.bits != 64) {
+                return ctx.fail(node, "preserve_none and preserve_most require a supported floating result width");
+            },
+            .pointer => {},
+            else => return ctx.fail(node, "preserve_none and preserve_most require a scalar or void result"),
+        }
+    }
+    var integers: usize = 0;
+    var floats: usize = 0;
+    for (signature.parameters) |parameter| {
+        const kind = ctx.types.get(parameter);
+        switch (kind.kind) {
+            .pointer => {
+                integers += 1;
+                if (integers > 6) return ctx.fail(node, "preserve_none and preserve_most support at most six integer arguments");
+            },
+            .boolean => {
+                integers += 1;
+                if (integers > 6) return ctx.fail(node, "preserve_none and preserve_most support at most six integer arguments");
+            },
+            .integer => {
+                if (!conventionIntegerWidth(kind.bits)) {
+                    return ctx.fail(node, "preserve_none and preserve_most require supported scalar argument widths");
+                }
+                integers += 1;
+                if (integers > 6) return ctx.fail(node, "preserve_none and preserve_most support at most six integer arguments");
+            },
+            .floating => {
+                if (kind.bits != 32 and kind.bits != 64) {
+                    return ctx.fail(node, "preserve_none and preserve_most require supported floating argument widths");
+                }
+                floats += 1;
+                if (floats > 8) return ctx.fail(node, "preserve_none and preserve_most support at most eight floating arguments");
+            },
+            else => return ctx.fail(node, "preserve_none and preserve_most require scalar or pointer parameters"),
+        }
+    }
+}
+
+fn conventionIntegerWidth(bits: u16) bool {
+    return bits == 1 or bits == 8 or bits == 16 or bits == 32 or bits == 64;
+}
+
+pub fn irConvention(convention: types.CallingConvention) c.ig_cc {
+    return switch (convention) {
+        .c => @intCast(c.IG_CC_C),
+        .preserve_none => @intCast(c.IG_CC_PRESERVE_NONE),
+        .preserve_most => @intCast(c.IG_CC_PRESERVE_MOST),
     };
 }
 
@@ -235,7 +335,11 @@ fn checkRedeclaration(ctx: *Context, node: u32, id: Id, kind: types.Id) Error!vo
     if (previous.storage != .function) return;
     const a = ctx.types.get(previous.type);
     const b = ctx.types.get(kind);
-    if (b.kind != .function or a.kind != .function or a.unprototyped or b.unprototyped) return;
+    if (b.kind != .function or a.kind != .function) return;
+    if (a.convention != b.convention) {
+        return ctx.fail(node, "conflicting calling conventions for a function declared before");
+    }
+    if (a.unprototyped or b.unprototyped) return;
 
     var conflicting = a.variadic != b.variadic or a.parameters.len != b.parameters.len or clashes(ctx, a.child, b.child);
     if (!conflicting) {
@@ -247,6 +351,7 @@ fn checkRedeclaration(ctx: *Context, node: u32, id: Id, kind: types.Id) Error!vo
 }
 
 pub fn declareFunction(ctx: *Context, node: u32, id: Id, kind: types.Id, note: ast.Note) Error!void {
+    try validateConventionType(ctx, node, kind);
     try checkRedeclaration(ctx, node, id, kind);
     if (note.weak) try ctx.weak.put(ctx.arena, id, node);
     var name = try ctx.linkName(id, note);
@@ -429,7 +534,7 @@ fn parameters(ctx: *Context, node: u32, result: types.Id) Error!Declared {
         const parameter_note = try ctx.note(part);
         const specified = try specifiers(ctx, inner);
         const declared = try declarator(ctx, inner[specified.count], specified.type);
-        var kind = declared.type;
+        var kind = try applyConvention(ctx, part, declared.type, parameter_note);
         const found = ctx.types.get(kind);
         if (found.kind == .void and declared.name == null) continue;
         const array_bound: ?u64 = if (found.kind == .array) found.count else null;
@@ -462,5 +567,6 @@ fn parameters(ctx: *Context, node: u32, result: types.Id) Error!Declared {
 pub fn typeName(ctx: *Context, node: u32) Error!types.Id {
     const parts = try ctx.children(node);
     const specified = try specifiers(ctx, parts);
-    return (try declarator(ctx, parts[specified.count], specified.type)).type;
+    const kind = (try declarator(ctx, parts[specified.count], specified.type)).type;
+    return applyConvention(ctx, node, kind, try ctx.note(node));
 }

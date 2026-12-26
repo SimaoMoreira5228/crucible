@@ -198,11 +198,13 @@ fn enumeration(p: *Parser) Error!void {
 pub fn typeName(p: *Parser) Error!void {
     const token = p.at;
     const start = p.mark();
+    const notes = p.noted();
     _ = try specifiers(p);
     if (p.mark() == start) return p.fail("expected a type");
     const found = try declarator(p);
     if (found.name != null) return p.fail("a type name declares nothing");
     try p.add(.type_name, token, start);
+    try p.annotate(notes, false);
 }
 
 fn nests(p: *Parser) bool {

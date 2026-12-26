@@ -496,7 +496,8 @@ pub const Parser = struct {
             }
             const first = self.peek(0);
             if (first.kind == .identifier and
-                (std.mem.eql(u8, first.text, "ingot") or std.mem.eql(u8, first.text, "clang")))
+                (std.mem.eql(u8, first.text, "ingot") or std.mem.eql(u8, first.text, "clang") or
+                    std.mem.eql(u8, first.text, "gnu")))
             {
                 if (!self.peek(1).is(.colon_colon)) return self.fail("expected :: in attribute namespace");
                 const name = self.peek(2);
@@ -511,11 +512,15 @@ pub const Parser = struct {
                     if (count == 0) return self.fail("ingot::bounds must be positive");
                     self.at += 1;
                     try self.expect(.r_paren, "expected ) after ingot::bounds argument");
-                    try self.pending.append(self.arena, .{ .bounds = count });
+                    try self.pushNote(.{ .bounds = count });
                 } else if (std.mem.eql(u8, name.text, "tail") and std.mem.eql(u8, first.text, "ingot")) {
-                    try self.pending.append(self.arena, .{ .tail = true });
+                    try self.pushNote(.{ .tail = true });
                 } else if (std.mem.eql(u8, name.text, "musttail") and std.mem.eql(u8, first.text, "clang")) {
-                    try self.pending.append(self.arena, .{ .tail = true });
+                    try self.pushNote(.{ .tail = true });
+                } else if (std.mem.eql(u8, name.text, "preserve_none")) {
+                    try self.pushNote(.{ .preserve_none = true });
+                } else if (std.mem.eql(u8, name.text, "preserve_most")) {
+                    try self.pushNote(.{ .preserve_most = true });
                 } else if (std.mem.eql(u8, first.text, "ingot")) {
                     return self.fail("unsupported ingot attribute");
                 }
@@ -573,6 +578,10 @@ pub const Parser = struct {
                 note.weak = true;
             } else if (std.mem.eql(u8, name, "musttail") or std.mem.eql(u8, name, "tail")) {
                 note.tail = true;
+            } else if (std.mem.eql(u8, name, "preserve_none")) {
+                note.preserve_none = true;
+            } else if (std.mem.eql(u8, name, "preserve_most")) {
+                note.preserve_most = true;
             } else if (std.mem.eql(u8, name, "packed")) {
                 note.packed_layout = true;
             } else if (std.mem.eql(u8, name, "aligned")) {
@@ -597,8 +606,21 @@ pub const Parser = struct {
             } else if (changesMeaning(name)) {
                 note.unsupported = true;
             } else continue;
-            try self.pending.append(self.arena, note);
+            try self.pushNote(note);
         }
+    }
+
+    fn pushNote(self: *Parser, note: ast.Note) Error!void {
+        if (note.preserve_none or note.preserve_most) {
+            for (self.pending.items) |existing| {
+                if ((existing.preserve_none and note.preserve_most) or
+                    (existing.preserve_most and note.preserve_none))
+                {
+                    return self.fail("conflicting preserve_none and preserve_most attributes");
+                }
+            }
+        }
+        try self.pending.append(self.arena, note);
     }
 
     pub fn noted(self: *const Parser) usize {
