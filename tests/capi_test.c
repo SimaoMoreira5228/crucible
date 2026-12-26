@@ -1,6 +1,15 @@
 #include <crucible.h>
 #include <string.h>
 
+static int has_text(const uint8_t *data, size_t len, const char *needle) {
+    size_t count = strlen(needle);
+    if (count > len) return 0;
+    for (size_t index = 0; index + count <= len; index++) {
+        if (memcmp(data + index, needle, count) == 0) return 1;
+    }
+    return 0;
+}
+
 int main(void) {
     static const uint8_t source[] = "int answer(void) { return 42; }\n";
     static const uint8_t bad_source[] = "int answer( {\n";
@@ -101,6 +110,39 @@ int main(void) {
     if (warned_answer == NULL || warned_answer() != 1) return 24;
     cr_jit_destroy(jit);
     jit = NULL;
+    cr_result_destroy(&result);
+
+    static const uint8_t query_source[] =
+        "#define N 3\n"
+        "int value = N + 1;\n"
+        "int add(int a, int b) { return a + b; }\n";
+    if (cr_query(session, "query.c", query_source, sizeof(query_source) - 1, &options, CR_QUERY_TOKENS,
+            &result) != CR_OK ||
+        result.data == NULL || result.data_len == 0) {
+        return 25;
+    }
+    if (!has_text(result.data, result.data_len, "\"kind\":\"tokens\"") ||
+        !has_text(result.data, result.data_len, "\"text\":\"3\"")) {
+        return 26;
+    }
+    cr_result_destroy(&result);
+
+    if (cr_query(session, "query.c", query_source, sizeof(query_source) - 1, &options, CR_QUERY_AST,
+            &result) != CR_OK ||
+        !has_text(result.data, result.data_len, "\"tag\":\"function_definition\"")) {
+        return 27;
+    }
+    cr_result_destroy(&result);
+
+    if (cr_query(session, "query.c", query_source, sizeof(query_source) - 1, &options,
+            (cr_query_kind)9, &result) != CR_INVALID_ARGUMENT) {
+        return 28;
+    }
+    if (cr_query(session, "bad_query.c", bad_source, sizeof(bad_source) - 1, &options, CR_QUERY_AST,
+            &result) != CR_COMPILE_ERROR ||
+        result.diagnostic_message == NULL || result.diagnostic_line == 0) {
+        return 29;
+    }
     cr_result_destroy(&result);
 
     cr_session_destroy(session);

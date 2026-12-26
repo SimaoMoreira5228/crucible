@@ -39,6 +39,11 @@ typedef struct cr_options {
 typedef struct cr_session cr_session;
 typedef struct cr_jit cr_jit;
 
+typedef enum cr_query_kind {
+    CR_QUERY_TOKENS = 0,
+    CR_QUERY_AST = 1
+} cr_query_kind;
+
 typedef struct cr_warning {
     char *path;
     uint32_t line;
@@ -66,6 +71,16 @@ cr_status cr_compile(
     const uint8_t *source,
     size_t source_len,
     const cr_options *options,
+    cr_result *output);
+
+/* Query results are deterministic JSON bytes in result.data. */
+cr_status cr_query(
+    cr_session *session,
+    const char *path,
+    const uint8_t *source,
+    size_t source_len,
+    const cr_options *options,
+    cr_query_kind kind,
     cr_result *output);
 
 cr_status cr_jit_compile(

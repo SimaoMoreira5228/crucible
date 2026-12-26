@@ -234,6 +234,64 @@ export fn cr_compile(
     }
 }
 
+export fn cr_query(
+    session: ?*Session,
+    path: ?[*:0]const u8,
+    source: ?[*]const u8,
+    source_len: usize,
+    options: ?*const Options,
+    kind: c_int,
+    output: ?*Result,
+) callconv(.c) Status {
+    const result = output orelse return .invalid_argument;
+    result.* = emptyResult();
+    const handle = session orelse return .invalid_argument;
+    const source_path = path orelse return .invalid_argument;
+    if (source_len > 0 and source == null) return .invalid_argument;
+    const query_kind: crucible.QueryKind = switch (kind) {
+        0 => .tokens,
+        1 => .ast,
+        else => return .invalid_argument,
+    };
+
+    var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer arena.deinit();
+    const arena_allocator = arena.allocator();
+    var warnings: std.ArrayList(crucible.Warning) = .empty;
+    const parsed = parseRequest(arena_allocator, options) catch return .out_of_memory;
+    var request = switch (parsed) {
+        .ok => |value| value,
+        .failed => |status| return status,
+    };
+    request.settings.warnings = &warnings;
+
+    const state = sessionState(handle);
+    const input = if (source) |bytes| bytes[0..source_len] else "";
+    const queried = crucible.query(
+        std.heap.c_allocator,
+        arena_allocator,
+        state.threaded_io.io(),
+        std.mem.span(source_path),
+        input,
+        request.preprocessor_options,
+        request.settings,
+        query_kind,
+    ) catch return .out_of_memory;
+    copyWarnings(warnings.items, result) catch return .out_of_memory;
+    switch (queried) {
+        .data => |bytes| {
+            const owned = std.heap.c_allocator.dupe(u8, bytes) catch {
+                destroyResult(result);
+                return .out_of_memory;
+            };
+            result.data = owned.ptr;
+            result.data_len = owned.len;
+            return .ok;
+        },
+        .failed => |diagnostic| return setFailure(result, diagnostic),
+    }
+}
+
 export fn cr_jit_compile(
     session: ?*Session,
     path: ?[*:0]const u8,
