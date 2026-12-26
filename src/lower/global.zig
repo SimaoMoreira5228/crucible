@@ -1,6 +1,7 @@
 const std = @import("std");
 const c = @import("ingot");
 const context = @import("context.zig");
+const ast = @import("../parse/ast.zig");
 const types = @import("../sema/types.zig");
 const declaration = @import("declaration.zig");
 const constant = @import("constant.zig");
@@ -269,6 +270,7 @@ pub const Attributes = struct {
     thread_local: bool = false,
     weak: bool = false,
     local: bool = false,
+    visibility: ast.Visibility = .default,
     alignment: u32 = 0,
 };
 
@@ -290,6 +292,7 @@ pub fn define(
     if (attributes.thread_local) try ctx.succeed(node, c.ig_global_set_thread_local(handle, 1));
     if (attributes.weak) try ctx.succeed(node, c.ig_global_set_linkage(handle, c.IG_LINKAGE_WEAK));
     if (attributes.external) return result;
+    try declaration.applyGlobalVisibility(ctx, node, handle, attributes.visibility, attributes.local);
 
     const alignment = @max(ctx.types.alignment(kind), attributes.alignment);
     try ctx.succeed(node, c.ig_global_set_alignment(handle, alignment));
@@ -327,15 +330,20 @@ pub fn declare(
     }
     const external = specified.external and initial == null;
     const note = try ctx.note(node);
+    if (note.constructor or note.destructor) {
+        return ctx.fail(node, "constructor and destructor apply only to functions");
+    }
+    const previous = ctx.symbols.get(id);
+    const visibility = note.visibility orelse if (previous) |found| found.visibility else .default;
     // NOTE: a tentative definition completes an `extern` declaration but never replaces a definition.
     if (ctx.function == null and initial == null and ctx.symbols.contains(id)) {
         if (note.weak) {
             try ctx.weak.put(ctx.arena, id, node);
-            const previous = ctx.symbols.get(id).?;
-            if (previous.storage == .global) {
+            const prior = ctx.symbols.get(id).?;
+            if (prior.storage == .global) {
                 try ctx.succeed(
                     node,
-                    c.ig_global_set_linkage(previous.storage.global.handle, c.IG_LINKAGE_WEAK),
+                    c.ig_global_set_linkage(prior.storage.global.handle, c.IG_LINKAGE_WEAK),
                 );
             }
         }
@@ -357,9 +365,15 @@ pub fn declare(
         .thread_local = thread_local,
         .weak = note.weak,
     }, null);
-    try ctx.declare(id, .{ .type = kind, .storage = .{ .global = forward } });
+    try ctx.declare(id, .{ .type = kind, .storage = .{ .global = forward }, .visibility = visibility });
     if (external) return;
     const weak = ctx.weak.swapRemove(id);
-    const attributes = Attributes{ .local = local, .alignment = note.alignment, .thread_local = thread_local, .weak = weak };
+    const attributes = Attributes{
+        .local = local,
+        .alignment = note.alignment,
+        .thread_local = thread_local,
+        .weak = weak,
+        .visibility = visibility,
+    };
     _ = try define(ctx, node, name, kind, attributes, initial);
 }

@@ -27,15 +27,22 @@ pub const SectionKind = enum {
     rodata,
     data,
     bss,
+    init_array,
+    fini_array,
+    eh_frame,
+    debug,
 };
 
 pub const Section = struct {
+    name: []const u8,
     kind: SectionKind,
     data: []const u8,
     size: u64,
+    copy_size: u64,
     alignment: u64,
     out_addr: u64 = 0,
     out_offset: u64 = 0,
+    debug_base: u64 = 0,
 };
 
 pub const Relocation = struct {
@@ -64,8 +71,11 @@ pub const r_x86_64_none: u32 = 0;
 pub const r_x86_64_64: u32 = 1;
 pub const r_x86_64_pc32: u32 = 2;
 pub const r_x86_64_plt32: u32 = 4;
+pub const r_x86_64_gotpcrel: u32 = 9;
 pub const r_x86_64_32: u32 = 10;
 pub const r_x86_64_32s: u32 = 11;
+pub const r_x86_64_gotpcrelx: u32 = 41;
+pub const r_x86_64_rex_gotpcrelx: u32 = 42;
 
 const elfclass64: u8 = 2;
 const elfdata2lsb: u8 = 1;
@@ -76,7 +86,10 @@ const sht_symtab: u32 = 2;
 const sht_strtab: u32 = 3;
 const sht_rela: u32 = 4;
 const sht_note: u32 = 7;
+const sht_x86_64_unwind: u32 = 0x70000001;
 const sht_nobits: u32 = 8;
+const sht_init_array: u32 = 14;
+const sht_fini_array: u32 = 15;
 const shf_write: u64 = 0x1;
 const shf_alloc: u64 = 0x2;
 const shf_execinstr: u64 = 0x4;
@@ -111,12 +124,9 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) ParseError!Object {
     const section_names_index = readU16(bytes, 62);
     if (section_offset == 0 or section_count == 0 or section_entry_size < 64) return error.InvalidObject;
     if (section_names_index == 0 or section_names_index >= section_count) return error.InvalidObject;
-    const table = try checkedSlice(bytes, section_offset, @as(u64, @intCast(section_count)) * section_entry_size);
-    _ = table;
     const shstr = try rawSection(bytes, section_offset, section_entry_size, section_names_index);
     if (shstr.section_type != sht_strtab) return error.InvalidObject;
-    const shstr_bytes = try checkedSlice(bytes, shstr.offset, shstr.size);
-    const section_names = shstr_bytes;
+    const section_names = try checkedSlice(bytes, shstr.offset, shstr.size);
 
     const section_map = try arena.alloc(?usize, section_count);
     @memset(section_map, null);
@@ -128,9 +138,7 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) ParseError!Object {
     while (index < section_count) : (index += 1) {
         const raw = try rawSection(bytes, section_offset, section_entry_size, index);
         const name = try stringAt(section_names, raw.name_offset);
-        if (std.mem.startsWith(u8, name, ".debug") or std.mem.startsWith(u8, name, ".zdebug")) {
-            return error.UnsupportedSection;
-        }
+        if (std.mem.startsWith(u8, name, ".zdebug")) return error.UnsupportedSection;
         if (raw.section_type == sht_symtab) {
             if (symtab != null) return error.InvalidObject;
             symtab = raw;
@@ -140,10 +148,25 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) ParseError!Object {
             try rela_sections.append(arena, raw);
             continue;
         }
+        if (std.mem.startsWith(u8, name, ".debug")) {
+            if (raw.section_type != sht_progbits) return error.UnsupportedSection;
+            if (raw.flags & shf_alloc != 0) return error.UnsupportedSection;
+            const data = try checkedSlice(bytes, raw.offset, raw.size);
+            const alignment = try sectionAlignment(raw);
+            section_map[index] = sections.items.len;
+            try sections.append(arena, .{
+                .name = name,
+                .kind = .debug,
+                .data = data,
+                .size = raw.size,
+                .copy_size = raw.size,
+                .alignment = alignment,
+            });
+            continue;
+        }
         if (raw.flags & shf_alloc == 0) continue;
         if (raw.flags & (shf_tls | shf_group | shf_compressed) != 0) return error.UnsupportedSection;
-        if (std.mem.eql(u8, name, ".init_array") or
-            std.mem.eql(u8, name, ".fini_array") or
+        if (std.mem.eql(u8, name, ".eh_frame_hdr") or
             std.mem.eql(u8, name, ".ctors") or
             std.mem.eql(u8, name, ".dtors") or
             std.mem.eql(u8, name, ".init") or
@@ -155,17 +178,24 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) ParseError!Object {
         {
             return error.UnsupportedSection;
         }
-        if (std.mem.eql(u8, name, ".eh_frame") or std.mem.eql(u8, name, ".eh_frame_hdr")) continue;
-        if (raw.section_type != sht_progbits and raw.section_type != sht_note and raw.section_type != sht_nobits) {
+        if (raw.section_type != sht_progbits and raw.section_type != sht_note and
+            raw.section_type != sht_nobits and raw.section_type != sht_init_array and
+            raw.section_type != sht_fini_array and raw.section_type != sht_x86_64_unwind)
+        {
             return error.UnsupportedSection;
         }
-        const section_alignment = if (raw.alignment == 0) 1 else raw.alignment;
-        if (section_alignment & (section_alignment - 1) != 0) return error.UnsupportedSection;
+        const alignment = try sectionAlignment(raw);
         const data = if (raw.section_type == sht_nobits)
             ""
         else
             try checkedSlice(bytes, raw.offset, raw.size);
-        const kind: SectionKind = if (raw.section_type == sht_nobits)
+        const kind: SectionKind = if (std.mem.startsWith(u8, name, ".init_array"))
+            .init_array
+        else if (std.mem.startsWith(u8, name, ".fini_array"))
+            .fini_array
+        else if (std.mem.eql(u8, name, ".eh_frame"))
+            .eh_frame
+        else if (raw.section_type == sht_nobits)
             .bss
         else if (raw.flags & shf_execinstr != 0)
             .text
@@ -175,10 +205,12 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) ParseError!Object {
             .rodata;
         section_map[index] = sections.items.len;
         try sections.append(arena, .{
+            .name = name,
             .kind = kind,
             .data = data,
             .size = raw.size,
-            .alignment = section_alignment,
+            .copy_size = raw.size,
+            .alignment = alignment,
         });
     }
 
@@ -254,6 +286,12 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) ParseError!Object {
         .symbols = symbols,
         .relocations = try relocations.toOwnedSlice(arena),
     };
+}
+
+fn sectionAlignment(raw: RawSection) ParseError!u64 {
+    const alignment = if (raw.alignment == 0) 1 else raw.alignment;
+    if (alignment & (alignment - 1) != 0) return error.UnsupportedSection;
+    return alignment;
 }
 
 fn rawSection(

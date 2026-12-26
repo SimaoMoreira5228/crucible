@@ -11,6 +11,8 @@ const Id = @import("../lex/identifiers.zig").Id;
 const attributes = @import("attributes.zig");
 
 pub const applyConvention = attributes.applyConvention;
+pub const applyFunctionVisibility = attributes.applyFunctionVisibility;
+pub const applyGlobalVisibility = attributes.applyGlobalVisibility;
 pub const applySecret = attributes.applySecret;
 pub const applyGcRef = attributes.applyGcRef;
 pub const validateConventionType = attributes.validateConventionType;
@@ -282,10 +284,16 @@ pub fn declareFunction(ctx: *Context, node: u32, id: Id, kind: types.Id, note: a
     {
         return ctx.fail(node, "conflicting GC strategies for a function declared before");
     }
+    const visibility = note.visibility orelse if (previous) |found| found.visibility else .default;
+    const constructor = note.constructor or (if (previous) |found| found.constructor else false);
+    const destructor = note.destructor or (if (previous) |found| found.destructor else false);
     try ctx.declare(id, .{
         .type = kind,
         .storage = .{ .function = name },
         .gc_strategy = declared_gc orelse previous_gc,
+        .visibility = visibility,
+        .constructor = constructor,
+        .destructor = destructor,
     });
 }
 

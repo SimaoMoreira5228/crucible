@@ -9,6 +9,7 @@ const control = @import("control.zig");
 const global = @import("global.zig");
 const constant = @import("constant.zig");
 const record = @import("record.zig");
+const constructors = @import("constructors.zig");
 const ast = @import("../parse/ast.zig");
 const capsule = @import("../parse/capsule.zig");
 const Id = @import("../lex/identifiers.zig").Id;
@@ -282,6 +283,7 @@ fn definition(ctx: *Context, node: u32) Error!void {
             result,
         ));
     if (specified.static) try ctx.succeed(node, c.ig_func_set_linkage(emitted, c.IG_LINKAGE_LOCAL));
+    try declarations.applyFunctionVisibility(ctx, node, emitted, declared_symbol.visibility, specified.static);
     const function_note = try ctx.note(node);
     if (function_note.tail) return ctx.fail(node, "musttail applies only to return statements");
     const declared_weak = ctx.weak.swapRemove(header.id);
@@ -360,6 +362,8 @@ fn definition(ctx: *Context, node: u32) Error!void {
     control.at(ctx, start);
     try lowerBody(ctx, body_tree, body);
     try finish(ctx, node, start);
+    if (declared_symbol.constructor) try constructors.emit(ctx, node, name, false);
+    if (declared_symbol.destructor) try constructors.emit(ctx, node, name, true);
     try ctx.leaveScope(scope);
 }
 

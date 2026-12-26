@@ -328,3 +328,35 @@ pub fn customConventionName(ctx: *Context, node: u32, name: ?[]const u8) Error![
     const text = name orelse return ctx.fail(node, "internal error: custom calling convention without a name");
     return ctx.arena.dupeSentinel(u8, text, 0);
 }
+
+pub fn applyFunctionVisibility(
+    ctx: *Context,
+    node: u32,
+    handle: *c.ig_func,
+    visibility: ast.Visibility,
+    local: bool,
+) Error!void {
+    if (visibility == .default or local) return;
+    const value: c.ig_visibility = switch (visibility) {
+        .default => unreachable,
+        .hidden => c.IG_VISIBILITY_HIDDEN,
+        .protected => c.IG_VISIBILITY_PROTECTED,
+    };
+    try ctx.succeed(node, c.ig_func_set_visibility(handle, value));
+}
+
+pub fn applyGlobalVisibility(
+    ctx: *Context,
+    node: u32,
+    handle: *c.ig_global,
+    visibility: ast.Visibility,
+    local: bool,
+) Error!void {
+    if (visibility == .default or local) return;
+    const value: c.ig_visibility = switch (visibility) {
+        .default => unreachable,
+        .hidden => c.IG_VISIBILITY_HIDDEN,
+        .protected => c.IG_VISIBILITY_PROTECTED,
+    };
+    try ctx.succeed(node, c.ig_global_set_visibility(handle, value));
+}

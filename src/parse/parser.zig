@@ -628,6 +628,24 @@ pub const Parser = struct {
                 note.transparent = true;
             } else if (std.mem.eql(u8, name, "weak")) {
                 note.weak = true;
+            } else if (std.mem.eql(u8, name, "visibility")) {
+                const value = argument orelse return self.fail("visibility requires a string argument");
+                if (value.kind != .string or value.text.len < 2) {
+                    return self.fail("visibility requires a string argument");
+                }
+                const spelling = value.text[1 .. value.text.len - 1];
+                if (std.mem.eql(u8, spelling, "default")) {
+                    note.visibility = .default;
+                } else if (std.mem.eql(u8, spelling, "hidden")) {
+                    note.visibility = .hidden;
+                } else if (std.mem.eql(u8, spelling, "protected")) {
+                    note.visibility = .protected;
+                } else {
+                    return self.fail("unsupported visibility; expected default, hidden or protected");
+                }
+            } else if (std.mem.eql(u8, name, "constructor") or std.mem.eql(u8, name, "destructor")) {
+                if (argument != null) return self.fail("constructor and destructor priorities are not supported yet");
+                if (std.mem.eql(u8, name, "constructor")) note.constructor = true else note.destructor = true;
             } else if (std.mem.eql(u8, name, "musttail") or std.mem.eql(u8, name, "tail")) {
                 note.tail = true;
             } else if (std.mem.eql(u8, name, "preserve_none")) {
@@ -688,6 +706,13 @@ pub const Parser = struct {
                     if (!std.mem.eql(u8, previous, wanted)) {
                         return self.fail("conflicting GC strategies");
                     }
+                }
+            }
+        }
+        if (note.visibility) |wanted| {
+            for (self.pending.items) |existing| {
+                if (existing.visibility) |previous| {
+                    if (previous != wanted) return self.fail("conflicting visibility attributes");
                 }
             }
         }

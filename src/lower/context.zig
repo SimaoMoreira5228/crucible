@@ -42,6 +42,9 @@ pub const Symbol = struct {
     type: types.Id,
     storage: Storage,
     gc_strategy: ?[]const u8 = null,
+    visibility: ast.Visibility = .default,
+    constructor: bool = false,
+    destructor: bool = false,
 };
 
 const Shadowed = struct {
@@ -172,6 +175,7 @@ pub const Context = struct {
     records: u32 = 0,
     function: ?*Function = null,
     strings: u32 = 0,
+    special_globals: u32 = 0,
     va_list: types.Id = 0,
     // NOTE: where expressions outside any function are typed.
     scratch: ?*Function = null,

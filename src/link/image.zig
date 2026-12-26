@@ -1,5 +1,6 @@
 const std = @import("std");
 const elf = @import("elf.zig");
+const elf_output = @import("elf_output.zig");
 
 pub const Target = enum {
     x86_64_linux,
@@ -49,8 +50,9 @@ pub const Result = struct {
     relocations: usize,
 };
 
-// NOTE: Profile contract: static non-PIE x86_64 Linux image whose built-in `_start` calls `main`
-// and exits through `exit_group`; TLS, constructors, unwind/debug metadata and dynamic linking are excluded.
+// NOTE: Profile contract: static non-PIE x86_64 Linux image whose built-in `_start` runs
+// `.init_array`, calls `main`, runs `.fini_array` in reverse and exits through `exit_group`;
+// TLS and dynamic linking are excluded. Debug sections and `.eh_frame` are preserved for inspection.
 pub fn capabilities(target: Target, profile: Profile) ?Capabilities {
     if (target != .x86_64_linux or profile != .freestanding_exit_main) return null;
     return .{
@@ -63,9 +65,9 @@ pub fn capabilities(target: Target, profile: Profile) ?Capabilities {
         .shared = false,
         .relocatable = false,
         .tls = false,
-        .constructors = false,
+        .constructors = true,
         .unwind = false,
-        .debug = false,
+        .debug = true,
         .builtin_start = true,
         .entry_symbol = "_start",
         .runtime_symbol = "main",
@@ -77,23 +79,44 @@ const image_base: u64 = 0x400000;
 const first_content_offset: u64 = 0x100;
 const page_size: u64 = 0x1000;
 const max_image_bytes: u64 = 64 * 1024 * 1024;
-const program_header_count: usize = 3;
 
 const runtime_code = [_]u8{
-    0x48, 0x31, 0xed,
-    0x48, 0x83, 0xe4,
-    0xf0, 0xe8, 0x00,
-    0x00, 0x00, 0x00,
-    0x89, 0xc7, 0xb8,
-    0xe7, 0x00, 0x00,
-    0x00, 0x0f, 0x05,
-    0xf4,
+    0x31, 0xed, 0x48, 0x83, 0xe4, 0xf0, 0x48, 0x8d,
+    0x1d, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x2d,
+    0x00, 0x00, 0x00, 0x00, 0x48, 0x39, 0xeb, 0x73,
+    0x10, 0x48, 0x8b, 0x03, 0x48, 0x85, 0xc0, 0x74,
+    0x02, 0xff, 0xd0, 0x48, 0x83, 0xc3, 0x08, 0xeb,
+    0xeb, 0x48, 0x8d, 0x05, 0x00, 0x00, 0x00, 0x00,
+    0xff, 0xd0, 0x41, 0x89, 0xc4, 0x48, 0x8d, 0x1d,
+    0x00, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x2d, 0x00,
+    0x00, 0x00, 0x00, 0x48, 0x39, 0xeb, 0x76, 0x10,
+    0x48, 0x83, 0xeb, 0x08, 0x48, 0x8b, 0x03, 0x48,
+    0x85, 0xc0, 0x74, 0xef, 0xff, 0xd0, 0xeb, 0xeb,
+    0x44, 0x89, 0xe7, 0xb8, 0xe7, 0x00, 0x00, 0x00,
+    0x0f, 0x05, 0xf4,
 };
-const runtime_call_displacement: u64 = 8;
 
 const Resolved = struct {
     address: u64,
     weak: bool,
+};
+
+const Layout = struct {
+    first_end: u64,
+    data_file_offset: u64,
+    file_data_end: u64,
+    second_filesz: u64,
+    second_memsz: u64,
+    got_offset: u64 = 0,
+    got_count: usize = 0,
+    init_start: u64 = 0,
+    init_end: u64 = 0,
+    fini_start: u64 = 0,
+    fini_end: u64 = 0,
+    shstrtab_index: usize = 0,
+    shstrtab_offset: u64 = 0,
+    headers_offset: u64 = 0,
+    total_size: u64 = 0,
 };
 
 pub fn link(arena: std.mem.Allocator, options: Options) !Result {
@@ -105,46 +128,22 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
     const objects = try arena.alloc(elf.Object, options.objects.len);
     for (options.objects, objects) |bytes, *parsed| parsed.* = try elf.parse(arena, bytes);
 
-    var cursor: u64 = first_content_offset;
-    const runtime_offset = cursor;
-    const runtime_addr = try addU64(image_base, runtime_offset);
-    cursor = try addU64(cursor, runtime_code.len);
+    var outputs: std.ArrayList(elf_output.Section) = .empty;
+    var layout = try layoutImage(arena, objects, &outputs);
+    const image = try arena.alloc(u8, @intCast(layout.total_size));
+    @memset(image, 0);
+    const runtime_offset: u64 = first_content_offset;
+    @memcpy(image[runtime_offset..][0..runtime_code.len], &runtime_code);
+
     for (objects) |*object| {
         for (object.sections) |*section| {
-            if (section.kind == .text) cursor = try placeSection(section, cursor);
+            if (section.kind == .bss) continue;
+            const length: usize = @intCast(section.copy_size);
+            const offset: usize = @intCast(section.out_offset);
+            if (offset > image.len or length > image.len - offset) return error.ImageTooLarge;
+            @memcpy(image[offset..][0..length], section.data[0..length]);
         }
     }
-    for (objects) |*object| {
-        for (object.sections) |*section| {
-            if (section.kind == .rodata) cursor = try placeSection(section, cursor);
-        }
-    }
-    const first_end = cursor;
-    const data_file_offset = try alignUpU64(first_end, page_size);
-    cursor = data_file_offset;
-    for (objects) |*object| {
-        for (object.sections) |*section| {
-            if (section.kind == .data) cursor = try placeSection(section, cursor);
-        }
-    }
-    const data_file_end = cursor;
-    for (objects) |*object| {
-        for (object.sections) |*section| {
-            if (section.kind != .bss) continue;
-            const min_addr = try addU64(image_base, cursor);
-            const aligned = try alignUpU64(min_addr, section.alignment);
-            const offset = aligned - image_base;
-            if (offset > max_image_bytes or section.size > max_image_bytes - offset) return error.ImageTooLarge;
-            section.out_addr = aligned;
-            section.out_offset = 0;
-            cursor = offset + section.size;
-        }
-    }
-    var final_file_size = data_file_end;
-    if (final_file_size == data_file_offset) final_file_size += 1;
-    if (final_file_size > max_image_bytes) return error.ImageTooLarge;
-    const second_filesz = final_file_size - data_file_offset;
-    const second_memsz = @max(second_filesz, if (cursor > data_file_offset) cursor - data_file_offset else 0);
 
     var globals: std.StringHashMapUnmanaged(Resolved) = .empty;
     for (objects) |*object| {
@@ -155,9 +154,7 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
                 .absolute => |value| value,
                 .section => |location| blk: {
                     if (location.index >= object.sections.len) return error.InvalidObject;
-                    const section = &object.sections[location.index];
-                    if (location.offset > section.size) return error.InvalidObject;
-                    break :blk try addU64(section.out_addr, location.offset);
+                    break :blk try symbolAddress(&object.sections[location.index], location.offset);
                 },
             };
             const weak = symbol.bind == .weak;
@@ -174,23 +171,8 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
     if (globals.contains(caps.entry_symbol)) return error.DuplicateSymbol;
     const runtime_symbol = globals.get(caps.runtime_symbol) orelse return error.UndefinedSymbol;
 
-    const image_length: usize = @intCast(final_file_size);
-    const image = try arena.alloc(u8, image_length);
-    @memset(image, 0);
-    const runtime_start: usize = @intCast(runtime_offset);
-    @memcpy(image[runtime_start..][0..runtime_code.len], &runtime_code);
-    for (objects) |*object| {
-        for (object.sections) |*section| {
-            if (section.kind == .bss) continue;
-            if (section.data.len != section.size) return error.InvalidObject;
-            const offset: usize = @intCast(section.out_offset);
-            const size: usize = @intCast(section.size);
-            if (offset > image.len or size > image.len - offset) return error.ImageTooLarge;
-            @memcpy(image[offset..][0..size], section.data);
-        }
-    }
-
     var relocation_count: usize = 0;
+    var got_index: usize = 0;
     for (objects) |*object| {
         for (object.relocations) |relocation| {
             if (relocation.section_index >= object.sections.len) return error.InvalidObject;
@@ -198,19 +180,27 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
             const width: u64 = switch (relocation.kind) {
                 elf.r_x86_64_none => continue,
                 elf.r_x86_64_64 => 8,
-                elf.r_x86_64_pc32, elf.r_x86_64_plt32, elf.r_x86_64_32, elf.r_x86_64_32s => 4,
+                elf.r_x86_64_pc32,
+                elf.r_x86_64_plt32,
+                elf.r_x86_64_32,
+                elf.r_x86_64_32s,
+                elf.r_x86_64_gotpcrel,
+                elf.r_x86_64_gotpcrelx,
+                elf.r_x86_64_rex_gotpcrelx,
+                => 4,
                 else => return error.UnsupportedRelocation,
             };
-            if (relocation.offset > section.size or width > section.size - relocation.offset) {
+            if (relocation.offset > section.copy_size or width > section.copy_size - relocation.offset) {
                 return error.InvalidRelocation;
             }
             const patch_offset_u64 = try addU64(section.out_offset, relocation.offset);
+            if (patch_offset_u64 > image.len or width > image.len - patch_offset_u64) {
+                return error.InvalidRelocation;
+            }
+            const target_offset: usize = @intCast(patch_offset_u64);
             const patch_addr = try addU64(section.out_addr, relocation.offset);
             const symbol_address = try resolveSymbol(object, relocation.symbol_index, &globals);
             const addend: i128 = relocation.addend;
-            const position: i128 = patch_addr;
-            const target_offset: usize = @intCast(patch_offset_u64);
-            if (target_offset > image.len or width > image.len - target_offset) return error.InvalidRelocation;
             switch (relocation.kind) {
                 elf.r_x86_64_64 => {
                     const value = @as(i128, symbol_address) + addend;
@@ -218,8 +208,10 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
                     std.mem.writeInt(u64, image[target_offset..][0..8], @intCast(value), .little);
                 },
                 elf.r_x86_64_pc32, elf.r_x86_64_plt32 => {
-                    const value = @as(i128, symbol_address) + addend - position;
-                    if (value < std.math.minInt(i32) or value > std.math.maxInt(i32)) return error.InvalidRelocation;
+                    const value = @as(i128, symbol_address) + addend - @as(i128, patch_addr);
+                    if (value < std.math.minInt(i32) or value > std.math.maxInt(i32)) {
+                        return error.InvalidRelocation;
+                    }
                     std.mem.writeInt(u32, image[target_offset..][0..4], @bitCast(@as(i32, @intCast(value))), .little);
                 },
                 elf.r_x86_64_32 => {
@@ -229,24 +221,53 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
                 },
                 elf.r_x86_64_32s => {
                     const value = @as(i128, symbol_address) + addend;
-                    if (value < std.math.minInt(i32) or value > std.math.maxInt(i32)) return error.InvalidRelocation;
+                    if (value < std.math.minInt(i32) or value > std.math.maxInt(i32)) {
+                        return error.InvalidRelocation;
+                    }
                     std.mem.writeInt(u32, image[target_offset..][0..4], @bitCast(@as(i32, @intCast(value))), .little);
+                },
+                elf.r_x86_64_gotpcrel, elf.r_x86_64_gotpcrelx, elf.r_x86_64_rex_gotpcrelx => {
+                    if (got_index >= layout.got_count) return error.InvalidRelocation;
+                    const slot_offset_u64 = try addU64(layout.got_offset, @as(u64, @intCast(got_index)) * 8);
+                    if (slot_offset_u64 + 8 > image.len) return error.InvalidRelocation;
+                    const slot_offset: usize = @intCast(slot_offset_u64);
+                    std.mem.writeInt(u64, image[slot_offset..][0..8], symbol_address, .little);
+                    const slot_addr = try addU64(image_base, layout.got_offset + @as(u64, @intCast(got_index)) * 8);
+                    const value = @as(i128, slot_addr) + addend - @as(i128, patch_addr);
+                    if (value < std.math.minInt(i32) or value > std.math.maxInt(i32)) {
+                        return error.InvalidRelocation;
+                    }
+                    std.mem.writeInt(u32, image[target_offset..][0..4], @bitCast(@as(i32, @intCast(value))), .little);
+                    got_index += 1;
                 },
                 else => unreachable,
             }
             relocation_count += 1;
         }
     }
+    if (got_index != layout.got_count) return error.InvalidRelocation;
 
-    const call_field_addr = try addU64(runtime_addr, runtime_call_displacement);
-    const call_displacement = @as(i128, runtime_symbol.address) - @as(i128, call_field_addr) - 4;
-    if (call_displacement < std.math.minInt(i32) or call_displacement > std.math.maxInt(i32)) {
-        return error.InvalidRelocation;
-    }
-    const call_field_offset: usize = @intCast(try addU64(runtime_offset, runtime_call_displacement));
-    std.mem.writeInt(u32, image[call_field_offset..][0..4], @bitCast(@as(i32, @intCast(call_displacement))), .little);
+    const runtime_addr = try addU64(image_base, runtime_offset);
+    try patchRip32(image, runtime_offset, 9, layout.init_start);
+    try patchRip32(image, runtime_offset, 16, layout.init_end);
+    try patchRip32(image, runtime_offset, 44, runtime_symbol.address);
+    try patchRip32(image, runtime_offset, 56, layout.fini_end);
+    try patchRip32(image, runtime_offset, 63, layout.fini_start);
 
-    writeElfHeader(image, runtime_addr, first_end, data_file_offset, second_filesz, second_memsz);
+    elf_output.write(
+        image,
+        image_base,
+        runtime_addr,
+        layout.first_end,
+        layout.data_file_offset,
+        layout.second_filesz,
+        layout.second_memsz,
+        outputs.items,
+        layout.shstrtab_index,
+        @intCast(layout.shstrtab_offset),
+        @intCast(layout.headers_offset),
+    );
+    _ = &layout;
     return .{
         .image = image,
         .entry = runtime_addr,
@@ -255,15 +276,278 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
     };
 }
 
-fn placeSection(section: *elf.Section, cursor: u64) !u64 {
+fn layoutImage(
+    arena: std.mem.Allocator,
+    objects: []elf.Object,
+    outputs: *std.ArrayList(elf_output.Section),
+) !Layout {
+    var cursor: u64 = first_content_offset;
+    const runtime_offset = cursor;
+    cursor = try addU64(cursor, runtime_code.len);
+    const text_start = runtime_offset;
+    for (objects) |*object| {
+        for (object.sections) |*section| {
+            if (section.kind == .text) cursor = try placeLoaded(section, cursor);
+        }
+    }
+    const text_end = cursor;
+    _ = try appendOutput(arena, outputs, ".text", 1, 6, image_base + text_start, text_start, text_end - text_start, 16, 0);
+
+    const rodata_start = alignUpU64(cursor, 8) catch return error.ImageTooLarge;
+    cursor = rodata_start;
+    var has_rodata = false;
+    for (objects) |*object| {
+        for (object.sections) |*section| {
+            if (section.kind != .rodata) continue;
+            has_rodata = true;
+            cursor = try placeLoaded(section, cursor);
+        }
+    }
+    if (has_rodata) {
+        _ = try appendOutput(arena, outputs, ".rodata", 1, 2, image_base + rodata_start, rodata_start, cursor - rodata_start, 8, 0);
+    }
+
+    const eh_start = alignUpU64(cursor, 8) catch return error.ImageTooLarge;
+    cursor = eh_start;
+    var has_eh = false;
+    for (objects) |*object| {
+        for (object.sections) |*section| {
+            if (section.kind != .eh_frame) continue;
+            has_eh = true;
+            section.copy_size = trimmedEhSize(section);
+            const aligned = try alignUpAddressAndPlace(section, cursor, section.copy_size);
+            cursor = aligned;
+        }
+    }
+    if (has_eh) {
+        cursor = try addU64(cursor, 4);
+        _ = try appendOutput(arena, outputs, ".eh_frame", 1, 2, image_base + eh_start, eh_start, cursor - eh_start, 8, 0);
+    }
+    const first_end = cursor;
+
+    const data_file_offset = alignUpU64(first_end, page_size) catch return error.ImageTooLarge;
+    cursor = data_file_offset;
+    const data_start = cursor;
+    var has_data = false;
+    for (objects) |*object| {
+        for (object.sections) |*section| {
+            if (section.kind != .data) continue;
+            has_data = true;
+            cursor = try placeLoaded(section, cursor);
+        }
+    }
+    if (has_data) {
+        _ = try appendOutput(arena, outputs, ".data", 1, 3, image_base + data_start, data_start, cursor - data_start, 16, 0);
+    }
+
+    var got_count: usize = 0;
+    for (objects) |*object| {
+        for (object.relocations) |relocation| {
+            if (isGotRelocation(relocation.kind)) got_count += 1;
+        }
+    }
+    var got_offset: u64 = 0;
+    if (got_count > 0) {
+        got_offset = alignUpU64(cursor, 8) catch return error.ImageTooLarge;
+        cursor = try addU64(got_offset, @as(u64, @intCast(got_count)) * 8);
+        _ = try appendOutput(arena, outputs, ".got", 1, 3, image_base + got_offset, got_offset, @as(u64, @intCast(got_count)) * 8, 8, 0);
+    }
+
+    var init_start: u64 = 0;
+    var init_end: u64 = 0;
+    if (hasKind(objects, .init_array)) {
+        init_start = alignUpU64(cursor, 8) catch return error.ImageTooLarge;
+        cursor = init_start;
+        for (objects) |*object| {
+            for (object.sections) |*section| {
+                if (section.kind == .init_array) cursor = try placeLoaded(section, cursor);
+            }
+        }
+        init_end = cursor;
+        _ = try appendOutput(arena, outputs, ".init_array", 14, 3, image_base + init_start, init_start, init_end - init_start, 8, 8);
+    }
+
+    var fini_start: u64 = 0;
+    var fini_end: u64 = 0;
+    if (hasKind(objects, .fini_array)) {
+        fini_start = alignUpU64(cursor, 8) catch return error.ImageTooLarge;
+        cursor = fini_start;
+        for (objects) |*object| {
+            for (object.sections) |*section| {
+                if (section.kind == .fini_array) cursor = try placeLoaded(section, cursor);
+            }
+        }
+        fini_end = cursor;
+        _ = try appendOutput(arena, outputs, ".fini_array", 15, 3, image_base + fini_start, fini_start, fini_end - fini_start, 8, 8);
+    }
+
+    const data_file_end = cursor;
+    const file_data_end = if (data_file_end == data_file_offset) data_file_offset + 1 else data_file_end;
+    if (file_data_end > max_image_bytes) return error.ImageTooLarge;
+
+    const bss_start = alignUpU64(file_data_end, 8) catch return error.ImageTooLarge;
+    var bss_cursor = bss_start;
+    var has_bss = false;
+    for (objects) |*object| {
+        for (object.sections) |*section| {
+            if (section.kind != .bss) continue;
+            has_bss = true;
+            bss_cursor = try placeBss(section, bss_cursor);
+        }
+    }
+    if (has_bss) {
+        _ = try appendOutput(arena, outputs, ".bss", 8, 3, image_base + bss_start, file_data_end, bss_cursor - bss_start, 8, 0);
+    }
+    const second_filesz = file_data_end - data_file_offset;
+    const memory_end = if (has_bss) bss_cursor else file_data_end;
+    const second_memsz = memory_end - data_file_offset;
+
+    var debug_names: std.ArrayList([]const u8) = .empty;
+    for (objects) |*object| {
+        for (object.sections) |section| {
+            if (section.kind != .debug) continue;
+            var found = false;
+            for (debug_names.items) |name| {
+                if (std.mem.eql(u8, name, section.name)) found = true;
+            }
+            if (!found) try debug_names.append(arena, section.name);
+        }
+    }
+    cursor = file_data_end;
+    for (debug_names.items) |name| {
+        const output_index = try appendOutput(arena, outputs, name, 1, 0, 0, cursor, 0, 1, 0);
+        var local_cursor: u64 = 0;
+        for (objects) |*object| {
+            for (object.sections) |*section| {
+                if (section.kind != .debug or !std.mem.eql(u8, section.name, name)) continue;
+                local_cursor = alignUpU64(local_cursor, section.alignment) catch return error.ImageTooLarge;
+                section.debug_base = local_cursor;
+                section.out_offset = cursor + local_cursor;
+                section.out_addr = 0;
+                local_cursor = try addU64(local_cursor, section.copy_size);
+            }
+        }
+        outputs.items[output_index].size = local_cursor;
+        cursor = try addU64(cursor, local_cursor);
+    }
+
+    const shstrtab_index = try appendOutput(arena, outputs, ".shstrtab", 3, 0, 0, cursor, 0, 1, 0);
+    var shstrtab_size: u64 = 1;
+    for (outputs.items) |section| {
+        shstrtab_size = try addU64(shstrtab_size, section.name.len + 1);
+    }
+    const shstrtab_offset = cursor;
+    outputs.items[shstrtab_index].offset = shstrtab_offset;
+    outputs.items[shstrtab_index].size = shstrtab_size;
+    cursor = try addU64(cursor, shstrtab_size);
+    const headers_offset = alignUpU64(cursor, 8) catch return error.ImageTooLarge;
+    const total_size = try addU64(headers_offset, @as(u64, @intCast(outputs.items.len + 1)) * 64);
+    if (total_size > max_image_bytes) return error.ImageTooLarge;
+
+    return .{
+        .first_end = first_end,
+        .data_file_offset = data_file_offset,
+        .file_data_end = file_data_end,
+        .second_filesz = second_filesz,
+        .second_memsz = second_memsz,
+        .got_offset = got_offset,
+        .got_count = got_count,
+        .init_start = if (init_end > init_start) image_base + init_start else 0,
+        .init_end = if (init_end > init_start) image_base + init_end else 0,
+        .fini_start = if (fini_end > fini_start) image_base + fini_start else 0,
+        .fini_end = if (fini_end > fini_start) image_base + fini_end else 0,
+        .shstrtab_index = shstrtab_index,
+        .shstrtab_offset = shstrtab_offset,
+        .headers_offset = headers_offset,
+        .total_size = total_size,
+    };
+}
+
+fn appendOutput(
+    arena: std.mem.Allocator,
+    outputs: *std.ArrayList(elf_output.Section),
+    name: []const u8,
+    section_type: u32,
+    flags: u64,
+    addr: u64,
+    offset: u64,
+    size: u64,
+    alignment: u64,
+    entsize: u64,
+) !usize {
+    const index = outputs.items.len;
+    try outputs.append(arena, .{
+        .name = name,
+        .section_type = section_type,
+        .flags = flags,
+        .addr = addr,
+        .offset = offset,
+        .size = size,
+        .alignment = alignment,
+        .entsize = entsize,
+    });
+    return index;
+}
+
+fn placeLoaded(section: *elf.Section, cursor: u64) !u64 {
     if (section.alignment > max_image_bytes) return error.ImageTooLarge;
     const min_addr = try addU64(image_base, cursor);
-    const aligned = try alignUpU64(min_addr, section.alignment);
+    const aligned = alignUpU64(min_addr, section.alignment) catch return error.ImageTooLarge;
     const offset = aligned - image_base;
     if (offset > max_image_bytes or section.size > max_image_bytes - offset) return error.ImageTooLarge;
     section.out_addr = aligned;
     section.out_offset = offset;
     return offset + section.size;
+}
+
+fn alignUpAddressAndPlace(section: *elf.Section, cursor: u64, size: u64) !u64 {
+    if (section.alignment > max_image_bytes) return error.ImageTooLarge;
+    const min_addr = try addU64(image_base, cursor);
+    const aligned = alignUpU64(min_addr, section.alignment) catch return error.ImageTooLarge;
+    const offset = aligned - image_base;
+    if (offset > max_image_bytes or size > max_image_bytes - offset) return error.ImageTooLarge;
+    section.out_addr = aligned;
+    section.out_offset = offset;
+    return offset + size;
+}
+
+fn placeBss(section: *elf.Section, cursor: u64) !u64 {
+    if (section.alignment > max_image_bytes) return error.ImageTooLarge;
+    const min_addr = try addU64(image_base, cursor);
+    const aligned = alignUpU64(min_addr, section.alignment) catch return error.ImageTooLarge;
+    const offset = aligned - image_base;
+    if (offset > max_image_bytes or section.size > max_image_bytes - offset) return error.ImageTooLarge;
+    section.out_addr = aligned;
+    section.out_offset = 0;
+    return offset + section.size;
+}
+
+fn hasKind(objects: []const elf.Object, kind: elf.SectionKind) bool {
+    for (objects) |object| {
+        for (object.sections) |section| {
+            if (section.kind == kind) return true;
+        }
+    }
+    return false;
+}
+
+fn trimmedEhSize(section: *const elf.Section) u64 {
+    if (section.data.len < 4 or section.size < 4) return section.size;
+    const tail = section.data[section.data.len - 4 ..];
+    if (tail[0] == 0 and tail[1] == 0 and tail[2] == 0 and tail[3] == 0) return section.size - 4;
+    return section.size;
+}
+
+fn isGotRelocation(kind: u32) bool {
+    return kind == elf.r_x86_64_gotpcrel or
+        kind == elf.r_x86_64_gotpcrelx or
+        kind == elf.r_x86_64_rex_gotpcrelx;
+}
+
+fn symbolAddress(section: *const elf.Section, offset: u64) !u64 {
+    if (offset > section.size) return error.InvalidObject;
+    if (section.kind == .debug) return addU64(section.debug_base, offset);
+    return addU64(section.out_addr, offset);
 }
 
 fn resolveSymbol(
@@ -277,78 +561,25 @@ fn resolveSymbol(
         .absolute => |value| value,
         .section => |location| blk: {
             if (location.index >= object.sections.len) return error.InvalidObject;
-            const section = &object.sections[location.index];
-            if (location.offset > section.size) return error.InvalidObject;
-            break :blk try addU64(section.out_addr, location.offset);
+            break :blk try symbolAddress(&object.sections[location.index], location.offset);
         },
         .undefined => blk: {
             if (symbol.bind == .local) return error.UndefinedSymbol;
-            const resolved = globals.get(symbol.name) orelse return error.UndefinedSymbol;
-            break :blk resolved.address;
+            if (globals.get(symbol.name)) |resolved| break :blk resolved.address;
+            if (symbol.bind == .weak) break :blk 0;
+            return error.UndefinedSymbol;
         },
         .dropped => return error.UnsupportedSection,
     };
 }
 
-fn writeElfHeader(
-    image: []u8,
-    entry: u64,
-    first_filesz: u64,
-    data_offset: u64,
-    data_filesz: u64,
-    data_memsz: u64,
-) void {
-    const ident = [_]u8{ 0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-    @memcpy(image[0..16], &ident);
-    std.mem.writeInt(u16, image[16..18], 2, .little);
-    std.mem.writeInt(u16, image[18..20], 62, .little);
-    std.mem.writeInt(u32, image[20..24], 1, .little);
-    std.mem.writeInt(u64, image[24..32], entry, .little);
-    std.mem.writeInt(u64, image[32..40], 64, .little);
-    std.mem.writeInt(u64, image[40..48], 0, .little);
-    std.mem.writeInt(u32, image[48..52], 0, .little);
-    std.mem.writeInt(u16, image[52..54], 64, .little);
-    std.mem.writeInt(u16, image[54..56], 56, .little);
-    std.mem.writeInt(u16, image[56..58], program_header_count, .little);
-    std.mem.writeInt(u16, image[58..60], 0, .little);
-    std.mem.writeInt(u16, image[60..62], 0, .little);
-    std.mem.writeInt(u16, image[62..64], 0, .little);
-
-    const base = 64;
-    writeProgramHeader(image, base, 1, 5, 0, image_base, first_filesz, first_filesz, page_size);
-    writeProgramHeader(
-        image,
-        base + 56,
-        1,
-        6,
-        data_offset,
-        image_base + data_offset,
-        data_filesz,
-        data_memsz,
-        page_size,
-    );
-    writeProgramHeader(image, base + 112, 0x6474e551, 6, 0, 0, 0, 0, 16);
-}
-
-fn writeProgramHeader(
-    image: []u8,
-    offset: usize,
-    header_type: u32,
-    flags: u32,
-    file_offset: u64,
-    virtual_address: u64,
-    file_size: u64,
-    memory_size: u64,
-    alignment: u64,
-) void {
-    std.mem.writeInt(u32, image[offset..][0..4], header_type, .little);
-    std.mem.writeInt(u32, image[offset + 4 ..][0..4], flags, .little);
-    std.mem.writeInt(u64, image[offset + 8 ..][0..8], file_offset, .little);
-    std.mem.writeInt(u64, image[offset + 16 ..][0..8], virtual_address, .little);
-    std.mem.writeInt(u64, image[offset + 24 ..][0..8], virtual_address, .little);
-    std.mem.writeInt(u64, image[offset + 32 ..][0..8], file_size, .little);
-    std.mem.writeInt(u64, image[offset + 40 ..][0..8], memory_size, .little);
-    std.mem.writeInt(u64, image[offset + 48 ..][0..8], alignment, .little);
+fn patchRip32(image: []u8, runtime_offset: u64, field_offset: u64, target: u64) !void {
+    const field_addr = try addU64(try addU64(image_base, runtime_offset), field_offset);
+    const value = @as(i128, target) - @as(i128, field_addr) - 4;
+    if (value < std.math.minInt(i32) or value > std.math.maxInt(i32)) return error.InvalidRelocation;
+    const offset: usize = @intCast(try addU64(runtime_offset, field_offset));
+    if (offset + 4 > image.len) return error.InvalidRelocation;
+    std.mem.writeInt(u32, image[offset..][0..4], @bitCast(@as(i32, @intCast(value))), .little);
 }
 
 fn addU64(a: u64, b: anytype) !u64 {

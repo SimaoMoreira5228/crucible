@@ -90,6 +90,12 @@ pub const Node = struct {
     size: u32,
 };
 
+pub const Visibility = enum(u8) {
+    default,
+    hidden,
+    protected,
+};
+
 // NOTE: what attributes and `asm` names say about a declaration or a struct.
 pub const Note = struct {
     packed_layout: bool = false,
@@ -100,6 +106,9 @@ pub const Note = struct {
     symbol: ?u32 = null,
     unsupported: bool = false,
     weak: bool = false,
+    visibility: ?Visibility = null,
+    constructor: bool = false,
+    destructor: bool = false,
     transparent: bool = false,
     bounds: u32 = 0,
     tail: bool = false,
@@ -119,6 +128,9 @@ pub const Note = struct {
         if (other.symbol != null) self.symbol = other.symbol;
         self.unsupported = self.unsupported or other.unsupported;
         self.weak = self.weak or other.weak;
+        if (other.visibility != null) self.visibility = other.visibility;
+        self.constructor = self.constructor or other.constructor;
+        self.destructor = self.destructor or other.destructor;
         self.transparent = self.transparent or other.transparent;
         self.bounds = @max(self.bounds, other.bounds);
         self.tail = self.tail or other.tail;
