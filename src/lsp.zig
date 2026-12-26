@@ -11,6 +11,7 @@ pub const Limits = struct {
     max_revisions: usize = 4,
     max_diagnostics: usize = 512,
     max_message_bytes: usize = 8 * 1024 * 1024,
+    max_active_requests: usize = 64,
 };
 
 pub const Config = struct {
@@ -43,6 +44,12 @@ const Document = struct {
 const protocol = @import("lsp/protocol.zig");
 const Payload = protocol.Payload;
 
+const RegisteredRequest = struct {
+    key: []const u8,
+    cancel: *cancel_mod.Cancel,
+    token: cancel_mod.Cancellation,
+};
+
 const RequestError = error{
     InvalidParams,
     UnknownDocument,
@@ -57,6 +64,8 @@ pub const Server = struct {
     options: tooling.Options,
     settings: tooling.Settings,
     documents: std.StringHashMapUnmanaged(Document) = .empty,
+    active_requests: std.StringHashMapUnmanaged(*cancel_mod.Cancel) = .empty,
+    active_mutex: std.Io.Mutex = .init,
     total_bytes: usize = 0,
     tick: u64 = 0,
     initialized: bool = false,
@@ -78,7 +87,19 @@ pub const Server = struct {
         var iterator = self.documents.valueIterator();
         while (iterator.next()) |document| document.deinit(self.gpa);
         self.documents.deinit(self.gpa);
+        var active = self.active_requests.iterator();
+        while (active.next()) |entry| {
+            self.gpa.free(entry.key_ptr.*);
+            self.gpa.destroy(entry.value_ptr.*);
+        }
+        self.active_requests.deinit(self.gpa);
         self.* = undefined;
+    }
+
+    pub fn activeRequestCount(self: *Server) usize {
+        self.active_mutex.lockUncancelable(self.io);
+        defer self.active_mutex.unlock(self.io);
+        return self.active_requests.count();
     }
 
     pub fn stats(self: *Server) Stats {
@@ -116,19 +137,85 @@ pub const Server = struct {
         const params: std.json.Value = object.get("params") orelse .{ .null = {} };
         const id = object.get("id");
 
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        if (self.exited) return null;
+        if (std.mem.eql(u8, method, "$/cancelRequest")) {
+            self.cancelActiveRequest(arena, params);
+            return null;
+        }
         if (id) |request_id| {
-            const payload = self.dispatchRequest(arena, method, params, cancel) catch |err| switch (err) {
+            if (cancel) |token| {
+                token.check() catch return try protocol.encodeError(arena, request_id, -32800, "request cancelled");
+            }
+            const registered = self.registerActiveRequest(request_id) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.TooManyActiveRequests => return try protocol.encodeError(arena, request_id, -32000, "too many active requests"),
+            };
+            defer if (registered) |request| self.unregisterActiveRequest(request);
+            const request_cancel = if (registered) |request| request.token else cancel;
+            if (request_cancel) |token| {
+                token.check() catch return try protocol.encodeError(arena, request_id, -32800, "request cancelled");
+            }
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.exited) return null;
+            if (request_cancel) |token| {
+                token.check() catch return try protocol.encodeError(arena, request_id, -32800, "request cancelled");
+            }
+            var payload = self.dispatchRequest(arena, method, params, request_cancel) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.Cancelled => Payload{ .failed = .{ .code = -32800, .message = "request cancelled" } },
                 error.UnknownDocument => Payload{ .failed = .{ .code = -32602, .message = "unknown document" } },
                 error.InvalidParams => Payload{ .failed = .{ .code = -32602, .message = "invalid params" } },
             };
+            if (request_cancel) |token| {
+                token.check() catch {
+                    payload = .{ .failed = .{ .code = -32800, .message = "request cancelled" } };
+                };
+            }
+            if (cancel) |token| {
+                token.check() catch {
+                    payload = .{ .failed = .{ .code = -32800, .message = "request cancelled" } };
+                };
+            }
             return try protocol.encodeResponse(arena, request_id, payload);
         }
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.exited) return null;
         return try self.dispatchNotification(arena, method, params, cancel);
+    }
+
+    fn registerActiveRequest(self: *Server, id: std.json.Value) !?RegisteredRequest {
+        const key = (try formatRequestKey(self.gpa, id)) orelse return null;
+        errdefer self.gpa.free(key);
+        const cancellation = try self.gpa.create(cancel_mod.Cancel);
+        errdefer self.gpa.destroy(cancellation);
+        cancellation.* = .{};
+        const token = cancellation.handle();
+        self.active_mutex.lockUncancelable(self.io);
+        defer self.active_mutex.unlock(self.io);
+        if (self.active_requests.count() >= self.limits.max_active_requests) {
+            return error.TooManyActiveRequests;
+        }
+        try self.active_requests.put(self.gpa, key, cancellation);
+        return .{ .key = key, .cancel = cancellation, .token = token };
+    }
+
+    fn unregisterActiveRequest(self: *Server, request: RegisteredRequest) void {
+        self.active_mutex.lockUncancelable(self.io);
+        defer self.active_mutex.unlock(self.io);
+        if (self.active_requests.fetchRemove(request.key)) |_| {
+            self.gpa.free(request.key);
+            self.gpa.destroy(request.cancel);
+        }
+    }
+
+    fn cancelActiveRequest(self: *Server, arena: std.mem.Allocator, params: std.json.Value) void {
+        const object = paramsObject(params) orelse return;
+        const id = object.get("id") orelse return;
+        const key = (formatRequestKey(arena, id) catch return) orelse return;
+        self.active_mutex.lockUncancelable(self.io);
+        defer self.active_mutex.unlock(self.io);
+        if (self.active_requests.get(key)) |cancellation| cancellation.cancel();
     }
 
     fn dispatchRequest(
@@ -189,7 +276,6 @@ pub const Server = struct {
                 error.OutOfMemory => return error.OutOfMemory,
             };
         }
-        if (std.mem.eql(u8, method, "$/cancelRequest")) return null;
         if (std.mem.eql(u8, method, "exit")) {
             self.exited = true;
             return null;
@@ -463,6 +549,24 @@ pub const Server = struct {
         };
     }
 };
+
+fn formatRequestKey(gpa: std.mem.Allocator, id: std.json.Value) !?[]const u8 {
+    var key: std.ArrayList(u8) = .empty;
+    errdefer key.deinit(gpa);
+    switch (id) {
+        .integer => |number| try key.print(gpa, "n:{d}", .{number}),
+        .number_string => |text| {
+            try key.appendSlice(gpa, "n:");
+            try key.appendSlice(gpa, text);
+        },
+        .string => |text| {
+            try key.appendSlice(gpa, "s:");
+            try key.appendSlice(gpa, text);
+        },
+        else => return null,
+    }
+    return try key.toOwnedSlice(gpa);
+}
 
 fn paramsObject(params: std.json.Value) ?std.json.ObjectMap {
     return switch (params) {

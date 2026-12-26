@@ -419,3 +419,122 @@ test "lsp server rejects cancelled work and malformed protocol messages" {
     )).?;
     try std.testing.expect(hasText(query_response, "\"text\":\"1\""));
 }
+
+const Worker = struct {
+    server: *crucible.LspServer,
+    arena: *std.heap.ArenaAllocator,
+    message: []const u8,
+    response: ?[]const u8 = null,
+
+    fn run(self: *Worker) void {
+        self.response = self.server.handle(self.arena.allocator(), self.message, null) catch null;
+    }
+};
+
+fn waitActiveRequests(server: *crucible.LspServer, expected: usize) !void {
+    var spins: usize = 0;
+    while (server.activeRequestCount() < expected) : (spins += 1) {
+        if (spins > 20_000_000) return error.TestTimeout;
+        std.Thread.yield() catch {};
+    }
+}
+
+test "lsp server cancels active requests by id and enforces the active bound" {
+    const uri = "file:///tmp/cancel-active.c";
+    var source: std.ArrayList(u8) = .empty;
+    defer source.deinit(gpa);
+    for (0..30_000) |_| try source.appendSlice(gpa, "long v;\n");
+
+    var server = crucible.LspServer.init(gpa, std.testing.io, .{
+        .limits = .{ .max_active_requests = 2 },
+    });
+    defer server.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    _ = (try server.handle(arena, try openMessage(arena, uri, 1, source.items), null)).?;
+
+    const query_message =
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"crucible/query\",\"params\":{\"uri\":\"file:///tmp/cancel-active.c\",\"kind\":\"tokens\"}}";
+    var query_arena = std.heap.ArenaAllocator.init(gpa);
+    defer query_arena.deinit();
+    var query_worker = Worker{ .server = &server, .arena = &query_arena, .message = query_message };
+    const query_thread = try std.Thread.spawn(.{}, Worker.run, .{&query_worker});
+    var query_joined = false;
+    defer if (!query_joined) query_thread.join();
+    try waitActiveRequests(&server, 1);
+
+    const shutdown_message =
+        "{\"jsonrpc\":\"2.0\",\"id\":\"stop\",\"method\":\"shutdown\",\"params\":null}";
+    var shutdown_arena = std.heap.ArenaAllocator.init(gpa);
+    defer shutdown_arena.deinit();
+    var shutdown_worker = Worker{ .server = &server, .arena = &shutdown_arena, .message = shutdown_message };
+    const shutdown_thread = try std.Thread.spawn(.{}, Worker.run, .{&shutdown_worker});
+    var shutdown_joined = false;
+    defer if (!shutdown_joined) shutdown_thread.join();
+    try waitActiveRequests(&server, 2);
+
+    const overloaded = (try server.handle(
+        arena,
+        "{\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\"crucible/stats\"}",
+        null,
+    )).?;
+    try std.testing.expectEqual(@as(i64, -32000), (try responseError(arena, overloaded)).get("code").?.integer);
+
+    try std.testing.expect(try server.handle(
+        arena,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":\"stop\"}}",
+        null,
+    ) == null);
+    try std.testing.expect(try server.handle(
+        arena,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":1}}",
+        null,
+    ) == null);
+    try std.testing.expect(try server.handle(
+        arena,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":\"missing\"}}",
+        null,
+    ) == null);
+
+    shutdown_thread.join();
+    shutdown_joined = true;
+    query_thread.join();
+    query_joined = true;
+    const query_response = query_worker.response orelse return error.TestUnexpectedResult;
+    const shutdown_response = shutdown_worker.response orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(i64, -32800), (try responseError(arena, query_response)).get("code").?.integer);
+    try std.testing.expectEqual(@as(i64, -32800), (try responseError(arena, shutdown_response)).get("code").?.integer);
+    try std.testing.expectEqual(@as(usize, 0), server.activeRequestCount());
+
+    const stats = server.stats();
+    try std.testing.expectEqual(@as(usize, 1), stats.documents);
+    try std.testing.expectEqual(source.items.len, stats.source_bytes);
+    try std.testing.expectEqual(@as(usize, 1), stats.revisions);
+
+    const stats_response = (try server.handle(
+        arena,
+        "{\"jsonrpc\":\"2.0\",\"id\":88,\"method\":\"crucible/stats\"}",
+        null,
+    )).?;
+    const stats_result = try responseResult(arena, stats_response);
+    try std.testing.expectEqual(@as(i64, 1), stats_result.object.get("documents").?.integer);
+    const unchanged = (try server.handle(
+        arena,
+        "{\"jsonrpc\":\"2.0\",\"id\":89,\"method\":\"crucible/query\",\"params\":{\"uri\":\"file:///tmp/cancel-active.c\",\"kind\":\"ast\"}}",
+        null,
+    )).?;
+    const unchanged_result = try responseResult(arena, unchanged);
+    try std.testing.expectEqual(@as(i64, 1), unchanged_result.object.get("revision").?.integer);
+    try std.testing.expect(!unchanged_result.object.get("failed").?.bool);
+
+    var zero_server = crucible.LspServer.init(gpa, std.testing.io, .{ .limits = .{ .max_active_requests = 0 } });
+    defer zero_server.deinit();
+    const rejected = (try zero_server.handle(
+        arena,
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}",
+        null,
+    )).?;
+    try std.testing.expectEqual(@as(i64, -32000), (try responseError(arena, rejected)).get("code").?.integer);
+}
