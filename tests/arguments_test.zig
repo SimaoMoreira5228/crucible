@@ -87,6 +87,7 @@ test "cache flags default on and can be disabled" {
     };
     try std.testing.expect(enabled.lexical_cache);
     try std.testing.expect(enabled.capsule_cache);
+    try std.testing.expect(enabled.semantic_cache);
 
     try std.testing.expect(!enabled.verify_capsules);
 
@@ -96,6 +97,13 @@ test "cache flags default on and can be disabled" {
     };
     try std.testing.expect(!disabled.lexical_cache);
     try std.testing.expect(!disabled.capsule_cache);
+    try std.testing.expect(disabled.semantic_cache);
+
+    const no_semantic = switch (try Arguments.parse(arena.allocator(), &.{ "--no-semantic-cache", "-c" })) {
+        .parsed => |value| value,
+        .failed => return error.UnexpectedParseFailure,
+    };
+    try std.testing.expect(!no_semantic.semantic_cache);
 
     const verified = switch (try Arguments.parse(arena.allocator(), &.{ "--verify-capsules", "-c" })) {
         .parsed => |value| value,

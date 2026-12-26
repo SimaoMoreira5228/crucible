@@ -9,8 +9,8 @@ pub fn compound(p: *Parser) Error!void {
     const token = p.at;
     const start = p.mark();
     try p.expect(.l_brace, "expected {");
-    const scope = p.scopes.enter();
-    defer p.scopes.leave(scope);
+    const scope = p.enterScope();
+    defer p.leaveScope(scope);
     while (!p.accept(.r_brace)) {
         try item(p);
     }
@@ -146,8 +146,8 @@ fn forStatement(p: *Parser) Error!void {
     const start = p.mark();
     p.at += 1;
     try p.expect(.l_paren, "expected (");
-    const scope = p.scopes.enter();
-    defer p.scopes.leave(scope);
+    const scope = p.enterScope();
+    defer p.leaveScope(scope);
 
     if (declaration.startsType(p, 0)) {
         try declaration.declaration(p, false);

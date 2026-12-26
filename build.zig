@@ -78,6 +78,7 @@ pub fn build(b: *std.Build) void {
         "tests/parse_test.zig",
         "tests/compile_test.zig",
         "tests/arguments_test.zig",
+        "tests/semantic_capsule_test.zig",
     }) |path| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path(path),

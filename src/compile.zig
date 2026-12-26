@@ -10,6 +10,7 @@ const Parser = @import("parse/parser.zig").Parser;
 const context = @import("lower/context.zig");
 const module = @import("lower/module.zig");
 const types = @import("sema/types.zig");
+const semantic_capsule = @import("parse/capsule.zig");
 
 pub const Diagnostic = struct {
     // NOTE: empty when the problem is not at a place in a file.
@@ -33,6 +34,7 @@ pub const Settings = struct {
     includes: ?*std.ArrayList([]const u8) = null,
     // NOTE: diagnostics that did not stop compilation, in emission order.
     warnings: ?*std.ArrayList(Warning) = null,
+    semantic_cache: ?*semantic_capsule.Cache = null,
     verify_capsules: bool = false,
 };
 
@@ -76,10 +78,12 @@ pub fn compile(
     settings: Settings,
 ) !Result {
     const capsule_cache = preprocessor_options.preprocessor_cache;
-    if (!settings.verify_capsules or capsule_cache == null) {
+    const semantic_cache = settings.semantic_cache;
+    if (!settings.verify_capsules or (capsule_cache == null and semantic_cache == null)) {
         return compilePass(gpa, arena, io, path, source, preprocessor_options, settings);
     }
-    const hits_before = capsule_cache.?.stats().hits;
+    const hits_before = if (capsule_cache) |cache| cache.stats().hits else 0;
+    const semantic_hits_before = if (semantic_cache) |cache| cache.stats().hits else 0;
 
     var reused_state: std.heap.ArenaAllocator = .init(gpa);
     defer reused_state.deinit();
@@ -98,7 +102,9 @@ pub fn compile(
         preprocessor_options,
         reused_settings,
     );
-    if (capsule_cache.?.stats().hits == hits_before) {
+    const capsule_hit = capsule_cache != null and capsule_cache.?.stats().hits > hits_before;
+    const semantic_hit = semantic_cache != null and semantic_cache.?.stats().hits > semantic_hits_before;
+    if (!capsule_hit and !semantic_hit) {
         return commitPass(arena, settings, reused, reused_warnings.items, reused_includes.items);
     }
 
@@ -111,6 +117,7 @@ pub fn compile(
     clean_options.preprocessor_cache = null;
     var clean_settings = settings;
     clean_settings.verify_capsules = false;
+    clean_settings.semantic_cache = null;
     clean_settings.warnings = &clean_warnings;
     clean_settings.includes = &clean_includes;
     const clean = try compilePass(
@@ -271,6 +278,15 @@ fn compilePass(
         return try failure(arena, name, bad.line, "unsupported #pragma pack");
     }
     var parser = try Parser.init(gpa, frontend, &pp.identifiers, tokens.items);
+    parser.capsule_cache = settings.semantic_cache;
+    if (settings.semantic_cache != null) {
+        for (pp.file_names.items, 0..) |name, index| {
+            if (std.mem.eql(u8, name, path)) {
+                parser.capsule_skip_file = @intCast(index);
+                break;
+            }
+        }
+    }
     const tree = parser.parse() catch return try failure(
         arena,
         if (parser.diagnostic.file < pp.file_names.items.len) pp.file_names.items[parser.diagnostic.file] else "",

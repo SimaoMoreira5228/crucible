@@ -22,7 +22,7 @@ const Declarator = struct {
     function: bool = false,
 };
 
-pub fn startsType(p: *const Parser, ahead: u32) bool {
+pub fn startsType(p: *Parser, ahead: u32) bool {
     if (p.keyword(ahead)) |keyword| {
         return switch (keyword) {
             .auto, .char, .@"const", .double, .@"enum", .@"extern", .float, .@"inline", .int, .long => true,
@@ -35,7 +35,7 @@ pub fn startsType(p: *const Parser, ahead: u32) bool {
         };
     }
     const id = p.identifier(ahead) orelse return false;
-    return p.scopes.get(id) == .type_name;
+    return p.scopeKind(id) == .type_name;
 }
 
 pub fn specifiers(p: *Parser) Error!Specifiers {
@@ -44,7 +44,7 @@ pub fn specifiers(p: *Parser) Error!Specifiers {
         try p.skipAttributes();
         const keyword = p.keyword(0) orelse {
             const id = p.identifier(0) orelse return found;
-            if (found.typed or p.scopes.get(id) != .type_name) return found;
+            if (found.typed or p.scopeKind(id) != .type_name) return found;
             try p.leaf(.typedef_name);
             found.typed = true;
             continue;
@@ -188,7 +188,7 @@ fn enumeration(p: *Parser) Error!void {
         p.at += 1;
         try p.skipAttributes();
         if (p.accept(.equal)) try expression.conditional(p);
-        try p.scopes.declare(p.arena, name, .ordinary);
+        try p.declareName(name, .ordinary);
         try p.add(.enumerator, first, inner);
         if (!p.accept(.comma) and !p.is(.r_brace)) return p.fail("expected , or }");
     }
@@ -205,7 +205,7 @@ pub fn typeName(p: *Parser) Error!void {
     try p.add(.type_name, token, start);
 }
 
-fn nests(p: *const Parser) bool {
+fn nests(p: *Parser) bool {
     const next = p.peek(1);
     if (next.is(.r_paren) or next.is(.ellipsis)) return false;
     if (next.is(.star) or next.is(.l_paren) or next.is(.l_bracket) or next.is(.caret)) return true;
@@ -282,8 +282,8 @@ fn parameters(p: *Parser) Error![]const Id {
     const token = p.at;
     const start = p.mark();
     p.at += 1;
-    const scope = p.scopes.enter();
-    defer p.scopes.leave(scope);
+    const scope = p.enterScope();
+    defer p.leaveScope(scope);
     var names: std.ArrayList(Id) = .empty;
     while (!p.accept(.r_paren)) {
         const first = p.at;
@@ -300,7 +300,7 @@ fn parameters(p: *Parser) Error![]const Id {
             const found = try declarator(p);
             if (found.name) |id| {
                 try names.append(p.arena, id);
-                try p.scopes.declare(p.arena, id, .ordinary);
+                try p.declareName(id, .ordinary);
             }
             try p.add(.parameter, first, inner);
         }
@@ -400,7 +400,7 @@ pub fn declaration(p: *Parser, file_scope: bool) Error!void {
         const declared = try declarator(p);
         const name = declared.name orelse return p.fail("expected a name");
         try assemblyLabel(p);
-        try p.scopes.declare(p.arena, name, if (found.typedef) .type_name else .ordinary);
+        try p.declareName(name, if (found.typedef) .type_name else .ordinary);
 
         const body = file_scope and first_declarator and declared.function and !found.typedef and
             !p.is(.comma) and !p.is(.equal) and !p.is(.semicolon);
@@ -420,10 +420,10 @@ pub fn declaration(p: *Parser, file_scope: bool) Error!void {
 fn function(p: *Parser, declared: Declarator, token: u32, start: usize, notes: usize) Error!void {
     const attributes = try p.arena.dupe(ast.Note, p.pending.items[notes..]);
     p.pending.items.len = notes;
-    const scope = p.scopes.enter();
-    defer p.scopes.leave(scope);
+    const scope = p.enterScope();
+    defer p.leaveScope(scope);
     for (declared.parameters) |id| {
-        try p.scopes.declare(p.arena, id, .ordinary);
+        try p.declareName(id, .ordinary);
     }
     // NOTE: old style parameter declarations come between the declarator and the body.
     while (!p.is(.l_brace)) {

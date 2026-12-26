@@ -1,5 +1,11 @@
 const std = @import("std");
 
+pub const ScopeKind = enum(u8) {
+    undeclared,
+    ordinary,
+    type_name,
+};
+
 pub const Tag = enum(u8) {
     translation_unit,
     declaration,

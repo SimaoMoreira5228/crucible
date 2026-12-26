@@ -34,6 +34,7 @@ pub fn main(init: std.process.Init) !void {
                 "  --capsule-cache=DIR store validated preprocessing capsules on disk\n" ++
                 "  --no-lexical-cache disable shared raw-token caching\n" ++
                 "  --no-capsule-cache disable shared preprocessing capsules\n" ++
+                "  --no-semantic-cache disable shared semantic declaration capsules\n" ++
                 "  --verify-capsules  compare capsule replays against clean preprocessing\n" ++
                 "  -v, --verbose      show compiler and linker actions\n" ++
                 "  --version          show version\n",
@@ -62,6 +63,9 @@ pub fn main(init: std.process.Init) !void {
     else
         crucible.CapsuleCache.init(init.gpa, init.io);
     defer capsule_cache.deinit();
+    var semantic_cache = crucible.SemanticCache.init(init.gpa, init.io);
+    defer semantic_cache.deinit();
+    const shared_semantic_cache: ?*crucible.SemanticCache = if (arguments.semantic_cache) &semantic_cache else null;
     const options = crucible.Options{
         .quote_directories = arguments.quote_directories.items,
         .directories = try std.mem.concat(arena, []const u8, &.{
@@ -85,7 +89,7 @@ pub fn main(init: std.process.Init) !void {
     if (arguments.preprocess_only or arguments.dependencies == .instead) {
         for (arguments.inputs.items) |path| {
             if (arguments.verbose) std.debug.print("crucible: preprocessing {s}\n", .{path});
-            if (!try preprocessOne(init.gpa, init.io, path, options, system, arguments)) std.process.exit(1);
+            if (!try preprocessOne(init.gpa, init.io, path, options, system, arguments, shared_semantic_cache)) std.process.exit(1);
         }
         return;
     }
@@ -119,6 +123,7 @@ pub fn main(init: std.process.Init) !void {
         .options = options,
         .system = system,
         .arguments = arguments,
+        .semantic_cache = shared_semantic_cache,
     };
     const threads = try arena.alloc(std.Thread, worker_count - 1);
     var spawned: usize = 0;
@@ -144,6 +149,11 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print(
             "crucible: capsule cache hits={d} misses={d} entries={d}\n",
             .{ caps.hits, caps.misses, caps.entries },
+        );
+        const semantic = semantic_cache.stats();
+        std.debug.print(
+            "crucible: semantic cache hits={d} misses={d} entries={d}\n",
+            .{ semantic.hits, semantic.misses, semantic.entries },
         );
     }
 
@@ -214,6 +224,7 @@ const CompileWork = struct {
     options: crucible.Options,
     system: toolchain.Toolchain,
     arguments: Arguments,
+    semantic_cache: ?*crucible.SemanticCache,
 };
 
 fn requestedWorkers(requested: ?usize, input_count: usize) usize {
@@ -236,6 +247,7 @@ fn compileWorker(work: *CompileWork) void {
             work.options,
             work.system,
             work.arguments,
+            work.semantic_cache,
         ) catch |err| {
             task.failure = err;
             continue;
@@ -343,6 +355,7 @@ fn preprocessOne(
     options: crucible.Options,
     system: toolchain.Toolchain,
     arguments: Arguments,
+    semantic_cache: ?*crucible.SemanticCache,
 ) !bool {
     var unit: std.heap.ArenaAllocator = .init(gpa);
     defer unit.deinit();
@@ -353,6 +366,7 @@ fn preprocessOne(
         .emit = .preprocessed,
         .includes = &includes,
         .warnings = &warnings,
+        .semantic_cache = semantic_cache,
         .verify_capsules = arguments.verify_capsules,
     };
     const result = try run(gpa, arena, io, path, options, settings);
@@ -381,6 +395,7 @@ fn compileOne(
     options: crucible.Options,
     system: toolchain.Toolchain,
     arguments: Arguments,
+    semantic_cache: ?*crucible.SemanticCache,
 ) !void {
     var unit: std.heap.ArenaAllocator = .init(gpa);
     defer unit.deinit();
@@ -396,6 +411,7 @@ fn compileOne(
         .debug = arguments.debug,
         .includes = &includes,
         .warnings = &warnings,
+        .semantic_cache = semantic_cache,
         .verify_capsules = arguments.verify_capsules,
     };
     const result = try run(gpa, memory, io, task.path, options, settings);

@@ -3,6 +3,7 @@ const Token = @import("../pp/token.zig").Token;
 const lex = @import("../lex/token.zig");
 const identifiers = @import("../lex/identifiers.zig");
 const ast = @import("ast.zig");
+const capsule = @import("capsule.zig");
 const declaration = @import("declaration.zig");
 
 const Keyword = identifiers.Keyword;
@@ -21,11 +22,7 @@ const builtin_types = [_][]const u8{
     "_Decimal32",        "_Decimal64", "_Decimal128", "__bf16",     "__fp16",
 };
 
-pub const Kind = enum(u8) {
-    undeclared,
-    ordinary,
-    type_name,
-};
+pub const Kind = ast.ScopeKind;
 
 const Shadowed = struct {
     id: Id,
@@ -72,7 +69,9 @@ pub const Diagnostic = struct {
 
 pub const Parser = struct {
     // NOTE: holds the tree and the scopes, and is freed only as a whole.
+    gpa: std.mem.Allocator,
     arena: std.mem.Allocator,
+    names: *Identifiers,
     tokens: []const Token,
     at: u32 = 0,
     tree: ast.Ast = .{},
@@ -80,6 +79,9 @@ pub const Parser = struct {
     depth: u32 = 0,
     pending: std.ArrayList(ast.Note) = .empty,
     diagnostic: Diagnostic = .{},
+    capture: ?*capsule.Recorder = null,
+    capsule_cache: ?*capsule.Cache = null,
+    capsule_skip_file: ?u16 = null,
 
     // NOTE: `tokens` are preprocessed, and `names` is the table their identifiers were interned in.
     pub fn init(
@@ -88,7 +90,12 @@ pub const Parser = struct {
         names: *Identifiers,
         tokens: []const Token,
     ) Error!Parser {
-        var self = Parser{ .arena = arena, .tokens = tokens };
+        var self = Parser{
+            .gpa = gpa,
+            .arena = arena,
+            .names = names,
+            .tokens = tokens,
+        };
         for (builtin_types) |name| {
             try self.scopes.declare(arena, try names.intern(gpa, name), .type_name);
         }
@@ -98,10 +105,201 @@ pub const Parser = struct {
     pub fn parse(self: *Parser) Error!ast.Ast {
         try self.tree.nodes.ensureTotalCapacity(self.arena, self.tokens.len);
         while (self.at < self.tokens.len) {
+            if (self.cacheEligible()) {
+                {
+                    var scratch_state = std.heap.ArenaAllocator.init(self.gpa);
+                    defer scratch_state.deinit();
+                    const scratch = scratch_state.allocator();
+                    if (try self.replayCapsule(scratch)) continue;
+                    try self.parseCaptured(scratch);
+                }
+                continue;
+            }
             try declaration.external(self);
         }
         try self.add(.translation_unit, 0, 0);
         return self.tree;
+    }
+
+    pub fn scopeKind(self: *Parser, id: Id) Kind {
+        const kind = self.scopes.get(id);
+        if (self.capture) |rec| rec.lookup(self.names.name(id), kind);
+        return kind;
+    }
+
+    pub fn declareName(self: *Parser, id: Id, kind: Kind) Error!void {
+        try self.scopes.declare(self.arena, id, kind);
+        if (self.capture) |rec| try rec.declare(self.names.name(id), kind);
+    }
+
+    pub fn enterScope(self: *Parser) usize {
+        const saved = self.scopes.enter();
+        if (self.capture) |rec| rec.enter();
+        return saved;
+    }
+
+    pub fn leaveScope(self: *Parser, saved: usize) void {
+        self.scopes.leave(saved);
+        if (self.capture) |rec| rec.leave();
+    }
+
+    fn cacheEligible(self: *const Parser) bool {
+        if (self.capsule_cache == null or self.capture != null) return false;
+        if (self.capsule_skip_file) |skip| {
+            if (self.tokens[self.at].file == skip) return false;
+        }
+        return true;
+    }
+
+    fn replayCapsule(self: *Parser, scratch: std.mem.Allocator) Error!bool {
+        const cache = self.capsule_cache orelse return false;
+        const remaining = self.tokens.len - self.at;
+        const count = @min(remaining, 3);
+        var sigs: [3]capsule.TokenSig = undefined;
+        var keys: [3]capsule.BucketKey = undefined;
+        for (0..count) |index| {
+            sigs[index] = capsule.tokenSig(self.tokens[self.at + index]);
+            keys[index] = capsule.prefixKey(sigs[0 .. index + 1]);
+        }
+        const candidates = try cache.candidates(scratch, keys[0..count]);
+        for (candidates) |candidate| {
+            if (!self.matchesTokens(candidate.tokens)) continue;
+            if (!try self.validateCapsule(candidate)) continue;
+            try self.applyCapsule(candidate);
+            cache.recordHit();
+            return true;
+        }
+        return false;
+    }
+
+    fn matchesTokens(self: *const Parser, sigs: []const capsule.TokenSig) bool {
+        if (self.at + sigs.len > self.tokens.len) return false;
+        for (sigs, self.tokens[self.at..][0..sigs.len]) |sig, token| {
+            if (sig.kind != token.kind or sig.punctuator != token.punctuator) return false;
+            if (!std.mem.eql(u8, sig.text, token.text)) return false;
+        }
+        return true;
+    }
+
+    const OverlayChange = struct {
+        id: Id,
+        previous: ?ast.ScopeKind,
+    };
+
+    fn validateCapsule(self: *Parser, candidate: *const capsule.Capsule) Error!bool {
+        var overlay: std.AutoHashMapUnmanaged(Id, ast.ScopeKind) = .empty;
+        defer overlay.deinit(self.gpa);
+        var changes: std.ArrayList(OverlayChange) = .empty;
+        defer changes.deinit(self.gpa);
+        var frames: std.ArrayList(usize) = .empty;
+        defer frames.deinit(self.gpa);
+
+        for (candidate.events) |event| {
+            switch (event) {
+                .lookup => |action| {
+                    const id = try self.names.intern(self.gpa, action.name);
+                    const actual = overlay.get(id) orelse self.scopes.get(id);
+                    if (actual != action.kind) return false;
+                },
+                .declare => |action| {
+                    const id = try self.names.intern(self.gpa, action.name);
+                    const previous = overlay.get(id);
+                    try changes.append(self.gpa, .{ .id = id, .previous = previous });
+                    try overlay.put(self.gpa, id, action.kind);
+                },
+                .enter => try frames.append(self.gpa, changes.items.len),
+                .leave => {
+                    if (frames.items.len == 0) return false;
+                    const saved = frames.pop().?;
+                    if (saved > changes.items.len) return false;
+                    while (changes.items.len > saved) {
+                        const change = changes.pop().?;
+                        if (change.previous) |previous| {
+                            try overlay.put(self.gpa, change.id, previous);
+                        } else {
+                            _ = overlay.remove(change.id);
+                        }
+                    }
+                },
+            }
+        }
+        return frames.items.len == 0;
+    }
+
+    fn applyCapsule(self: *Parser, candidate: *const capsule.Capsule) Error!void {
+        const start_token = self.at;
+        const start_node = self.tree.nodes.len;
+        for (candidate.nodes) |node| {
+            try self.tree.nodes.append(self.arena, .{
+                .tag = node.tag,
+                .token = start_token + node.token,
+                .size = node.size,
+            });
+        }
+        for (candidate.notes) |saved| {
+            var note = saved.note;
+            if (note.symbol) |offset| note.symbol = start_token + offset;
+            const node_index: u32 = @intCast(start_node + saved.node);
+            try self.tree.notes.put(self.arena, node_index, note);
+        }
+        for (candidate.top_level) |action| {
+            const id = try self.names.intern(self.gpa, action.name);
+            try self.scopes.declare(self.arena, id, action.kind);
+        }
+        self.at = start_token + @as(u32, @intCast(candidate.tokens.len));
+    }
+
+    fn parseCaptured(self: *Parser, scratch: std.mem.Allocator) Error!void {
+        const cache = self.capsule_cache orelse return declaration.external(self);
+        var recorder = capsule.Recorder{ .arena = scratch };
+        const previous = self.capture;
+        self.capture = &recorder;
+        defer self.capture = previous;
+
+        const start_token = self.at;
+        const start_node = self.tree.nodes.len;
+        declaration.external(self) catch |err| return err;
+        const end_token = self.at;
+        const end_node = self.tree.nodes.len;
+        if (end_node == start_node) return;
+
+        cache.recordMiss();
+        if (!recorder.valid or end_token <= start_token) return;
+        const token_count: usize = end_token - start_token;
+        if (token_count > capsule.max_tokens) return;
+
+        const token_sigs = try scratch.alloc(capsule.TokenSig, token_count);
+        for (token_sigs, self.tokens[start_token..end_token]) |*dest, token| {
+            dest.* = capsule.tokenSig(token);
+        }
+        const node_count = end_node - start_node;
+        const node_sigs = try scratch.alloc(capsule.NodeSig, node_count);
+        for (node_sigs, start_node..end_node) |*dest, index| {
+            const node = self.tree.nodes.get(index);
+            if (node.token < start_token or node.token >= end_token) return;
+            dest.* = .{
+                .tag = node.tag,
+                .token = node.token - start_token,
+                .size = node.size,
+            };
+        }
+        var notes: std.ArrayList(capsule.NoteSig) = .empty;
+        for (start_node..end_node) |index| {
+            const found = self.tree.notes.get(@intCast(index)) orelse continue;
+            var note = found;
+            if (note.symbol) |symbol_index| {
+                if (symbol_index < start_token or symbol_index >= end_token) return;
+                note.symbol = symbol_index - start_token;
+            }
+            try notes.append(scratch, .{ .node = @intCast(index - start_node), .note = note });
+        }
+        try cache.store(.{
+            .tokens = token_sigs,
+            .nodes = node_sigs,
+            .notes = notes.items,
+            .events = recorder.events.items,
+            .top_level = recorder.top_level.items,
+        });
     }
 
     pub fn mark(self: *const Parser) usize {
