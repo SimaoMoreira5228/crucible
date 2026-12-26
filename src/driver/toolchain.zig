@@ -44,9 +44,33 @@ pub fn link(
     try argv.appendSlice(arena, objects);
     try argv.appendSlice(arena, &.{ "-o", output });
     try argv.appendSlice(arena, extra);
+    return spawnLinker(arena, io, argv.items, verbose);
+}
 
-    if (verbose) try printCommand(arena, "linking", argv.items);
-    var child = try std.process.spawn(io, .{ .argv = argv.items });
+pub fn linkExplicit(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    flags: []const []const u8,
+    inputs: []const []const u8,
+    output: []const u8,
+    verbose: bool,
+) !bool {
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.append(arena, "cc");
+    try argv.appendSlice(arena, flags);
+    try argv.appendSlice(arena, inputs);
+    try argv.appendSlice(arena, &.{ "-o", output });
+    return spawnLinker(arena, io, argv.items, verbose);
+}
+
+fn spawnLinker(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    argv: []const []const u8,
+    verbose: bool,
+) !bool {
+    if (verbose) try printCommand(arena, "linking", argv);
+    var child = try std.process.spawn(io, .{ .argv = argv });
     const term = try child.wait(io);
     return term.success();
 }

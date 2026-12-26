@@ -71,6 +71,14 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    const project_mod = b.createModule(.{
+        .root_source_file = b.path("src/driver/project.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    project_mod.addImport("crucible", crucible_mod);
+    project_mod.addObjectFile(b.graph.cwdRelativePath(library_path));
     const test_step = b.step("test", "Run unit tests");
     for ([_][]const u8{
         "tests/lex_test.zig",
@@ -79,6 +87,7 @@ pub fn build(b: *std.Build) void {
         "tests/compile_test.zig",
         "tests/arguments_test.zig",
         "tests/semantic_capsule_test.zig",
+        "tests/project_test.zig",
     }) |path| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path(path),
@@ -88,6 +97,7 @@ pub fn build(b: *std.Build) void {
         });
         test_mod.addImport("crucible", crucible_mod);
         test_mod.addImport("arguments", arguments_mod);
+        test_mod.addImport("project", project_mod);
         const tests = b.addTest(.{ .root_module = test_mod });
         test_step.dependOn(&b.addRunArtifact(tests).step);
     }

@@ -3,12 +3,21 @@ const crucible = @import("crucible");
 const Arguments = @import("arguments.zig").Arguments;
 const toolchain = @import("toolchain.zig");
 const dependencies = @import("dependencies.zig");
+const project = @import("project.zig");
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const all = try init.minimal.args.toSlice(arena);
     const words = try arena.alloc([]const u8, all.len);
     for (all, words) |from, *to| to.* = from;
+    if (words.len >= 2 and std.mem.eql(u8, words[1], "project")) {
+        const ok = project.run(init.gpa, init.io, arena, words[2..]) catch |err| {
+            std.debug.print("crucible: project build failed: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+        if (!ok) std.process.exit(1);
+        return;
+    }
 
     const parsed = try Arguments.parse(arena, words[1..]);
     const arguments = switch (parsed) {
@@ -37,6 +46,7 @@ pub fn main(init: std.process.Init) !void {
                 "  --no-semantic-cache disable shared semantic declaration capsules\n" ++
                 "  --verify-capsules  compare capsule replays against clean preprocessing\n" ++
                 "  -v, --verbose      show compiler and linker actions\n" ++
+                "  crucible project build <compile_commands.json> --link-plan <link.json>\n" ++
                 "  --version          show version\n",
         );
         return;
