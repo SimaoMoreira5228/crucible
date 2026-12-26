@@ -66,6 +66,13 @@ pub const Capsule = struct {
     events: []const Event,
 };
 
+const Expected = struct {
+    size: u64,
+    digest: [32]u8,
+};
+
+pub const max_expected_entries = 4096;
+
 pub const Cache = struct {
     pub const Stats = struct {
         hits: usize,
@@ -78,6 +85,8 @@ pub const Cache = struct {
     arena: std.heap.ArenaAllocator,
     directory: ?[]const u8 = null,
     read_only: bool = false,
+    expected_only: bool = false,
+    expected: std.StringHashMapUnmanaged(Expected) = .empty,
     entries: std.AutoHashMapUnmanaged(ContentId, std.ArrayListUnmanaged(*Capsule)) = .empty,
     mutex: std.Io.Mutex = .init,
     hits: usize = 0,
@@ -111,10 +120,26 @@ pub const Cache = struct {
         return cache;
     }
 
+    pub fn requireExpected(self: *Cache) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.expected_only = true;
+    }
+
+    pub fn addExpected(self: *Cache, name: []const u8, size: u64, digest: [32]u8) !void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.expected.count() >= max_expected_entries) return error.TooManyIndexEntries;
+        if (self.expected.contains(name)) return error.DuplicateIndexEntry;
+        const owned = try self.arena.allocator().dupe(u8, name);
+        try self.expected.put(self.gpa, owned, .{ .size = size, .digest = digest });
+    }
+
     pub fn deinit(self: *Cache) void {
         var lists = self.entries.valueIterator();
         while (lists.next()) |list| list.deinit(self.gpa);
         self.entries.deinit(self.gpa);
+        self.expected.deinit(self.gpa);
         self.arena.deinit();
         if (self.directory) |directory| self.gpa.free(directory);
         self.* = undefined;
@@ -198,6 +223,15 @@ pub const Cache = struct {
             else => return,
         };
         defer self.gpa.free(data);
+        if (self.expected_only) {
+            var name_buffer: [32 * 2 + ".igpc".len]u8 = undefined;
+            const name = storeName(id, &name_buffer);
+            const expected = self.expected.get(name) orelse return;
+            if (data.len != expected.size) return;
+            var digest: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash(data, &digest, .{});
+            if (!std.mem.eql(u8, &digest, &expected.digest)) return;
+        }
 
         const decoded = decodeStore(self.arena.allocator(), id, data) catch return;
         const entry = try self.entries.getOrPut(self.gpa, id);
@@ -361,10 +395,14 @@ const max_events = 250_000;
 
 const StoreError = error{ CorruptStore, StoreTooLarge, OutOfMemory };
 
+fn storeName(id: ContentId, buffer: *[32 * 2 + ".igpc".len]u8) []const u8 {
+    const hex = std.fmt.bytesToHex(id, .lower);
+    return std.fmt.bufPrint(buffer, "{s}.igpc", .{hex[0..]}) catch unreachable;
+}
+
 fn storePath(gpa: std.mem.Allocator, directory: []const u8, id: ContentId) ![]u8 {
     var buffer: [32 * 2 + ".igpc".len]u8 = undefined;
-    const hex = std.fmt.bytesToHex(id, .lower);
-    const name = std.fmt.bufPrint(&buffer, "{s}.igpc", .{hex[0..]}) catch unreachable;
+    const name = storeName(id, &buffer);
     return std.fs.path.join(gpa, &.{ directory, name });
 }
 

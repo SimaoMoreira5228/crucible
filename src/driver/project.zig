@@ -79,7 +79,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, arena: std.mem.Allocator, args: [
     var capsule_ready = false;
     defer if (capsule_ready) capsule_cache.deinit();
     if (loaded_image != null and project.capsule_cache) {
-        capsule_cache = try crucible.CapsuleCache.initReadOnly(gpa, io, loaded_image.?.capsule_dir);
+        capsule_cache = try sdk_image.initCapsuleCache(gpa, io, loaded_image.?);
         capsule_ready = true;
     } else if (project.capsule_cache and project.capsule_cache_dir != null) {
         capsule_cache = try crucible.CapsuleCache.initPersistent(gpa, io, project.capsule_cache_dir.?);
@@ -92,7 +92,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, arena: std.mem.Allocator, args: [
     var semantic_ready = false;
     defer if (semantic_ready) semantic_cache.deinit();
     if (loaded_image != null and project.semantic_cache) {
-        semantic_cache = try crucible.SemanticCache.initReadOnly(gpa, io, loaded_image.?.semantic_dir);
+        semantic_cache = try sdk_image.initSemanticCache(gpa, io, loaded_image.?);
         semantic_ready = true;
     } else if (project.semantic_cache and project.semantic_cache_dir != null) {
         semantic_cache = try crucible.SemanticCache.initPersistent(gpa, io, project.semantic_cache_dir.?);

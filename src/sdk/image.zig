@@ -20,7 +20,7 @@ const ManifestHeader = struct {
     digest: [32]u8,
 };
 
-const ManifestCapsule = struct {
+pub const CapsuleEntry = struct {
     name: []const u8,
     size: u64,
     digest: [32]u8,
@@ -35,6 +35,8 @@ pub const Loaded = struct {
     semantic: usize,
     capsule_dir: []const u8,
     semantic_dir: []const u8,
+    capsule_index: []const CapsuleEntry,
+    semantic_index: []const CapsuleEntry,
 };
 
 pub const GenerateOptions = struct {
@@ -183,7 +185,7 @@ pub fn generate(
         }
     }
 
-    var capsule_records: std.ArrayList(ManifestCapsule) = .empty;
+    var capsule_records: std.ArrayList(CapsuleEntry) = .empty;
     var total_capsule_bytes: u64 = 0;
     var capsule_iterator = try std.Io.Dir.cwd().openDir(io, capsule_dir, .{ .iterate = true });
     defer capsule_iterator.close(io);
@@ -211,7 +213,7 @@ pub fn generate(
         try capsule_records.append(arena, .{ .name = name, .size = bytes.len, .digest = digest });
     }
 
-    var semantic_records: std.ArrayList(ManifestCapsule) = .empty;
+    var semantic_records: std.ArrayList(CapsuleEntry) = .empty;
     var total_semantic_bytes: u64 = 0;
     var semantic_directory = try std.Io.Dir.cwd().openDir(io, semantic_dir, .{ .iterate = true });
     defer semantic_directory.close(io);
@@ -310,79 +312,148 @@ pub fn load(
     const headers_value = object.get("headers") orelse return null;
     if (headers_value != .array or headers_value.array.items.len > max_headers) return null;
     var total_header_bytes: u64 = 0;
+    var previous_header: ?[]const u8 = null;
     for (headers_value.array.items) |item| {
         if (item != .object) return null;
         const path = jsonString(item.object, "path") orelse return null;
         if (!safeRelative(path)) return null;
+        if (previous_header) |previous| {
+            if (!std.mem.lessThan(u8, previous, path)) return null;
+        }
+        previous_header = path;
         const size = jsonInteger(item.object, "size") orelse return null;
         if (size < 0 or size > max_header_bytes) return null;
         const digest_text = jsonString(item.object, "digest") orelse return null;
         const expected = parseDigest(digest_text) orelse return null;
         const absolute = try std.fs.path.join(arena, &.{ sysroot_text, path });
-        const bytes = std.Io.Dir.cwd().readFileAlloc(io, absolute, arena, .limited(max_header_bytes)) catch return null;
-        if (bytes.len != size) return null;
-        var actual: [32]u8 = undefined;
-        std.crypto.hash.sha2.Sha256.hash(bytes, &actual, .{});
-        if (!std.mem.eql(u8, &actual, &expected)) return null;
-        total_header_bytes += bytes.len;
+        const expected_size: u64 = @intCast(size);
+        if (!verifyFile(io, absolute, expected_size, expected, null, max_header_bytes)) return null;
+        total_header_bytes += expected_size;
         if (total_header_bytes > max_total_header_bytes) return null;
     }
 
     const capsules_value = object.get("capsules") orelse return null;
     if (capsules_value != .array or capsules_value.array.items.len > max_capsules) return null;
-    var total_capsule_bytes: u64 = 0;
     const capsule_dir = try std.fs.path.join(arena, &.{ image_path, "capsules" });
-    for (capsules_value.array.items) |item| {
+    const capsule_index = try arena.alloc(CapsuleEntry, capsules_value.array.items.len);
+    var total_capsule_bytes: u64 = 0;
+    var previous_capsule: ?[]const u8 = null;
+    for (capsules_value.array.items, capsule_index) |item, *entry| {
         if (item != .object) return null;
         const name = jsonString(item.object, "name") orelse return null;
         if (!safeCapsuleName(name)) return null;
+        if (previous_capsule) |previous| {
+            if (!std.mem.lessThan(u8, previous, name)) return null;
+        }
+        previous_capsule = name;
         const size = jsonInteger(item.object, "size") orelse return null;
         if (size < 0 or size > max_capsule_bytes) return null;
         const digest_text = jsonString(item.object, "digest") orelse return null;
         const expected = parseDigest(digest_text) orelse return null;
         const absolute = try std.fs.path.join(arena, &.{ capsule_dir, name });
-        const bytes = std.Io.Dir.cwd().readFileAlloc(io, absolute, arena, .limited(max_capsule_bytes)) catch return null;
-        if (bytes.len != size) return null;
-        if (bytes.len < 4 or !std.mem.eql(u8, bytes[0..4], "IGCP")) return null;
-        var actual: [32]u8 = undefined;
-        std.crypto.hash.sha2.Sha256.hash(bytes, &actual, .{});
-        if (!std.mem.eql(u8, &actual, &expected)) return null;
-        total_capsule_bytes += bytes.len;
+        const expected_size: u64 = @intCast(size);
+        if (!verifyFile(io, absolute, expected_size, null, "IGCP", max_capsule_bytes)) return null;
+        total_capsule_bytes += expected_size;
         if (total_capsule_bytes > max_total_capsule_bytes) return null;
+        entry.* = .{ .name = name, .size = expected_size, .digest = expected };
     }
 
     const semantic_value = object.get("semantic") orelse return null;
     if (semantic_value != .array or semantic_value.array.items.len > max_semantic_capsules) return null;
-    var total_semantic_bytes: u64 = 0;
     const semantic_dir = try std.fs.path.join(arena, &.{ image_path, "semantic" });
-    for (semantic_value.array.items) |item| {
+    const semantic_index = try arena.alloc(CapsuleEntry, semantic_value.array.items.len);
+    var total_semantic_bytes: u64 = 0;
+    var previous_semantic: ?[]const u8 = null;
+    for (semantic_value.array.items, semantic_index) |item, *entry| {
         if (item != .object) return null;
         const name = jsonString(item.object, "name") orelse return null;
         if (!safeSemanticName(name)) return null;
+        if (previous_semantic) |previous| {
+            if (!std.mem.lessThan(u8, previous, name)) return null;
+        }
+        previous_semantic = name;
         const size = jsonInteger(item.object, "size") orelse return null;
         if (size < 0 or size > max_semantic_bytes) return null;
         const digest_text = jsonString(item.object, "digest") orelse return null;
         const expected = parseDigest(digest_text) orelse return null;
         const absolute = try std.fs.path.join(arena, &.{ semantic_dir, name });
-        const bytes = std.Io.Dir.cwd().readFileAlloc(io, absolute, arena, .limited(max_semantic_bytes)) catch return null;
-        if (bytes.len != size) return null;
-        if (bytes.len < 4 or !std.mem.eql(u8, bytes[0..4], "IGSM")) return null;
-        var actual: [32]u8 = undefined;
-        std.crypto.hash.sha2.Sha256.hash(bytes, &actual, .{});
-        if (!std.mem.eql(u8, &actual, &expected)) return null;
-        total_semantic_bytes += bytes.len;
+        const expected_size: u64 = @intCast(size);
+        if (!verifyFile(io, absolute, expected_size, null, "IGSM", max_semantic_bytes)) return null;
+        total_semantic_bytes += expected_size;
         if (total_semantic_bytes > max_total_semantic_bytes) return null;
+        entry.* = .{ .name = name, .size = expected_size, .digest = expected };
     }
+
     return .{
         .sysroot = sysroot_text,
         .target = image_target,
         .predefine_digest = expected_profile,
         .headers = headers_value.array.items.len,
-        .capsules = capsules_value.array.items.len,
-        .semantic = semantic_value.array.items.len,
+        .capsules = capsule_index.len,
+        .semantic = semantic_index.len,
         .capsule_dir = capsule_dir,
         .semantic_dir = semantic_dir,
+        .capsule_index = capsule_index,
+        .semantic_index = semantic_index,
     };
+}
+
+pub fn initCapsuleCache(gpa: std.mem.Allocator, io: std.Io, loaded: Loaded) !crucible.CapsuleCache {
+    var cache = try crucible.CapsuleCache.initReadOnly(gpa, io, loaded.capsule_dir);
+    errdefer cache.deinit();
+    cache.requireExpected();
+    for (loaded.capsule_index) |entry| try cache.addExpected(entry.name, entry.size, entry.digest);
+    return cache;
+}
+
+pub fn initSemanticCache(gpa: std.mem.Allocator, io: std.Io, loaded: Loaded) !crucible.SemanticCache {
+    var cache = try crucible.SemanticCache.initReadOnly(gpa, io, loaded.semantic_dir);
+    errdefer cache.deinit();
+    cache.requireExpected();
+    for (loaded.semantic_index) |entry| try cache.addExpected(entry.name, entry.size, entry.digest);
+    return cache;
+}
+
+fn verifyFile(
+    io: std.Io,
+    path: []const u8,
+    expected_size: u64,
+    expected_digest: ?[32]u8,
+    expected_magic: ?[]const u8,
+    max_bytes: usize,
+) bool {
+    if (expected_size > max_bytes) return false;
+    const file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return false;
+    defer file.close(io);
+    const stat = file.stat(io) catch return false;
+    if (stat.size != expected_size) return false;
+    if (expected_magic) |magic| {
+        var magic_buffer: [4]u8 = undefined;
+        if (magic.len > magic_buffer.len or expected_size < magic.len) return false;
+        const read = file.readPositionalAll(io, magic_buffer[0..magic.len], 0) catch return false;
+        if (read != magic.len or !std.mem.eql(u8, magic_buffer[0..magic.len], magic)) return false;
+    }
+    if (expected_digest) |expected| {
+        var hasher = std.crypto.hash.sha2.Sha256.init(.{});
+        var buffer: [64 * 1024]u8 = undefined;
+        var total: u64 = 0;
+        while (true) {
+            var buffers: [1][]u8 = .{buffer[0..]};
+            const read = file.readStreaming(io, buffers[0..]) catch |err| switch (err) {
+                error.EndOfStream => break,
+                else => return false,
+            };
+            if (read == 0) break;
+            total += read;
+            if (total > expected_size) return false;
+            hasher.update(buffer[0..read]);
+        }
+        if (total != expected_size) return false;
+        var actual: [32]u8 = undefined;
+        hasher.final(&actual);
+        if (!std.mem.eql(u8, &actual, &expected)) return false;
+    }
+    return true;
 }
 
 fn collectHeaders(
@@ -441,8 +512,8 @@ fn buildManifest(
     sysroot: []const u8,
     predefines: []const u8,
     headers: []const ManifestHeader,
-    capsules: []const ManifestCapsule,
-    semantic: []const ManifestCapsule,
+    capsules: []const CapsuleEntry,
+    semantic: []const CapsuleEntry,
 ) ![]const u8 {
     var text: std.ArrayList(u8) = .empty;
     try text.appendSlice(arena, "{\"schema\":");
