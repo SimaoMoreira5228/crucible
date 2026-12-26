@@ -1,6 +1,7 @@
 const std = @import("std");
 const elf = @import("elf.zig");
 const elf_output = @import("elf_output.zig");
+const resolution = @import("resolution.zig");
 
 pub const Target = enum {
     x86_64_linux,
@@ -29,6 +30,9 @@ pub const Capabilities = struct {
     relocatable: bool,
     tls: bool,
     constructors: bool,
+    archives: bool,
+    weak: bool,
+    comdat: bool,
     unwind: bool,
     debug: bool,
     builtin_start: bool,
@@ -37,10 +41,12 @@ pub const Capabilities = struct {
     deterministic: bool,
 };
 
+pub const Input = resolution.Input;
+
 pub const Options = struct {
     target: Target,
     profile: Profile,
-    objects: []const []const u8,
+    inputs: []const Input,
 };
 
 pub const Result = struct {
@@ -52,7 +58,8 @@ pub const Result = struct {
 
 // NOTE: Profile contract: static non-PIE x86_64 Linux image whose built-in `_start` runs
 // `.init_array`, calls `main`, runs `.fini_array` in reverse and exits through `exit_group`;
-// TLS and dynamic linking are excluded. Debug sections and `.eh_frame` are preserved for inspection.
+// archive members are selected lazily; TLS, COMDAT groups and dynamic linking are excluded.
+// Debug sections and `.eh_frame` are preserved for inspection.
 pub fn capabilities(target: Target, profile: Profile) ?Capabilities {
     if (target != .x86_64_linux or profile != .freestanding_exit_main) return null;
     return .{
@@ -66,6 +73,9 @@ pub fn capabilities(target: Target, profile: Profile) ?Capabilities {
         .relocatable = false,
         .tls = false,
         .constructors = true,
+        .archives = true,
+        .weak = true,
+        .comdat = false,
         .unwind = false,
         .debug = true,
         .builtin_start = true,
@@ -124,9 +134,7 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
         if (options.target != .x86_64_linux) return error.UnsupportedTarget;
         return error.UnsupportedProfile;
     };
-    if (options.objects.len == 0) return error.InvalidObject;
-    const objects = try arena.alloc(elf.Object, options.objects.len);
-    for (options.objects, objects) |bytes, *parsed| parsed.* = try elf.parse(arena, bytes);
+    const objects = try resolution.select(arena, options.inputs, caps.runtime_symbol);
 
     var outputs: std.ArrayList(elf_output.Section) = .empty;
     var layout = try layoutImage(arena, objects, &outputs);

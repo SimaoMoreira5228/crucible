@@ -316,7 +316,7 @@ test "constructors and destructors match GCC, Clang and the integrated runtime" 
 
     const crucible_events = try compileCrucible(arena, "ctor_events.c", ctor_events, .{ .optimization = 2 });
     const caps = crucible.image.capabilities(.x86_64_linux, .freestanding_exit_main) orelse return error.TestUnexpectedResult;
-    try std.testing.expect(caps.constructors);
+    try std.testing.expect(caps.constructors and caps.archives and caps.weak and !caps.comdat);
 
     var tested: usize = 0;
     for ([_][]const u8{ "gcc", "clang" }) |tool| {
@@ -344,7 +344,7 @@ test "constructors and destructors match GCC, Clang and the integrated runtime" 
         const integrated = try crucible.image.link(arena, .{
             .target = .x86_64_linux,
             .profile = .freestanding_exit_main,
-            .objects = &.{ crucible_events, marks },
+            .inputs = &.{ .{ .object = crucible_events }, .{ .object = marks } },
         });
         const integrated_path = try std.fs.path.join(arena, &.{ work, "integrated" });
         try writeFile(integrated_path, integrated.image);
@@ -365,7 +365,7 @@ test "constructors and destructors match GCC, Clang and the integrated runtime" 
         const system_integrated = try crucible.image.link(arena, .{
             .target = .x86_64_linux,
             .profile = .freestanding_exit_main,
-            .objects = &.{ system_events_bytes, marks },
+            .inputs = &.{ .{ .object = system_events_bytes }, .{ .object = marks } },
         });
         const system_image_path = try std.fs.path.join(arena, &.{ work, "system_integrated" });
         try writeFile(system_image_path, system_integrated.image);
@@ -464,7 +464,7 @@ test "PIC debug and unwind metadata survive integrated and system linking" {
         const linked = try crucible.image.link(arena, .{
             .target = .x86_64_linux,
             .profile = .freestanding_exit_main,
-            .objects = &.{ crucible_debug, companion },
+            .inputs = &.{ .{ .object = crucible_debug }, .{ .object = companion } },
         });
         const image_path = try std.fs.path.join(arena, &.{ work, "debug_image" });
         try writeFile(image_path, linked.image);

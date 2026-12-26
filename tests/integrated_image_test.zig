@@ -118,6 +118,7 @@ test "integrated native image matches clean linked behavior and deterministic by
     try std.testing.expect(caps.executable and caps.static and caps.deterministic);
     try std.testing.expect(!caps.pie and !caps.shared and !caps.relocatable and !caps.tls);
     try std.testing.expect(caps.constructors and !caps.unwind and caps.debug);
+    try std.testing.expect(caps.archives and caps.weak and !caps.comdat);
     try std.testing.expect(caps.builtin_start);
     try std.testing.expectEqualStrings("_start", caps.entry_symbol);
     try std.testing.expectEqualStrings("main", caps.runtime_symbol);
@@ -129,7 +130,7 @@ test "integrated native image matches clean linked behavior and deterministic by
         crucible.image.link(arena, .{
             .target = .aarch64_linux,
             .profile = .freestanding_exit_main,
-            .objects = &.{object_a},
+            .inputs = &.{.{ .object = object_a }},
         }),
     );
     try std.testing.expectError(
@@ -137,15 +138,18 @@ test "integrated native image matches clean linked behavior and deterministic by
         crucible.image.link(arena, .{
             .target = .x86_64_linux,
             .profile = .hosted_dynamic,
-            .objects = &.{object_a},
+            .inputs = &.{.{ .object = object_a }},
         }),
     );
 
-    const objects = [_][]const u8{ object_a, object_b };
+    const inputs = [_]crucible.image.Input{
+        .{ .object = object_a },
+        .{ .object = object_b },
+    };
     const linked = try crucible.image.link(arena, .{
         .target = .x86_64_linux,
         .profile = .freestanding_exit_main,
-        .objects = &objects,
+        .inputs = &inputs,
     });
     try std.testing.expect(std.mem.startsWith(u8, linked.image, "\x7fELF"));
     try std.testing.expect(linked.entry != 0);
@@ -153,7 +157,7 @@ test "integrated native image matches clean linked behavior and deterministic by
     const linked_again = try crucible.image.link(arena, .{
         .target = .x86_64_linux,
         .profile = .freestanding_exit_main,
-        .objects = &.{ object_a_clean, object_b_clean },
+        .inputs = &.{ .{ .object = object_a_clean }, .{ .object = object_b_clean } },
     });
     try std.testing.expectEqualSlices(u8, linked.image, linked_again.image);
 
@@ -213,7 +217,7 @@ test "integrated image consumes mixed-tool objects and rejects unsupported featu
         const linked = try crucible.image.link(arena, .{
             .target = .x86_64_linux,
             .profile = .freestanding_exit_main,
-            .objects = &.{ object_a, object_b },
+            .inputs = &.{ .{ .object = object_a }, .{ .object = object_b } },
         });
         const image_path = try std.fs.path.join(arena, &.{ root, "mixed-image" });
         try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = image_path, .data = linked.image });
@@ -226,7 +230,7 @@ test "integrated image consumes mixed-tool objects and rejects unsupported featu
         crucible.image.link(arena, .{
             .target = .x86_64_linux,
             .profile = .freestanding_exit_main,
-            .objects = &.{"not an ELF object"},
+            .inputs = &.{.{ .object = "not an ELF object" }},
         }),
     );
     const tls_object = try compileCrucible(arena, "tls.c", "_Thread_local long tls = 3;\nlong main(void) { return 0; }\n");
@@ -235,7 +239,7 @@ test "integrated image consumes mixed-tool objects and rejects unsupported featu
         crucible.image.link(arena, .{
             .target = .x86_64_linux,
             .profile = .freestanding_exit_main,
-            .objects = &.{tls_object},
+            .inputs = &.{.{ .object = tls_object }},
         }),
     );
     const duplicate = try compileCrucible(arena, "duplicate.c", "long main(void) { return 0; }\n");
@@ -244,7 +248,7 @@ test "integrated image consumes mixed-tool objects and rejects unsupported featu
         crucible.image.link(arena, .{
             .target = .x86_64_linux,
             .profile = .freestanding_exit_main,
-            .objects = &.{ duplicate, duplicate },
+            .inputs = &.{ .{ .object = duplicate }, .{ .object = duplicate } },
         }),
     );
     const undefined_object = try compileCrucible(arena, "undefined.c", "long missing(void);\nlong main(void) { return (int)missing(); }\n");
@@ -253,7 +257,7 @@ test "integrated image consumes mixed-tool objects and rejects unsupported featu
         crucible.image.link(arena, .{
             .target = .x86_64_linux,
             .profile = .freestanding_exit_main,
-            .objects = &.{undefined_object},
+            .inputs = &.{.{ .object = undefined_object }},
         }),
     );
 }
