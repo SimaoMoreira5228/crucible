@@ -146,6 +146,44 @@ test "cache flags default on and can be disabled" {
     }
 }
 
+test "checked overflow option is explicit and capability checked" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const checked = switch (try Arguments.parse(allocator, &.{ "-fcheck=overflow", "-c" })) {
+        .parsed => |value| value,
+        .failed => return error.UnexpectedParseFailure,
+    };
+    try std.testing.expect(checked.check_overflow);
+    const plain = switch (try Arguments.parse(allocator, &.{ "-fcheck=none", "-c" })) {
+        .parsed => |value| value,
+        .failed => return error.UnexpectedParseFailure,
+    };
+    try std.testing.expect(!plain.check_overflow);
+    for ([_][]const u8{ "-fcheck=bounds", "-fcheck=null", "-fcheck=overflow,bounds", "-fcheck=unknown" }) |option| {
+        const parsed = try Arguments.parse(allocator, &.{option});
+        switch (parsed) {
+            .parsed => return error.UnexpectedParseSuccess,
+            .failed => |failure| {
+                try std.testing.expectEqualStrings(option, failure.option);
+                try std.testing.expectEqual(.unsupported, failure.reason);
+            },
+        }
+    }
+    for ([_][]const u8{ "-fcheck=", "-fcheck=overflow," }) |option| {
+        const parsed = try Arguments.parse(allocator, &.{option});
+        switch (parsed) {
+            .parsed => return error.UnexpectedParseSuccess,
+            .failed => |failure| try std.testing.expectEqual(.invalid_value, failure.reason),
+        }
+    }
+    const missing = try Arguments.parse(allocator, &.{"-fcheck"});
+    switch (missing) {
+        .parsed => return error.UnexpectedParseSuccess,
+        .failed => |failure| try std.testing.expectEqual(.missing_value, failure.reason),
+    }
+}
+
 test "unsupported semantic and target options fail" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

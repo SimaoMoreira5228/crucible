@@ -262,7 +262,12 @@ pub fn entryKey(
     std.mem.writeInt(u64, &count, options.quote_directories.len, .little);
     hasher.update(&count);
     for (options.quote_directories) |directory| hashBytes(&hasher, directory);
-    hasher.update(&.{ settings.optimization, @intFromBool(settings.pic), @intFromBool(settings.debug) });
+    hasher.update(&.{
+        settings.optimization,
+        @intFromBool(settings.pic),
+        @intFromBool(settings.debug),
+        @intFromBool(settings.check_overflow),
+    });
     var digest: [32]u8 = undefined;
     hasher.final(&digest);
     return digest;

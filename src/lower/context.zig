@@ -129,6 +129,7 @@ pub const Context = struct {
     arena: std.mem.Allocator,
     body_scratch: *std.heap.ArenaAllocator,
     validation_cache: ?*capsule.Cache = null,
+    check_overflow: bool = false,
     tree: *const ast.Ast,
     tokens: []const Token,
     // NOTE: the variables holding the lengths of variable length arrays.

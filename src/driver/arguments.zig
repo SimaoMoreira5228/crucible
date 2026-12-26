@@ -34,6 +34,7 @@ pub const Arguments = struct {
     preprocess_only: bool = false,
     pic: bool = false,
     debug: bool = false,
+    check_overflow: bool = false,
     version: bool = false,
     verbose: bool = false,
     help: bool = false,
@@ -186,7 +187,28 @@ pub const Arguments = struct {
             };
             if (takes_value) continue;
 
-            if (std.mem.eql(u8, argument, "-c")) {
+            if (std.mem.startsWith(u8, argument, "-fcheck=")) {
+                const value = argument["-fcheck=".len..];
+                if (value.len == 0) {
+                    return .{ .failed = .{ .option = argument, .reason = .invalid_value } };
+                }
+                var overflow = false;
+                var parts = std.mem.splitScalar(u8, value, ',');
+                while (parts.next()) |part| {
+                    if (part.len == 0) {
+                        return .{ .failed = .{ .option = argument, .reason = .invalid_value } };
+                    }
+                    if (std.mem.eql(u8, part, "none")) continue;
+                    if (std.mem.eql(u8, part, "overflow")) {
+                        overflow = true;
+                        continue;
+                    }
+                    return .{ .failed = .{ .option = argument, .reason = .unsupported } };
+                }
+                result.check_overflow = overflow;
+            } else if (std.mem.eql(u8, argument, "-fcheck")) {
+                return .{ .failed = .{ .option = argument, .reason = .missing_value } };
+            } else if (std.mem.eql(u8, argument, "-c")) {
                 result.compile_only = true;
             } else if (std.mem.eql(u8, argument, "-E")) {
                 result.preprocess_only = true;

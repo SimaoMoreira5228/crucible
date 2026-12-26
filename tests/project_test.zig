@@ -55,7 +55,7 @@ test "project build compiles manifests with deterministic workers and explicit l
         \\    "directory": "{s}",
         \\    "file": "lib.c",
         \\    "output": "build/lib.o",
-        \\    "arguments": ["cc", "-O2", "-I", "include", "-c", "lib.c"]
+        \\    "arguments": ["cc", "-O2", "-fcheck=overflow", "-I", "include", "-c", "lib.c"]
         \\  }},
         \\  {{
         \\    "directory": "{s}",
@@ -233,6 +233,13 @@ test "session store validates dependency edits, probes, corruption, and bounds" 
         try std.testing.expect(try project.Session.validate(arena, std.testing.io, loaded, options));
     }
 
+    const checked_key = project.Session.entryKey(
+        "main.c",
+        "int main(void) { return 0; }",
+        options,
+        .{ .check_overflow = true },
+    );
+    try std.testing.expect(!std.mem.eql(u8, &key_one, &checked_key));
     const key_two = project.Session.entryKey("two.c", "int two;", options, settings);
     const key_three = project.Session.entryKey("three.c", "int three;", options, settings);
     try store.store(key_two, "OBJECT-TWO", &.{}, &probes);

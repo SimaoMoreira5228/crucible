@@ -31,6 +31,7 @@ pub const Settings = struct {
     pic: bool = false,
     // NOTE: line numbers for debuggers.
     debug: bool = false,
+    check_overflow: bool = false,
     // NOTE: given the path of every file included, in no particular order.
     includes: ?*std.ArrayList([]const u8) = null,
     probes: ?*std.ArrayList(IncludeProbe) = null,
@@ -344,6 +345,7 @@ fn prepare(
         .arena = frontend,
         .body_scratch = &body_scratch,
         .validation_cache = settings.semantic_cache,
+        .check_overflow = settings.check_overflow,
         .tree = &tree,
         .tokens = tokens.items,
         .packing = packing.items,
@@ -502,6 +504,7 @@ fn validateDeferred(
         .arena = arena,
         .body_scratch = &body_scratch,
         .validation_cache = input.validation_cache,
+        .check_overflow = input.check_overflow,
         .tree = input.tree,
         .tokens = input.tokens,
         .packing = input.packing,

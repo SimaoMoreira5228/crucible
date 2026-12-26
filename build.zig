@@ -96,6 +96,7 @@ pub fn build(b: *std.Build) void {
         "tests/compile_test.zig",
         "tests/arguments_test.zig",
         "tests/semantic_capsule_test.zig",
+        "tests/checked_test.zig",
         "tests/persistent_semantic_test.zig",
         "tests/sdk_image_test.zig",
         "tests/query_test.zig",

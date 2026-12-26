@@ -62,13 +62,14 @@ fn parseRequest(arena: std.mem.Allocator, options: ?*const Options) error{OutOfM
         if (provided.struct_size < @sizeOf(Options) or provided.abi_version != abi_version) {
             return .{ .failed = .invalid_argument };
         }
-        if (provided.optimization > 3 or provided.emit > 2 or provided.flags & ~@as(u16, 3) != 0) {
+        if (provided.optimization > 3 or provided.emit > 2 or provided.flags & ~@as(u16, 7) != 0) {
             return .{ .failed = .invalid_argument };
         }
         request.settings.optimization = provided.optimization;
         request.settings.emit = @fromBackingInt(@intCast(provided.emit));
         request.settings.pic = provided.flags & 1 != 0;
         request.settings.debug = provided.flags & 2 != 0;
+        request.settings.check_overflow = provided.flags & 4 != 0;
         if (provided.include_dir_count > 0) {
             const dirs = provided.include_dirs orelse return .{ .failed = .invalid_argument };
             const copied = arena.alloc([]const u8, provided.include_dir_count) catch return error.OutOfMemory;
@@ -167,6 +168,10 @@ fn destroyResult(output: *Result) void {
         .warnings = null,
         .warning_count = 0,
     };
+}
+
+export fn cr_capabilities() callconv(.c) u32 {
+    return 1;
 }
 
 export fn cr_session_create(output: ?*?*Session) callconv(.c) Status {

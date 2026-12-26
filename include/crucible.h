@@ -23,7 +23,12 @@ typedef enum cr_emit {
 
 enum {
     CR_FLAG_PIC = 1,
-    CR_FLAG_DEBUG = 2
+    CR_FLAG_DEBUG = 2,
+    CR_FLAG_CHECK_OVERFLOW = 4
+};
+
+enum {
+    CR_CAP_CHECK_OVERFLOW = 1
 };
 
 typedef struct cr_options {
@@ -61,6 +66,8 @@ typedef struct cr_result {
 } cr_result;
 
 #define CR_ABI_VERSION 2u
+
+uint32_t cr_capabilities(void);
 
 cr_status cr_session_create(cr_session **output);
 

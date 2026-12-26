@@ -187,6 +187,7 @@ fn parseCommand(
         .emit = .object,
         .pic = parsed.pic,
         .debug = parsed.debug,
+        .check_overflow = parsed.check_overflow,
         .semantic_cache = caches.semantic,
         .verify_capsules = verify_capsules,
     };

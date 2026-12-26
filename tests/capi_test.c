@@ -145,6 +145,32 @@ int main(void) {
     }
     cr_result_destroy(&result);
 
+    if ((cr_capabilities() & CR_CAP_CHECK_OVERFLOW) == 0) return 30;
+    static const uint8_t overflow_source[] =
+        "long add(long a, long b) { return a + b; }\n";
+    options.emit = CR_EMIT_IR;
+    options.flags = CR_FLAG_CHECK_OVERFLOW;
+    if (cr_compile(session, "checked.c", overflow_source, sizeof(overflow_source) - 1, &options, &result) !=
+            CR_OK ||
+        result.data == NULL || !has_text(result.data, result.data_len, "add.trap.s")) {
+        return 31;
+    }
+    cr_result_destroy(&result);
+    options.emit = CR_EMIT_OBJECT;
+    options.flags = 0;
+    if (cr_compile(session, "checked.c", overflow_source, sizeof(overflow_source) - 1, &options, &result) !=
+            CR_OK ||
+        result.data == NULL || has_text(result.data, result.data_len, "add.trap.s")) {
+        return 32;
+    }
+    cr_result_destroy(&result);
+    options.flags = 8;
+    if (cr_compile(session, "checked.c", overflow_source, sizeof(overflow_source) - 1, &options, &result) !=
+        CR_INVALID_ARGUMENT) {
+        return 33;
+    }
+    options.flags = 0;
+
     cr_session_destroy(session);
     return 0;
 }

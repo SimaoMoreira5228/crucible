@@ -30,11 +30,21 @@ pub fn apply(ctx: *Context, node: u32, text: []const u8, left: Value, right: Val
     const builder = ctx.function.?.builder;
     // NOTE: signed overflow is undefined in C, which the optimizer may use.
     const wrap: u32 = if (signed) c.IG_FLAG_NSW else 0;
+    const overflow_trap: u16 = 1;
     const result = if (eql(u8, text, "<<"))
         c.ig_shl(builder, x, y, 0)
     else if (eql(u8, text, ">>"))
         (if (signed) c.ig_ashr(builder, x, y, 0) else c.ig_lshr(builder, x, y, 0))
-    else switch (text[0]) {
+    else if (ctx.check_overflow and (eql(u8, text, "+") or eql(u8, text, "-") or eql(u8, text, "*"))) blk: {
+        const operation = text[0];
+        const trap = if (operation == '+')
+            (if (signed) c.ig_add_trap_s(builder, x, y, overflow_trap) else c.ig_add_trap_u(builder, x, y, overflow_trap))
+        else if (operation == '-')
+            (if (signed) c.ig_sub_trap_s(builder, x, y, overflow_trap) else c.ig_sub_trap_u(builder, x, y, overflow_trap))
+        else
+            (if (signed) c.ig_mul_trap_s(builder, x, y, overflow_trap) else c.ig_mul_trap_u(builder, x, y, overflow_trap));
+        break :blk trap;
+    } else switch (text[0]) {
         '+' => c.ig_add(builder, x, y, wrap),
         '-' => c.ig_sub(builder, x, y, wrap),
         '*' => c.ig_mul(builder, x, y, wrap),
