@@ -103,6 +103,8 @@ pub const default_priority: u16 = std.math.maxInt(u16);
 pub const Note = struct {
     packed_layout: bool = false,
     alignment: u32 = 0,
+    // NOTE: the bytes `__vector_size__` asks for.
+    vector_size: u32 = 0,
     // NOTE: the width `__mode__` asks for.
     mode: u16 = 0,
     // NOTE: the token of the string that renames the symbol.
@@ -134,6 +136,7 @@ pub const Note = struct {
     pub fn merge(self: *Note, other: Note) void {
         self.packed_layout = self.packed_layout or other.packed_layout;
         self.alignment = @max(self.alignment, other.alignment);
+        if (other.vector_size != 0) self.vector_size = other.vector_size;
         if (other.mode != 0) self.mode = other.mode;
         if (other.symbol != null) self.symbol = other.symbol;
         self.unsupported = self.unsupported or other.unsupported;

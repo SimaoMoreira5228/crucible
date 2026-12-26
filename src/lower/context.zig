@@ -6,6 +6,7 @@ const Id = @import("../lex/identifiers.zig").Id;
 const ast = @import("../parse/ast.zig");
 const capsule = @import("../parse/capsule.zig");
 const types = @import("../sema/types.zig");
+const vector = @import("vector.zig");
 const conventions_mod = @import("callconv.zig");
 const gc_mod = @import("gc.zig");
 const scope_exit = @import("scope_exit.zig");
@@ -62,6 +63,9 @@ pub const Value = struct {
     // NOTE: null only for an expression of type `void`.
     value: ?*c.ig_value = null,
     bound: ?u64 = null,
+    // NOTE: where a vector that was read lives, which its lanes are reached through.
+    object_address: ?*c.ig_value = null,
+    object_qualifiers: u8 = 0,
 };
 
 pub const Place = struct {
@@ -365,6 +369,7 @@ pub const Context = struct {
                 break :blk c.ig_type_ref(self.context);
             } else c.ig_type_ptr(self.context),
             .function, .array, .record => c.ig_type_ptr(self.context),
+            .vector => return vector.irType(self, node, id),
         };
         return result orelse self.fail(node, "out of types");
     }

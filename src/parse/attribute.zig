@@ -129,9 +129,10 @@ fn skipAttributeEntry(self: *Parser) Error!void {
 // NOTE: attributes that would give a different program if ignored. The rest are hints.
 fn changesMeaning(name: []const u8) bool {
     const names = [_][]const u8{
-        "vector_size", "scalar_storage_order", "ifunc",
-        "ms_abi",      "weakref",              "naked",
-        "regparm",     "ms_struct",            "gcc_struct",
+        "scalar_storage_order", "ifunc",
+        "ms_abi",               "weakref",
+        "naked",                "regparm",
+        "ms_struct",            "gcc_struct",
     };
     for (names) |known| {
         if (std.mem.eql(u8, name, known)) return true;
@@ -205,6 +206,12 @@ fn gnuAttributes(self: *Parser, from: u32) Error!void {
                 note.alignment = std.fmt.parseInt(u32, found.text, 0) catch 0;
                 note.unsupported = note.alignment == 0 and !natural;
             }
+        } else if (std.mem.eql(u8, name, "vector_size")) {
+            const value = argument orelse return self.fail("vector_size requires a size");
+            // NOTE: only a single number is read, so anything longer is refused rather than misread.
+            const alone = index + 3 < self.at and self.tokens[index + 3].is(.r_paren);
+            note.vector_size = std.fmt.parseInt(u32, value.text, 0) catch 0;
+            note.unsupported = !alone or note.vector_size == 0;
         } else if (std.mem.eql(u8, name, "mode")) {
             const mode = std.mem.trim(u8, (argument orelse continue).text, "_");
             const modes = [_]struct { []const u8, u16 }{

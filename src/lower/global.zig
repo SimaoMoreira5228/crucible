@@ -68,7 +68,7 @@ const Walk = struct {
     fn fill(self: *Walk, kind: types.Id, base: u64, braced: bool) Error!void {
         const ctx = self.ctx;
         const found = ctx.types.get(kind);
-        const length: u64 = if (found.kind == .array)
+        const length: u64 = if (found.kind == .array or found.kind == .vector)
             found.count orelse std.math.maxInt(u32)
         else if (found.record.?.is_union)
             @min(1, found.record.?.fields.len)
@@ -87,7 +87,7 @@ const Walk = struct {
                     index = for (found.record.?.fields, 0..) |field, position| {
                         if (field.name == name) break position;
                     } else return ctx.fail(item, "no such member");
-                } else if (ctx.tag(pieces[0]) == .index_designator and found.kind == .array) {
+                } else if (ctx.tag(pieces[0]) == .index_designator and (found.kind == .array or found.kind == .vector)) {
                     const position = (try constant.evaluate(ctx, (try ctx.children(pieces[0]))[0])).value;
                     if (position < 0 or position >= length) return ctx.fail(item, "designator out of range");
                     index = @intCast(position);
@@ -97,7 +97,7 @@ const Walk = struct {
                     var part: types.Id = found.child;
                     var offset = base;
                     var bits: ?types.Bits = null;
-                    if (found.kind == .array) {
+                    if ((found.kind == .array or found.kind == .vector)) {
                         offset += index * ctx.types.size(part).?;
                     } else {
                         const field = found.record.?.fields[@intCast(index)];
@@ -130,7 +130,7 @@ const Walk = struct {
             var part: types.Id = found.child;
             var offset: u64 = 0;
             var bits: ?types.Bits = null;
-            if (found.kind == .array) {
+            if ((found.kind == .array or found.kind == .vector)) {
                 offset = index * ctx.types.size(part).?;
             } else {
                 const field = found.record.?.fields[@intCast(index)];
@@ -200,7 +200,7 @@ fn encode(ctx: *Context, initial: u32, kind: types.Id, image: *Image, at: usize)
         @memcpy(image.bytes[at..][0..length], text.bytes[0..length]);
         return;
     }
-    if (found.kind == .array or found.kind == .record) {
+    if (found.kind == .array or found.kind == .record or found.kind == .vector) {
         var list = node;
         if (ctx.tag(list) == .compound_literal) list = (try ctx.children(list))[1];
         if (ctx.tag(list) != .initializer_list) return ctx.fail(node, "braces around this initializer are needed");

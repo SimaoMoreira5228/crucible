@@ -2,6 +2,7 @@ const std = @import("std");
 const c = @import("ingot");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
+const vector = @import("vector.zig");
 const constant = @import("constant.zig");
 const literal = @import("literal.zig");
 const declaration = @import("declaration.zig");
@@ -92,6 +93,8 @@ pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
                 .type = plain,
                 .value = loaded,
                 .bound = ctx.types.boundsOf(place.type),
+                .object_address = if (found.kind == .vector) address else null,
+                .object_qualifiers = if (found.kind == .vector) found.qualifiers else 0,
             };
         },
     }
@@ -206,8 +209,9 @@ pub fn lvalue(ctx: *Context, node: u32) Error!Place {
         },
         .index => {
             const parts = try ctx.children(node);
-            const base = try rvalue(ctx, parts[0]);
+            var base = try rvalue(ctx, parts[0]);
             const index = try rvalue(ctx, parts[1]);
+            if (vector.is(ctx, base.type)) base = try vector.lane(ctx, node, base);
             if (ctx.check_bounds and ctx.types.get(base.type).kind == .pointer and ctx.types.isInteger(index.type)) {
                 const count = base.bound orelse
                     return ctx.fail(node, "bounds check requires a statically known array bound or ingot::bounds parameter annotation");
@@ -342,6 +346,8 @@ pub fn rvalue(ctx: *Context, node: u32) Error!Value {
             if (ctx.types.get(list.type).kind != .pointer) return ctx.fail(node, "not a va_list");
             const result = if (ctx.isRecord(kind))
                 c.ig_va_arg_struct(b, try record.layout(ctx, node, kind), list.value)
+            else if (vector.is(ctx, kind))
+                return ctx.fail(node, "va_arg of a vector is not supported yet")
             else
                 c.ig_va_arg(b, try ctx.irType(node, kind), list.value);
             return .{ .type = kind, .value = try ctx.check(node, result) };

@@ -7,6 +7,7 @@ const atomic = @import("atomic.zig");
 const variable_array = @import("variable_array.zig");
 const control = @import("control.zig");
 const conversion = @import("convert.zig");
+const vector = @import("vector.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -15,6 +16,7 @@ const Value = context.Value;
 pub fn apply(ctx: *Context, node: u32, text: []const u8, left: Value, right: Value) Error!Value {
     const a = ctx.types.get(left.type);
     const b = ctx.types.get(right.type);
+    if (a.kind == .vector or b.kind == .vector) return vector.binary(ctx, node, text, left, right);
     if (a.kind == .pointer or b.kind == .pointer) return pointerOperator(ctx, node, text, left, right);
     if (ctx.types.isFloating(left.type) or ctx.types.isFloating(right.type)) return floatingOperator(ctx, node, text, left, right);
     if (!ctx.types.isInteger(left.type) or !ctx.types.isInteger(right.type)) return ctx.fail(node, "invalid operands");
@@ -213,6 +215,7 @@ pub fn unary(ctx: *Context, node: u32) Error!Value {
         const zero = try ctx.check(node, c.ig_const_int(builder, c.ig_type_int(ctx.context, 1), 0));
         return compare(ctx, node, c.IG_CMP_EQ, set, zero);
     }
+    if (vector.is(ctx, value.type)) return vector.unary(ctx, node, text, value);
     if (ctx.types.isFloating(value.type)) {
         if (eql(u8, text, "+")) return value;
         if (!eql(u8, text, "-")) return ctx.fail(node, "invalid operand");

@@ -162,6 +162,19 @@ pub fn find(ctx: *Context, record: *const types.Record, name: Id) ?Member {
     return null;
 }
 
+fn holdsVector(ctx: *const Context, kind: types.Id) bool {
+    const found = ctx.types.get(kind);
+    switch (found.kind) {
+        .vector => return true,
+        .array => return holdsVector(ctx, found.child),
+        .record => for (found.record.?.fields) |field| {
+            if (holdsVector(ctx, field.type)) return true;
+        },
+        else => {},
+    }
+    return false;
+}
+
 fn leaves(ctx: *Context, node: u32, kind: types.Id, base: u64, out: *std.ArrayList(c.ig_field)) Error!void {
     const found = ctx.types.get(kind);
     switch (found.kind) {
@@ -190,6 +203,10 @@ pub fn layout(ctx: *Context, node: u32, kind: types.Id) Error!*const c.ig_struct
     const record = ctx.types.get(kind).record.?;
     if (record.layout) |known| return @ptrCast(known);
     if (!record.complete) return ctx.fail(node, "an incomplete type passed by value");
+    // NOTE: such a struct travels in vector registers, which its layout cannot say yet.
+    if (record.size <= 16 and holdsVector(ctx, kind)) {
+        return ctx.fail(node, "a small struct or union holding a vector cannot be passed by value yet");
+    }
 
     var fields: std.ArrayList(c.ig_field) = .empty;
     // NOTE: past 16 bytes the value goes in memory whatever it holds, so one field stands for all.

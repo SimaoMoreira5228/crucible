@@ -3,6 +3,7 @@ const ast = @import("../parse/ast.zig");
 const c = @import("ingot");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
+const vector = @import("vector.zig");
 const constant = @import("constant.zig");
 const variable_array = @import("variable_array.zig");
 const record = @import("record.zig");
@@ -223,6 +224,9 @@ pub fn attributed(ctx: *Context, node: u32, kind: types.Id) Error!types.Id {
         const found = ctx.types.get(result);
         if (found.kind != .record or !found.record.?.is_union) return ctx.fail(node, "only a union can be transparent");
         found.record.?.transparent = true;
+    }
+    if (note.vector_size != 0 and !vector.is(ctx, result)) {
+        result = try vector.declare(ctx, node, result, note.vector_size);
     }
     if (note.mode != 0) {
         if (!ctx.types.isInteger(result)) return ctx.fail(node, "this mode is not supported yet");

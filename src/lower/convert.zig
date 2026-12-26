@@ -1,6 +1,7 @@
 const c = @import("ingot");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
+const vector = @import("vector.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -17,6 +18,7 @@ pub fn convert(ctx: *Context, node: u32, from: Value, to: types.Id) Error!Value 
         return from;
     }
     const source = ctx.types.get(from.type);
+    if (source.kind == .vector or target.kind == .vector) return vector.convert(ctx, node, from, to);
     if (!ctx.types.isScalar(to)) return ctx.fail(node, "unsupported conversion");
 
     const b = ctx.function.?.builder;
@@ -76,6 +78,7 @@ pub fn truth(ctx: *Context, node: u32, from: Value) Error!*c.ig_value {
     const b = ctx.function.?.builder;
     const ty = try ctx.irType(node, from.type);
     const kind = ctx.types.get(from.type).kind;
+    if (kind == .vector) return ctx.fail(node, "a vector cannot be used as a condition");
     if (kind == .floating) {
         // NOTE: a NaN is not zero, so the ordered equality is what gets inverted.
         const zero = try ctx.check(node, c.ig_const_float(b, ty, 0));

@@ -19,6 +19,8 @@ pub const Kind = enum {
     function,
     record,
     floating,
+    // NOTE: a GNU vector: `count` lanes of `child`.
+    vector,
 };
 
 pub const const_qualifier: u8 = 1;
@@ -214,6 +216,7 @@ pub const Table = struct {
             .pointer => x.gc_ref == y.gc_ref and self.same(x.child, y.child),
             // NOTE: an array of unknown length is compatible with any length.
             .array => (x.count == null or y.count == null or x.count.? == y.count.?) and self.same(x.child, y.child),
+            .vector => x.count.? == y.count.? and self.same(x.child, y.child),
             .function => {
                 if (!sameConvention(x, y)) return false;
                 if (x.parameters.len != y.parameters.len or !self.same(x.child, y.child)) return false;
@@ -340,6 +343,7 @@ pub const Table = struct {
             .boolean, .integer, .pointer, .floating => value.bits / 8,
             .array => std.math.mul(u64, value.count orelse return null, self.size(value.child) orelse return null) catch null,
             .function => null,
+            .vector => value.count.? * self.size(value.child).?,
             .record => if (value.record.?.complete) value.record.?.size else null,
         };
     }

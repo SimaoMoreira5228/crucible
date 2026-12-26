@@ -11,6 +11,7 @@ const constant = @import("constant.zig");
 const record = @import("record.zig");
 const constructors = @import("constructors.zig");
 const symbol_alias = @import("symbol_alias.zig");
+const vector = @import("vector.zig");
 const ast = @import("../parse/ast.zig");
 const capsule = @import("../parse/capsule.zig");
 const Id = @import("../lex/identifiers.zig").Id;
@@ -381,7 +382,7 @@ fn definition(ctx: *Context, node: u32) Error!void {
             try ctx.succeed(node, c.ig_builder_def(function.builder, handle, narrowed.value));
         }
         const stored = ctx.types.get(wanted);
-        const needs_memory = stored.kind == .array or stored.kind == .record or
+        const needs_memory = stored.kind == .array or stored.kind == .record or stored.kind == .vector or
             ctx.types.isVolatile(wanted) or ctx.types.isAtomic(wanted) or
             function.addressed.contains(parameter_id);
         if (!needs_memory) {
@@ -456,12 +457,15 @@ fn finish(ctx: *Context, node: u32, start: *c.ig_block) Error!void {
         var value: ?*c.ig_value = null;
         if (function.result != types.void_type) {
             const ty = try ctx.irType(node, function.result);
-            value = try ctx.check(node, if (ctx.types.isInteger(function.result))
-                c.ig_const_int(function.builder, ty, 0)
-            else if (ctx.types.isFloating(function.result))
-                c.ig_const_float(function.builder, ty, 0)
+            value = if (vector.is(ctx, function.result))
+                try vector.zero(ctx, node, function.result)
             else
-                c.ig_const_null(function.builder, ty));
+                try ctx.check(node, if (ctx.types.isInteger(function.result))
+                    c.ig_const_int(function.builder, ty, 0)
+                else if (ctx.types.isFloating(function.result))
+                    c.ig_const_float(function.builder, ty, 0)
+                else
+                    c.ig_const_null(function.builder, ty));
         }
         try ctx.succeed(node, c.ig_builder_ret(function.builder, value));
     }

@@ -20,7 +20,7 @@ const max_prefix = capsule_mod.max_prefix;
 
 const store_header_len = 51;
 const store_magic = "IGSM";
-const store_version: u16 = 10;
+const store_version: u16 = 11;
 const StoreError = error{ CorruptStore, StoreTooLarge, OutOfMemory };
 
 // NOTE: null when the capsules of a bucket are too large to store.
@@ -91,6 +91,7 @@ fn putNote(list: *std.ArrayList(u8), gpa: std.mem.Allocator, saved: NoteSig) !vo
     try putU8(list, gpa, flags2);
     try putU32(list, gpa, saved.note.alignment);
     try putU32(list, gpa, saved.note.mode);
+    try putU32(list, gpa, saved.note.vector_size);
     try putU32(list, gpa, saved.note.bounds);
     if (saved.note.symbol) |symbol| {
         try putU8(list, gpa, 1);
@@ -265,7 +266,7 @@ fn readNodes(reader: *Reader, arena: std.mem.Allocator) ![]const NodeSig {
 
 fn readNotes(reader: *Reader, arena: std.mem.Allocator) ![]const NoteSig {
     const count = try reader.readU32();
-    if (count > max_nodes or count > reader.remaining() / 21) return error.CorruptStore;
+    if (count > max_nodes or count > reader.remaining() / 25) return error.CorruptStore;
     const result = try arena.alloc(NoteSig, count);
     for (result) |*saved| {
         const node = try reader.readU32();
@@ -278,6 +279,7 @@ fn readNotes(reader: *Reader, arena: std.mem.Allocator) ![]const NoteSig {
             .packed_layout = flags & 1 != 0,
             .alignment = try reader.readU32(),
             .mode = @intCast(try reader.readU32()),
+            .vector_size = try reader.readU32(),
             .bounds = try reader.readU32(),
             .unsupported = flags & 2 != 0,
             .weak = flags & 4 != 0,

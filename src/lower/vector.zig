@@ -1,0 +1,214 @@
+const std = @import("std");
+const c = @import("ingot");
+const context = @import("context.zig");
+const types = @import("../sema/types.zig");
+const control = @import("control.zig");
+const expression = @import("expression.zig");
+
+const Context = context.Context;
+const Error = context.Error;
+const Value = context.Value;
+const Place = context.Place;
+
+pub fn is(ctx: *const Context, kind: types.Id) bool {
+    return ctx.types.get(kind).kind == .vector;
+}
+
+// NOTE: the type `__attribute__((vector_size(bytes)))` makes of the element type `kind`.
+pub fn declare(ctx: *Context, node: u32, kind: types.Id, bytes: u32) Error!types.Id {
+    const element = ctx.types.get(kind);
+    const plain = ctx.types.plain(kind);
+    const usable = (element.kind == .integer and element.bits <= 64) or
+        (element.kind == .floating and element.bits <= 64);
+    if (!usable) return ctx.fail(node, "a vector holds integers or floating point numbers");
+    const width = element.bits / 8;
+    if (bytes < width or !std.math.isPowerOfTwo(bytes) or bytes % width != 0) {
+        return ctx.fail(node, "a vector size must be a power of two multiple of its element");
+    }
+    const made = try ctx.types.add(ctx.arena, .{ .kind = .vector, .child = plain, .count = bytes / width });
+    return ctx.types.qualified(ctx.arena, made, element.qualifiers);
+}
+
+pub fn irType(ctx: *Context, node: u32, kind: types.Id) Error!*c.ig_type {
+    const found = ctx.types.get(kind);
+    const size = ctx.types.size(kind).?;
+    if (size != 8 and size != 16) return ctx.fail(node, "only vectors of 8 or 16 bytes can be computed with yet");
+    const element = try ctx.irType(node, found.child);
+    return ctx.check(node, c.ig_type_vector(ctx.context, @intCast(found.count.?), element, 0));
+}
+
+fn splat(ctx: *Context, node: u32, kind: types.Id, scalar: *c.ig_value) Error!*c.ig_value {
+    return ctx.check(node, c.ig_splat(ctx.function.?.builder, scalar, try irType(ctx, node, kind)));
+}
+
+fn filled(ctx: *Context, node: u32, kind: types.Id, number: i64) Error!*c.ig_value {
+    const element = ctx.types.get(kind).child;
+    const ty = try ctx.irType(node, element);
+    const builder = ctx.function.?.builder;
+    const scalar = if (ctx.types.isFloating(element))
+        c.ig_const_float(builder, ty, 0)
+    else
+        c.ig_const_int(builder, ty, number);
+    return splat(ctx, node, kind, try ctx.check(node, scalar));
+}
+
+pub fn zero(ctx: *Context, node: u32, kind: types.Id) Error!*c.ig_value {
+    return filled(ctx, node, kind, 0);
+}
+
+// NOTE: a cast between a vector and another value of its size keeps the bytes.
+pub fn convert(ctx: *Context, node: u32, from: Value, to: types.Id) Error!Value {
+    const value = from.value orelse return ctx.fail(node, "a void value is used");
+    const source = ctx.types.get(from.type);
+    const target = ctx.types.get(to);
+    const reinterpretable = (source.kind == .vector or source.kind == .integer) and
+        (target.kind == .vector or target.kind == .integer);
+    const size = ctx.types.size(to).?;
+    if (!reinterpretable or ctx.types.size(from.type).? != size) {
+        return ctx.fail(node, "a vector converts only to a vector or integer of the same size");
+    }
+    const from_type = try ctx.irType(node, from.type);
+    const to_type = try ctx.irType(node, to);
+    if (from_type == to_type) return .{ .type = to, .value = value };
+
+    const builder = ctx.function.?.builder;
+    const address = try control.allocate(ctx, node, size, @intCast(size));
+    _ = try ctx.check(node, c.ig_store(builder, address, value, 0, 0));
+    return .{ .type = to, .value = try ctx.check(node, c.ig_load(builder, to_type, address, 0, 0)) };
+}
+
+// NOTE: a scalar beside a vector stands for a vector holding it in every lane.
+fn widen(ctx: *Context, node: u32, operand: Value, kind: types.Id) Error!*c.ig_value {
+    if (is(ctx, operand.type)) {
+        const found = ctx.types.get(operand.type);
+        const wanted = ctx.types.get(kind);
+        const element = ctx.types.get(found.child);
+        const expected = ctx.types.get(wanted.child);
+        if (found.count.? != wanted.count.? or element.kind != expected.kind or element.bits != expected.bits) {
+            return ctx.fail(node, "the vectors differ in shape; a cast is needed");
+        }
+        return operand.value orelse ctx.fail(node, "a void value is used");
+    }
+    if (!ctx.types.isArithmetic(operand.type)) return ctx.fail(node, "invalid operands");
+    const element = ctx.types.get(kind).child;
+    if (ctx.types.isFloating(operand.type) and !ctx.types.isFloating(element)) {
+        return ctx.fail(node, "a floating operand does not fit an integer vector");
+    }
+    const scalar = try expression.convert(ctx, node, operand, element);
+    return splat(ctx, node, kind, scalar.value.?);
+}
+
+pub fn binary(ctx: *Context, node: u32, text: []const u8, left: Value, right: Value) Error!Value {
+    const kind = ctx.types.plain(if (is(ctx, left.type)) left.type else right.type);
+    const shape = ctx.types.get(kind);
+    const element = ctx.types.get(shape.child);
+    const x = try widen(ctx, node, left, kind);
+    const eql = std.mem.eql;
+    const shifting = eql(u8, text, "<<") or eql(u8, text, ">>");
+    // NOTE: a shift count may be a vector of another signedness.
+    const y = if (shifting and is(ctx, right.type))
+        (try convert(ctx, node, right, kind)).value.?
+    else
+        try widen(ctx, node, right, kind);
+    const builder = ctx.function.?.builder;
+    const floating = element.kind == .floating;
+
+    if (comparison(text, floating, element.signed)) |predicate| {
+        const mask = try maskType(ctx, node, kind);
+        var bit = try ctx.check(node, if (floating)
+            c.ig_fcmp(builder, @intCast(predicate), x, y)
+        else
+            c.ig_icmp(builder, @intCast(predicate), x, y));
+        const ones = try filled(ctx, node, mask, -1);
+        const zeros = try filled(ctx, node, mask, 0);
+        // NOTE: a floating `!=` is true for a NaN, so it is the ordered equality with the arms swapped.
+        const swapped = floating and eql(u8, text, "!=");
+        const picked = try ctx.check(node, c.ig_select(builder, bit, if (swapped) zeros else ones, if (swapped) ones else zeros));
+        bit = picked;
+        return .{ .type = mask, .value = bit };
+    }
+
+    const result = if (floating) blk: {
+        if (eql(u8, text, "+")) break :blk c.ig_fadd(builder, x, y, 0);
+        if (eql(u8, text, "-")) break :blk c.ig_fsub(builder, x, y, 0);
+        if (eql(u8, text, "*")) break :blk c.ig_fmul(builder, x, y, 0);
+        if (eql(u8, text, "/")) break :blk c.ig_fdiv(builder, x, y, 0);
+        return ctx.fail(node, "invalid operands");
+    } else if (eql(u8, text, "<<"))
+        c.ig_shl(builder, x, y, 0)
+    else if (eql(u8, text, ">>"))
+        (if (element.signed) c.ig_ashr(builder, x, y, 0) else c.ig_lshr(builder, x, y, 0))
+    else switch (text[0]) {
+        '+' => c.ig_add(builder, x, y, 0),
+        '-' => c.ig_sub(builder, x, y, 0),
+        '*' => c.ig_mul(builder, x, y, 0),
+        '/' => if (element.signed) c.ig_sdiv(builder, x, y, 0) else c.ig_udiv(builder, x, y, 0),
+        '%' => if (element.signed) c.ig_srem(builder, x, y, 0) else c.ig_urem(builder, x, y, 0),
+        '&' => c.ig_and(builder, x, y, 0),
+        '|' => c.ig_or(builder, x, y, 0),
+        '^' => c.ig_xor(builder, x, y, 0),
+        else => return ctx.fail(node, "unsupported operator"),
+    };
+    return .{ .type = kind, .value = try ctx.check(node, result) };
+}
+
+pub fn unary(ctx: *Context, node: u32, text: []const u8, operand: Value) Error!Value {
+    const kind = ctx.types.plain(operand.type);
+    const element = ctx.types.get(ctx.types.get(kind).child);
+    const builder = ctx.function.?.builder;
+    const eql = std.mem.eql;
+    if (eql(u8, text, "+")) return operand;
+    if (eql(u8, text, "-")) {
+        const value = operand.value orelse return ctx.fail(node, "a void value is used");
+        const result = if (element.kind == .floating)
+            c.ig_fneg(builder, value, 0)
+        else
+            c.ig_sub(builder, try zero(ctx, node, kind), value, 0);
+        return .{ .type = kind, .value = try ctx.check(node, result) };
+    }
+    if (eql(u8, text, "~") and element.kind == .integer) {
+        const value = operand.value orelse return ctx.fail(node, "a void value is used");
+        return .{ .type = kind, .value = try ctx.check(node, c.ig_xor(builder, value, try filled(ctx, node, kind, -1), 0)) };
+    }
+    return ctx.fail(node, "invalid operand");
+}
+
+// NOTE: a comparison gives -1 or 0 in a signed lane as wide as the ones compared.
+fn maskType(ctx: *Context, node: u32, kind: types.Id) Error!types.Id {
+    const shape = ctx.types.get(kind);
+    const element: types.Id = switch (ctx.types.get(shape.child).bits) {
+        8 => types.signed_char,
+        16 => types.short_type,
+        32 => types.int_type,
+        64 => types.long_type,
+        else => return ctx.fail(node, "unsupported vector element"),
+    };
+    return ctx.types.add(ctx.arena, .{ .kind = .vector, .child = element, .count = shape.count });
+}
+
+fn comparison(text: []const u8, floating: bool, signed: bool) ?c_int {
+    const names = [_][]const u8{ "==", "!=", "<", "<=", ">", ">=" };
+    const ordered = [_]c_int{ c.IG_CMP_OEQ, c.IG_CMP_OEQ, c.IG_CMP_OLT, c.IG_CMP_OLE, c.IG_CMP_OGT, c.IG_CMP_OGE };
+    const signed_of = [_]c_int{ c.IG_CMP_EQ, c.IG_CMP_NE, c.IG_CMP_SLT, c.IG_CMP_SLE, c.IG_CMP_SGT, c.IG_CMP_SGE };
+    const unsigned_of = [_]c_int{ c.IG_CMP_EQ, c.IG_CMP_NE, c.IG_CMP_ULT, c.IG_CMP_ULE, c.IG_CMP_UGT, c.IG_CMP_UGE };
+    for (names, 0..) |name, index| {
+        if (!std.mem.eql(u8, text, name)) continue;
+        if (floating) return ordered[index];
+        return if (signed) signed_of[index] else unsigned_of[index];
+    }
+    return null;
+}
+
+// NOTE: a lane is reached through memory, so a vector that is not an object is first put in one.
+pub fn lane(ctx: *Context, node: u32, vector: Value) Error!Value {
+    const found = ctx.types.get(vector.type);
+    var address = vector.object_address;
+    if (address == null) {
+        const size = ctx.types.size(vector.type).?;
+        const made = try control.allocate(ctx, node, size, @intCast(size));
+        _ = try ctx.check(node, c.ig_store(ctx.function.?.builder, made, vector.value, 0, 0));
+        address = made;
+    }
+    const element = try ctx.types.qualified(ctx.arena, found.child, vector.object_qualifiers);
+    return .{ .type = try ctx.types.pointer(ctx.arena, element), .value = address, .bound = found.count };
+}

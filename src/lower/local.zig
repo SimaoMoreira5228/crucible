@@ -83,7 +83,7 @@ fn variable(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id, 
     const size = ctx.types.size(kind) orelse return ctx.fail(node, "a variable of incomplete type");
 
     const kind_type = ctx.types.get(kind);
-    const needs_memory = kind_type.kind == .array or kind_type.kind == .record or
+    const needs_memory = kind_type.kind == .array or kind_type.kind == .record or kind_type.kind == .vector or
         ctx.types.isVolatile(kind) or ctx.types.isAtomic(kind) or function.addressed.contains(id) or
         note.cleanup != null;
     if (!needs_memory) {
@@ -126,7 +126,7 @@ fn initialize(ctx: *Context, initial: u32, kind: types.Id, address: *c.ig_value)
         _ = try expression.initializeWrite(ctx, node, .{ .type = kind, .target = .{ .address = address } }, value);
         return;
     }
-    if (found.kind != .array and found.kind != .record) {
+    if (found.kind != .array and found.kind != .record and found.kind != .vector) {
         return initialize(ctx, (try ctx.children(node))[0], kind, address);
     }
 
