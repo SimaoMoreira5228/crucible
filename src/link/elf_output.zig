@@ -29,6 +29,7 @@ pub fn layoutSize(sections: []const Section, sections_offset: usize) usize {
 pub fn write(
     image: []u8,
     base: u64,
+    image_type: u16,
     entry: u64,
     first_filesz: u64,
     data_offset: u64,
@@ -42,7 +43,7 @@ pub fn write(
 ) void {
     const ident = [_]u8{ 0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     @memcpy(image[0..16], &ident);
-    std.mem.writeInt(u16, image[16..18], 2, .little);
+    std.mem.writeInt(u16, image[16..18], image_type, .little);
     std.mem.writeInt(u16, image[18..20], 62, .little);
     std.mem.writeInt(u32, image[20..24], 1, .little);
     std.mem.writeInt(u64, image[24..32], entry, .little);

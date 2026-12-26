@@ -3,6 +3,11 @@ const elf = @import("elf.zig");
 const elf_output = @import("elf_output.zig");
 const resolution = @import("resolution.zig");
 const runtime = @import("runtime.zig");
+const layout_mod = @import("layout.zig");
+const Layout = layout_mod.Layout;
+const first_content_offset = layout_mod.first_content_offset;
+const addU64 = layout_mod.addU64;
+const alignUpU64 = layout_mod.alignUpU64;
 
 pub const Target = enum {
     x86_64_linux,
@@ -12,6 +17,7 @@ pub const Target = enum {
 
 pub const Profile = enum {
     freestanding_exit_main,
+    static_pie_exit_main,
     hosted_dynamic,
     shared_library,
 };
@@ -57,40 +63,59 @@ pub const Result = struct {
     relocations: usize,
 };
 
-// NOTE: Profile contract: static non-PIE x86_64 Linux image whose built-in `_start` runs
-// `.init_array`, calls `main`, runs `.fini_array` in reverse and exits through `exit_group`;
-// archive members are selected lazily, COMDAT groups are deduplicated and static single-thread TLS is
-// supported; PIE/shared linking, TLS descriptors and dynamic linking are excluded.
-// Debug sections and `.eh_frame` are preserved for inspection.
+// NOTE: Profile contract: static x86_64 Linux image whose built-in `_start` runs `.init_array`,
+// calls `main`, runs `.fini_array` in reverse and exits through `exit_group`; archive members are
+// selected lazily, COMDAT groups are deduplicated and the non-PIE profile supports static
+// single-thread TLS. The PIE profile is base-independent without TLS. Shared linking, TLS
+// descriptors and dynamic linking are excluded. Debug sections and `.eh_frame` are preserved.
 pub fn capabilities(target: Target, profile: Profile) ?Capabilities {
-    if (target != .x86_64_linux or profile != .freestanding_exit_main) return null;
-    return .{
-        .format = .elf64,
-        .architecture = .x86_64,
-        .operating_system = .linux,
-        .executable = true,
-        .static = true,
-        .pie = false,
-        .shared = false,
-        .relocatable = false,
-        .tls = true,
-        .constructors = true,
-        .archives = true,
-        .weak = true,
-        .comdat = true,
-        .unwind = false,
-        .debug = true,
-        .builtin_start = true,
-        .entry_symbol = "_start",
-        .runtime_symbol = "main",
-        .deterministic = true,
+    if (target != .x86_64_linux) return null;
+    return switch (profile) {
+        .freestanding_exit_main => .{
+            .format = .elf64,
+            .architecture = .x86_64,
+            .operating_system = .linux,
+            .executable = true,
+            .static = true,
+            .pie = false,
+            .shared = false,
+            .relocatable = false,
+            .tls = true,
+            .constructors = true,
+            .archives = true,
+            .weak = true,
+            .comdat = true,
+            .unwind = false,
+            .debug = true,
+            .builtin_start = true,
+            .entry_symbol = "_start",
+            .runtime_symbol = "main",
+            .deterministic = true,
+        },
+        .static_pie_exit_main => .{
+            .format = .elf64,
+            .architecture = .x86_64,
+            .operating_system = .linux,
+            .executable = true,
+            .static = true,
+            .pie = true,
+            .shared = false,
+            .relocatable = false,
+            .tls = false,
+            .constructors = true,
+            .archives = true,
+            .weak = true,
+            .comdat = true,
+            .unwind = false,
+            .debug = true,
+            .builtin_start = true,
+            .entry_symbol = "_start",
+            .runtime_symbol = "main",
+            .deterministic = true,
+        },
+        .hosted_dynamic, .shared_library => null,
     };
 }
-
-const image_base: u64 = 0x400000;
-const first_content_offset: u64 = 0x200;
-const page_size: u64 = 0x1000;
-const max_image_bytes: u64 = 64 * 1024 * 1024;
 
 const Resolved = struct {
     address: u64,
@@ -98,39 +123,17 @@ const Resolved = struct {
     tls_offset: ?u64 = null,
 };
 
-const Layout = struct {
-    first_end: u64,
-    data_file_offset: u64,
-    file_data_end: u64,
-    second_filesz: u64,
-    second_memsz: u64,
-    got_offset: u64 = 0,
-    got_count: usize = 0,
-    init_start: u64 = 0,
-    init_end: u64 = 0,
-    fini_start: u64 = 0,
-    fini_end: u64 = 0,
-    shstrtab_index: usize = 0,
-    shstrtab_offset: u64 = 0,
-    headers_offset: u64 = 0,
-    total_size: u64 = 0,
-    tls_offset: u64 = 0,
-    tls_filesz: u64 = 0,
-    tls_memsz: u64 = 0,
-    tls_alignment: u64 = 1,
-    tls_block_size: u64 = 0,
-    tls_tp: u64 = 0,
-};
-
 pub fn link(arena: std.mem.Allocator, options: Options) !Result {
     const caps = capabilities(options.target, options.profile) orelse {
         if (options.target != .x86_64_linux) return error.UnsupportedTarget;
         return error.UnsupportedProfile;
     };
+    const pie = options.profile == .static_pie_exit_main;
+    const base: u64 = if (pie) 0 else 0x400000;
     const objects = try resolution.select(arena, options.inputs, caps.runtime_symbol);
 
     var outputs: std.ArrayList(elf_output.Section) = .empty;
-    var layout = try layoutImage(arena, objects, &outputs);
+    var layout = try layout_mod.build(arena, objects, &outputs, base, pie);
     const image = try arena.alloc(u8, @intCast(layout.total_size));
     @memset(image, 0);
     const runtime_offset: u64 = first_content_offset;
@@ -181,6 +184,7 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
 
     var relocation_count: usize = 0;
     var got_index: usize = 0;
+    var relative_count: usize = 0;
     for (objects) |*object| {
         for (object.relocations) |relocation| {
             if (relocation.section_index >= object.sections.len) return error.InvalidObject;
@@ -212,13 +216,19 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
             const target_offset: usize = @intCast(patch_offset_u64);
             const patch_addr = try addU64(section.out_addr, relocation.offset);
             const is_tls = isTlsRelocation(relocation.kind);
+            if (pie and is_tls) return error.UnsupportedRelocation;
             const symbol_address = try resolveSymbol(object, relocation.symbol_index, &globals, is_tls);
             const addend: i128 = relocation.addend;
             switch (relocation.kind) {
                 elf.r_x86_64_64 => {
                     const value = @as(i128, symbol_address) + addend;
                     if (value < 0 or value > std.math.maxInt(u64)) return error.InvalidRelocation;
-                    std.mem.writeInt(u64, image[target_offset..][0..8], @intCast(value), .little);
+                    const stored: u64 = @intCast(value);
+                    std.mem.writeInt(u64, image[target_offset..][0..8], stored, .little);
+                    if (pie and section.kind != .debug and stored != 0) {
+                        if (!layout_mod.isWritableRelativeKind(section.kind)) return error.UnsupportedRelocation;
+                        try layout_mod.appendRelative(image, layout, &relative_count, try addU64(section.out_addr, relocation.offset), stored);
+                    }
                 },
                 elf.r_x86_64_pc32, elf.r_x86_64_plt32 => {
                     const value = @as(i128, symbol_address) + addend - @as(i128, patch_addr);
@@ -228,11 +238,13 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
                     std.mem.writeInt(u32, image[target_offset..][0..4], @bitCast(@as(i32, @intCast(value))), .little);
                 },
                 elf.r_x86_64_32 => {
+                    if (pie and section.kind != .debug) return error.UnsupportedRelocation;
                     const value = @as(i128, symbol_address) + addend;
                     if (value < 0 or value > std.math.maxInt(u32)) return error.InvalidRelocation;
                     std.mem.writeInt(u32, image[target_offset..][0..4], @intCast(value), .little);
                 },
                 elf.r_x86_64_32s => {
+                    if (pie and section.kind != .debug) return error.UnsupportedRelocation;
                     const value = @as(i128, symbol_address) + addend;
                     if (value < std.math.minInt(i32) or value > std.math.maxInt(i32)) {
                         return error.InvalidRelocation;
@@ -263,7 +275,7 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
                     }
                     const slot_offset: usize = @intCast(slot_offset_u64);
                     std.mem.writeInt(u64, image[slot_offset..][0..8], @bitCast(@as(i64, @intCast(offset_value))), .little);
-                    const slot_addr = try addU64(image_base, layout.got_offset + @as(u64, @intCast(got_index)) * 8);
+                    const slot_addr = try addU64(base, layout.got_offset + @as(u64, @intCast(got_index)) * 8);
                     const value = @as(i128, slot_addr) + addend - @as(i128, patch_addr);
                     if (value < std.math.minInt(i32) or value > std.math.maxInt(i32)) {
                         return error.InvalidRelocation;
@@ -277,7 +289,10 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
                     if (slot_offset_u64 + 8 > image.len) return error.InvalidRelocation;
                     const slot_offset: usize = @intCast(slot_offset_u64);
                     std.mem.writeInt(u64, image[slot_offset..][0..8], symbol_address, .little);
-                    const slot_addr = try addU64(image_base, layout.got_offset + @as(u64, @intCast(got_index)) * 8);
+                    const slot_addr = try addU64(base, layout.got_offset + @as(u64, @intCast(got_index)) * 8);
+                    if (pie and symbol_address != 0) {
+                        try layout_mod.appendRelative(image, layout, &relative_count, slot_addr, symbol_address);
+                    }
                     const value = @as(i128, slot_addr) + addend - @as(i128, patch_addr);
                     if (value < std.math.minInt(i32) or value > std.math.maxInt(i32)) {
                         return error.InvalidRelocation;
@@ -292,9 +307,12 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
     }
     if (got_index != layout.got_count) return error.InvalidRelocation;
 
-    const runtime_addr = try addU64(image_base, runtime_offset);
-    try runtime.patch(image, image_base, runtime_offset, .{
+    const runtime_addr = try addU64(base, runtime_offset);
+    if (relative_count > std.math.maxInt(u32)) return error.InvalidRelocation;
+    try runtime.patch(image, base, runtime_offset, .{
         .tp = layout.tls_tp,
+        .rela_count = @intCast(relative_count),
+        .rela_address = if (pie and layout.rela_capacity > 0) try addU64(base, layout.rela_offset) else 0,
         .init_start = layout.init_start,
         .init_end = layout.init_end,
         .main = runtime_symbol.address,
@@ -304,7 +322,8 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
 
     elf_output.write(
         image,
-        image_base,
+        base,
+        if (pie) 3 else 2,
         runtime_addr,
         layout.first_end,
         layout.data_file_offset,
@@ -330,350 +349,6 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
     };
 }
 
-fn layoutImage(
-    arena: std.mem.Allocator,
-    objects: []elf.Object,
-    outputs: *std.ArrayList(elf_output.Section),
-) !Layout {
-    var cursor: u64 = first_content_offset;
-    const runtime_offset = cursor;
-    cursor = try addU64(cursor, runtime.code.len);
-    const text_start = runtime_offset;
-    for (objects) |*object| {
-        for (object.sections) |*section| {
-            if (section.kind == .text and !section.discarded) cursor = try placeLoaded(section, cursor);
-        }
-    }
-    const text_end = cursor;
-    _ = try appendOutput(arena, outputs, ".text", 1, 6, image_base + text_start, text_start, text_end - text_start, 16, 0);
-
-    const rodata_start = alignUpU64(cursor, 8) catch return error.ImageTooLarge;
-    cursor = rodata_start;
-    var has_rodata = false;
-    for (objects) |*object| {
-        for (object.sections) |*section| {
-            if (section.kind != .rodata or section.discarded) continue;
-            has_rodata = true;
-            cursor = try placeLoaded(section, cursor);
-        }
-    }
-    if (has_rodata) {
-        _ = try appendOutput(arena, outputs, ".rodata", 1, 2, image_base + rodata_start, rodata_start, cursor - rodata_start, 8, 0);
-    }
-
-    const eh_start = alignUpU64(cursor, 8) catch return error.ImageTooLarge;
-    cursor = eh_start;
-    var has_eh = false;
-    for (objects) |*object| {
-        for (object.sections) |*section| {
-            if (section.kind != .eh_frame or section.discarded) continue;
-            has_eh = true;
-            section.copy_size = trimmedEhSize(section);
-            const aligned = try alignUpAddressAndPlace(section, cursor, section.copy_size);
-            cursor = aligned;
-        }
-    }
-    if (has_eh) {
-        cursor = try addU64(cursor, 4);
-        _ = try appendOutput(arena, outputs, ".eh_frame", 1, 2, image_base + eh_start, eh_start, cursor - eh_start, 8, 0);
-    }
-    const first_end = cursor;
-
-    const data_file_offset = alignUpU64(first_end, page_size) catch return error.ImageTooLarge;
-    cursor = data_file_offset;
-    const data_start = cursor;
-    var has_data = false;
-    for (objects) |*object| {
-        for (object.sections) |*section| {
-            if (section.kind != .data or section.discarded) continue;
-            has_data = true;
-            cursor = try placeLoaded(section, cursor);
-        }
-    }
-    if (has_data) {
-        _ = try appendOutput(arena, outputs, ".data", 1, 3, image_base + data_start, data_start, cursor - data_start, 16, 0);
-    }
-
-    var got_count: usize = 0;
-    for (objects) |*object| {
-        for (object.relocations) |relocation| {
-            if (relocation.section_index >= object.sections.len) return error.InvalidObject;
-            if (object.sections[relocation.section_index].discarded) continue;
-            if (isGotRelocation(relocation.kind)) got_count += 1;
-        }
-    }
-    var got_offset: u64 = 0;
-    if (got_count > 0) {
-        got_offset = alignUpU64(cursor, 8) catch return error.ImageTooLarge;
-        cursor = try addU64(got_offset, @as(u64, @intCast(got_count)) * 8);
-        _ = try appendOutput(arena, outputs, ".got", 1, 3, image_base + got_offset, got_offset, @as(u64, @intCast(got_count)) * 8, 8, 0);
-    }
-
-    var init_start: u64 = 0;
-    var init_end: u64 = 0;
-    if (hasKind(objects, .init_array)) {
-        init_start = alignUpU64(cursor, 8) catch return error.ImageTooLarge;
-        cursor = init_start;
-        for (objects) |*object| {
-            for (object.sections) |*section| {
-                if (section.kind == .init_array and !section.discarded) cursor = try placeLoaded(section, cursor);
-            }
-        }
-        init_end = cursor;
-        _ = try appendOutput(arena, outputs, ".init_array", 14, 3, image_base + init_start, init_start, init_end - init_start, 8, 8);
-    }
-
-    var fini_start: u64 = 0;
-    var fini_end: u64 = 0;
-    if (hasKind(objects, .fini_array)) {
-        fini_start = alignUpU64(cursor, 8) catch return error.ImageTooLarge;
-        cursor = fini_start;
-        for (objects) |*object| {
-            for (object.sections) |*section| {
-                if (section.kind == .fini_array and !section.discarded) cursor = try placeLoaded(section, cursor);
-            }
-        }
-        fini_end = cursor;
-        _ = try appendOutput(arena, outputs, ".fini_array", 15, 3, image_base + fini_start, fini_start, fini_end - fini_start, 8, 8);
-    }
-
-    var tls_align: u64 = 8;
-    var has_tdata = false;
-    var has_tbss = false;
-    for (objects) |*object| {
-        for (object.sections) |section| {
-            if (section.discarded) continue;
-            if (section.kind == .tdata) has_tdata = true;
-            if (section.kind == .tbss) has_tbss = true;
-            if (section.kind == .tdata or section.kind == .tbss) {
-                tls_align = @max(tls_align, section.alignment);
-            }
-        }
-    }
-    if (tls_align > max_image_bytes) return error.ImageTooLarge;
-    const has_tls = has_tdata or has_tbss;
-    var tls_start: u64 = 0;
-    var tdata_end: u64 = 0;
-    var file_data_end: u64 = 0;
-    if (has_tdata) {
-        tls_start = alignUpU64(cursor, tls_align) catch return error.ImageTooLarge;
-        cursor = tls_start;
-        for (objects) |*object| {
-            for (object.sections) |*section| {
-                if (section.kind != .tdata or section.discarded) continue;
-                cursor = try placeLoaded(section, cursor);
-                section.tls_offset = section.out_addr - (image_base + tls_start);
-            }
-        }
-        tdata_end = cursor;
-        file_data_end = if (tdata_end == data_file_offset) data_file_offset + 1 else tdata_end;
-    } else if (has_tbss) {
-        const base_end = if (cursor == data_file_offset) data_file_offset + 1 else cursor;
-        tls_start = alignUpU64(base_end, tls_align) catch return error.ImageTooLarge;
-        tdata_end = tls_start;
-        file_data_end = tls_start;
-        cursor = tls_start;
-    } else {
-        file_data_end = if (cursor == data_file_offset) data_file_offset + 1 else cursor;
-    }
-    if (file_data_end > max_image_bytes) return error.ImageTooLarge;
-
-    const tbss_start = if (has_tbss)
-        alignUpU64(file_data_end, tls_align) catch return error.ImageTooLarge
-    else
-        file_data_end;
-    var tbss_end = tbss_start;
-    if (has_tbss) {
-        var tbss_cursor = tbss_start;
-        for (objects) |*object| {
-            for (object.sections) |*section| {
-                if (section.kind != .tbss or section.discarded) continue;
-                tbss_cursor = try placeTlsBss(section, tbss_cursor, tls_start);
-            }
-        }
-        tbss_end = tbss_cursor;
-    }
-    const tls_end = if (has_tbss) tbss_end else tdata_end;
-    const tls_memsz = if (has_tls) tls_end - tls_start else 0;
-    const tls_block_size = if (has_tls) alignUpU64(tls_memsz, tls_align) catch return error.ImageTooLarge else 0;
-    const tls_tp_offset = try addU64(tls_start, tls_block_size);
-    const tls_tp = if (has_tls) try addU64(image_base, tls_tp_offset) else 0;
-    if (has_tdata) {
-        _ = try appendOutput(arena, outputs, ".tdata", 1, 0x403, image_base + tls_start, tls_start, tdata_end - tls_start, tls_align, 0);
-    }
-    if (has_tbss) {
-        _ = try appendOutput(arena, outputs, ".tbss", 8, 0x403, image_base + tbss_start, file_data_end, tbss_end - tbss_start, tls_align, 0);
-    }
-
-    const bss_start = if (has_tls)
-        alignUpU64(tls_tp_offset + 8, 8) catch return error.ImageTooLarge
-    else
-        alignUpU64(file_data_end, 8) catch return error.ImageTooLarge;
-    var bss_cursor = bss_start;
-    var has_bss = false;
-    for (objects) |*object| {
-        for (object.sections) |*section| {
-            if (section.kind != .bss or section.discarded) continue;
-            has_bss = true;
-            bss_cursor = try placeBss(section, bss_cursor);
-        }
-    }
-    if (has_bss) {
-        _ = try appendOutput(arena, outputs, ".bss", 8, 3, image_base + bss_start, file_data_end, bss_cursor - bss_start, 8, 0);
-    }
-    const second_filesz = file_data_end - data_file_offset;
-    var memory_end = if (has_tls) try addU64(tls_tp_offset, 8) else file_data_end;
-    if (has_bss) memory_end = @max(memory_end, bss_cursor);
-    const second_memsz = memory_end - data_file_offset;
-
-    var debug_names: std.ArrayList([]const u8) = .empty;
-    for (objects) |*object| {
-        for (object.sections) |section| {
-            if (section.kind != .debug or section.discarded) continue;
-            var found = false;
-            for (debug_names.items) |name| {
-                if (std.mem.eql(u8, name, section.name)) found = true;
-            }
-            if (!found) try debug_names.append(arena, section.name);
-        }
-    }
-    cursor = file_data_end;
-    for (debug_names.items) |name| {
-        const output_index = try appendOutput(arena, outputs, name, 1, 0, 0, cursor, 0, 1, 0);
-        var local_cursor: u64 = 0;
-        for (objects) |*object| {
-            for (object.sections) |*section| {
-                if (section.kind != .debug or section.discarded or !std.mem.eql(u8, section.name, name)) continue;
-                local_cursor = alignUpU64(local_cursor, section.alignment) catch return error.ImageTooLarge;
-                section.debug_base = local_cursor;
-                section.out_offset = cursor + local_cursor;
-                section.out_addr = 0;
-                local_cursor = try addU64(local_cursor, section.copy_size);
-            }
-        }
-        outputs.items[output_index].size = local_cursor;
-        cursor = try addU64(cursor, local_cursor);
-    }
-
-    const shstrtab_index = try appendOutput(arena, outputs, ".shstrtab", 3, 0, 0, cursor, 0, 1, 0);
-    var shstrtab_size: u64 = 1;
-    for (outputs.items) |section| {
-        shstrtab_size = try addU64(shstrtab_size, section.name.len + 1);
-    }
-    const shstrtab_offset = cursor;
-    outputs.items[shstrtab_index].offset = shstrtab_offset;
-    outputs.items[shstrtab_index].size = shstrtab_size;
-    cursor = try addU64(cursor, shstrtab_size);
-    const headers_offset = alignUpU64(cursor, 8) catch return error.ImageTooLarge;
-    const total_size = try addU64(headers_offset, @as(u64, @intCast(outputs.items.len + 1)) * 64);
-    if (total_size > max_image_bytes) return error.ImageTooLarge;
-
-    return .{
-        .first_end = first_end,
-        .data_file_offset = data_file_offset,
-        .file_data_end = file_data_end,
-        .second_filesz = second_filesz,
-        .second_memsz = second_memsz,
-        .got_offset = got_offset,
-        .got_count = got_count,
-        .init_start = if (init_end > init_start) image_base + init_start else 0,
-        .init_end = if (init_end > init_start) image_base + init_end else 0,
-        .fini_start = if (fini_end > fini_start) image_base + fini_start else 0,
-        .fini_end = if (fini_end > fini_start) image_base + fini_end else 0,
-        .shstrtab_index = shstrtab_index,
-        .shstrtab_offset = shstrtab_offset,
-        .headers_offset = headers_offset,
-        .total_size = total_size,
-        .tls_offset = if (has_tls) tls_start else 0,
-        .tls_filesz = if (has_tls) tdata_end - tls_start else 0,
-        .tls_memsz = tls_memsz,
-        .tls_alignment = tls_align,
-        .tls_block_size = tls_block_size,
-        .tls_tp = tls_tp,
-    };
-}
-
-fn appendOutput(
-    arena: std.mem.Allocator,
-    outputs: *std.ArrayList(elf_output.Section),
-    name: []const u8,
-    section_type: u32,
-    flags: u64,
-    addr: u64,
-    offset: u64,
-    size: u64,
-    alignment: u64,
-    entsize: u64,
-) !usize {
-    const index = outputs.items.len;
-    try outputs.append(arena, .{
-        .name = name,
-        .section_type = section_type,
-        .flags = flags,
-        .addr = addr,
-        .offset = offset,
-        .size = size,
-        .alignment = alignment,
-        .entsize = entsize,
-    });
-    return index;
-}
-
-fn placeLoaded(section: *elf.Section, cursor: u64) !u64 {
-    if (section.alignment > max_image_bytes) return error.ImageTooLarge;
-    const min_addr = try addU64(image_base, cursor);
-    const aligned = alignUpU64(min_addr, section.alignment) catch return error.ImageTooLarge;
-    const offset = aligned - image_base;
-    if (offset > max_image_bytes or section.size > max_image_bytes - offset) return error.ImageTooLarge;
-    section.out_addr = aligned;
-    section.out_offset = offset;
-    return offset + section.size;
-}
-
-fn alignUpAddressAndPlace(section: *elf.Section, cursor: u64, size: u64) !u64 {
-    if (section.alignment > max_image_bytes) return error.ImageTooLarge;
-    const min_addr = try addU64(image_base, cursor);
-    const aligned = alignUpU64(min_addr, section.alignment) catch return error.ImageTooLarge;
-    const offset = aligned - image_base;
-    if (offset > max_image_bytes or size > max_image_bytes - offset) return error.ImageTooLarge;
-    section.out_addr = aligned;
-    section.out_offset = offset;
-    return offset + size;
-}
-
-fn placeBss(section: *elf.Section, cursor: u64) !u64 {
-    if (section.alignment > max_image_bytes) return error.ImageTooLarge;
-    const min_addr = try addU64(image_base, cursor);
-    const aligned = alignUpU64(min_addr, section.alignment) catch return error.ImageTooLarge;
-    const offset = aligned - image_base;
-    if (offset > max_image_bytes or section.size > max_image_bytes - offset) return error.ImageTooLarge;
-    section.out_addr = aligned;
-    section.out_offset = 0;
-    return offset + section.size;
-}
-
-fn placeTlsBss(section: *elf.Section, cursor: u64, tls_start: u64) !u64 {
-    if (section.alignment > max_image_bytes) return error.ImageTooLarge;
-    const min_addr = try addU64(image_base, cursor);
-    const aligned = alignUpU64(min_addr, section.alignment) catch return error.ImageTooLarge;
-    const offset = aligned - image_base;
-    if (offset > max_image_bytes or section.size > max_image_bytes - offset) return error.ImageTooLarge;
-    if (offset < tls_start) return error.InvalidObject;
-    section.out_addr = aligned;
-    section.out_offset = 0;
-    section.tls_offset = offset - tls_start;
-    return offset + section.size;
-}
-
-fn hasKind(objects: []const elf.Object, kind: elf.SectionKind) bool {
-    for (objects) |object| {
-        for (object.sections) |section| {
-            if (section.kind == kind and !section.discarded) return true;
-        }
-    }
-    return false;
-}
-
 fn symbolIsDiscarded(object: *const elf.Object, symbol: elf.Symbol) !bool {
     return switch (symbol.location) {
         .section => |location| blk: {
@@ -682,20 +357,6 @@ fn symbolIsDiscarded(object: *const elf.Object, symbol: elf.Symbol) !bool {
         },
         else => false,
     };
-}
-
-fn trimmedEhSize(section: *const elf.Section) u64 {
-    if (section.data.len < 4 or section.size < 4) return section.size;
-    const tail = section.data[section.data.len - 4 ..];
-    if (tail[0] == 0 and tail[1] == 0 and tail[2] == 0 and tail[3] == 0) return section.size - 4;
-    return section.size;
-}
-
-fn isGotRelocation(kind: u32) bool {
-    return kind == elf.r_x86_64_gotpcrel or
-        kind == elf.r_x86_64_gotpcrelx or
-        kind == elf.r_x86_64_rex_gotpcrelx or
-        kind == elf.r_x86_64_gottpoff;
 }
 
 fn isTlsRelocation(kind: u32) bool {
@@ -750,15 +411,4 @@ fn resolveSymbol(
         },
         .dropped => return error.UnsupportedSection,
     };
-}
-
-fn addU64(a: u64, b: anytype) !u64 {
-    const converted: u64 = @intCast(b);
-    return std.math.add(u64, a, converted) catch error.ImageTooLarge;
-}
-
-fn alignUpU64(value: u64, alignment: u64) !u64 {
-    if (alignment <= 1) return value;
-    const padded = std.math.add(u64, value, alignment - 1) catch return error.ImageTooLarge;
-    return padded & ~(alignment - 1);
 }
