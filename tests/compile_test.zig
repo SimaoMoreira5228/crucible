@@ -429,7 +429,7 @@ test "what is not supported yet is reported, not compiled" {
         "struct i { const int value; }; struct o { struct i values[2]; }; void f(struct o *a, struct o *b) { *a = *b; }",
         "union u { int value; const int fixed; }; void f(union u *a, union u *b) { *a = *b; }",
         "struct s { int *const pointer; }; void f(struct s *a, struct s *b) { *a = *b; }",
-        "int x __attribute__((section(\".s\")));",
+        "__attribute__((section(\".s\"))) void f(void) {}",
         "int * _Atomic p;",
         "int f(void); int f(int n) { return n; }",
         "int f(int x) { __asm__(\"incl %0\" : \"+r\"(x)); return x; }",

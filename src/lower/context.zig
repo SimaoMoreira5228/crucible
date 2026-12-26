@@ -44,8 +44,9 @@ pub const Symbol = struct {
     storage: Storage,
     gc_strategy: ?[]const u8 = null,
     visibility: ast.Visibility = .default,
-    constructor: bool = false,
-    destructor: bool = false,
+    constructor: ?u16 = null,
+    destructor: ?u16 = null,
+    section: ?u32 = null,
 };
 
 const Shadowed = struct {
@@ -320,7 +321,13 @@ pub const Context = struct {
 
     // NOTE: the name an `asm` label asks for, or the one in the source.
     pub fn linkName(self: *Context, id: Id, found: ast.Note) Error![:0]const u8 {
-        var index = found.symbol orelse return self.arena.dupeSentinel(u8, self.names.name(id), 0);
+        const index = found.symbol orelse return self.arena.dupeSentinel(u8, self.names.name(id), 0);
+        return self.joinedStrings(index);
+    }
+
+    // NOTE: the text of the string literals that start at token `first`.
+    pub fn joinedStrings(self: *Context, first: u32) Error![:0]const u8 {
+        var index = first;
         var name: std.ArrayList(u8) = .empty;
         while (index < self.tokens.len and self.tokens[index].kind == .string) : (index += 1) {
             const text = self.tokens[index].text;

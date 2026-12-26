@@ -362,8 +362,12 @@ fn definition(ctx: *Context, node: u32) Error!void {
     control.at(ctx, start);
     try lowerBody(ctx, body_tree, body);
     try finish(ctx, node, start);
-    if (declared_symbol.constructor) try constructors.emit(ctx, node, name, false);
-    if (declared_symbol.destructor) try constructors.emit(ctx, node, name, true);
+    if (declared_symbol.constructor) |priority| {
+        try constructors.emit(ctx, node, name, .constructor, priority);
+    }
+    if (declared_symbol.destructor) |priority| {
+        try constructors.emit(ctx, node, name, .destructor, priority);
+    }
     try ctx.leaveScope(scope);
 }
 

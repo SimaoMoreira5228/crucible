@@ -129,10 +129,9 @@ fn skipAttributeEntry(self: *Parser) Error!void {
 // NOTE: attributes that would give a different program if ignored. The rest are hints.
 fn changesMeaning(name: []const u8) bool {
     const names = [_][]const u8{
-        "vector_size", "scalar_storage_order", "constructor", "destructor",
-        "alias",       "ifunc",                "ms_abi",      "weakref",
-        "naked",       "regparm",              "ms_struct",   "gcc_struct",
-        "section",
+        "vector_size", "scalar_storage_order", "alias", "ifunc",
+        "ms_abi",      "weakref",              "naked", "regparm",
+        "ms_struct",   "gcc_struct",
     };
     for (names) |known| {
         if (std.mem.eql(u8, name, known)) return true;
@@ -167,8 +166,20 @@ fn gnuAttributes(self: *Parser, from: u32) Error!void {
                 return self.fail("unsupported visibility; expected default, hidden or protected");
             }
         } else if (std.mem.eql(u8, name, "constructor") or std.mem.eql(u8, name, "destructor")) {
-            if (argument != null) return self.fail("constructor and destructor priorities are not supported yet");
-            if (std.mem.eql(u8, name, "constructor")) note.constructor = true else note.destructor = true;
+            var priority: u16 = ast.default_priority;
+            if (argument) |found| {
+                priority = std.fmt.parseInt(u16, found.text, 0) catch
+                    return self.fail("a priority must be an integer from 0 to 65535");
+            }
+            if (std.mem.eql(u8, name, "constructor")) {
+                note.constructor = priority;
+            } else {
+                note.destructor = priority;
+            }
+        } else if (std.mem.eql(u8, name, "section")) {
+            const value = argument orelse return self.fail("section requires a string argument");
+            if (value.kind != .string) return self.fail("section requires a string argument");
+            note.section = @intCast(index + 2);
         } else if (std.mem.eql(u8, name, "cleanup")) {
             const value = argument orelse return self.fail("cleanup requires a function name");
             if (value.kind != .identifier) return self.fail("cleanup requires a function name");

@@ -96,6 +96,9 @@ pub const Visibility = enum(u8) {
     protected,
 };
 
+// NOTE: the priority of a constructor or destructor that asks for none.
+pub const default_priority: u16 = std.math.maxInt(u16);
+
 // NOTE: what attributes and `asm` names say about a declaration or a struct.
 pub const Note = struct {
     packed_layout: bool = false,
@@ -107,8 +110,11 @@ pub const Note = struct {
     unsupported: bool = false,
     weak: bool = false,
     visibility: ?Visibility = null,
-    constructor: bool = false,
-    destructor: bool = false,
+    // NOTE: the priority a constructor or destructor runs at.
+    constructor: ?u16 = null,
+    destructor: ?u16 = null,
+    // NOTE: the token of the string that names the section.
+    section: ?u32 = null,
     // NOTE: the token of the function `cleanup` names.
     cleanup: ?u32 = null,
     transparent: bool = false,
@@ -131,8 +137,9 @@ pub const Note = struct {
         self.unsupported = self.unsupported or other.unsupported;
         self.weak = self.weak or other.weak;
         if (other.visibility != null) self.visibility = other.visibility;
-        self.constructor = self.constructor or other.constructor;
-        self.destructor = self.destructor or other.destructor;
+        if (other.constructor != null) self.constructor = other.constructor;
+        if (other.destructor != null) self.destructor = other.destructor;
+        if (other.section != null) self.section = other.section;
         if (other.cleanup != null) self.cleanup = other.cleanup;
         self.transparent = self.transparent or other.transparent;
         self.bounds = @max(self.bounds, other.bounds);
@@ -228,6 +235,7 @@ pub const Ast = struct {
             if (note.convention) |offset| note.convention = lazy.token_base + offset;
             if (note.gc) |offset| note.gc = lazy.token_base + offset;
             if (note.cleanup) |offset| note.cleanup = lazy.token_base + offset;
+            if (note.section) |offset| note.section = lazy.token_base + offset;
             try tree.notes.put(arena, recipe.node, note);
         }
         return .{ .tree = tree, .body = @intCast(lazy.recipe.nodes.len - 1) };

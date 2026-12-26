@@ -272,6 +272,7 @@ pub const Attributes = struct {
     local: bool = false,
     visibility: ast.Visibility = .default,
     alignment: u32 = 0,
+    section: ?u32 = null,
 };
 
 pub fn define(
@@ -292,6 +293,12 @@ pub fn define(
     if (attributes.thread_local) try ctx.succeed(node, c.ig_global_set_thread_local(handle, 1));
     if (attributes.weak) try ctx.succeed(node, c.ig_global_set_linkage(handle, c.IG_LINKAGE_WEAK));
     if (attributes.external) return result;
+    if (attributes.section) |token| {
+        const section = try ctx.joinedStrings(token);
+        if (c.ig_global_set_section(handle, section.ptr) != c.IG_OK) {
+            return ctx.fail(node, "a variable cannot be placed in this section");
+        }
+    }
     try declaration.applyGlobalVisibility(ctx, node, handle, attributes.visibility, attributes.local);
 
     const alignment = @max(ctx.types.alignment(kind), attributes.alignment);
@@ -325,19 +332,23 @@ pub fn declare(
 ) Error!void {
     var kind = declared;
     if (initial) |found| kind = try completeArray(ctx, found, kind);
-    if (specified.constant and ctx.types.isInteger(kind)) {
+    const note = try ctx.note(node);
+    if (specified.constant and ctx.types.isInteger(kind) and note.section == null) {
         if (initial) |found| return constantObject(ctx, id, kind, found);
     }
     const external = specified.external and initial == null;
-    const note = try ctx.note(node);
     if (note.cleanup != null) {
         return ctx.fail(node, "cleanup applies only to automatic variables");
     }
-    if (note.constructor or note.destructor) {
+    if (note.constructor != null or note.destructor != null) {
         return ctx.fail(node, "constructor and destructor apply only to functions");
     }
     const previous = ctx.symbols.get(id);
     const visibility = note.visibility orelse if (previous) |found| found.visibility else .default;
+    const section = note.section orelse if (previous) |found| found.section else null;
+    if (section != null and specified.thread_local) {
+        return ctx.fail(node, "section on a thread local variable is not supported yet");
+    }
     // NOTE: a tentative definition completes an `extern` declaration but never replaces a definition.
     if (ctx.function == null and initial == null and ctx.symbols.contains(id)) {
         if (note.weak) {
@@ -349,6 +360,9 @@ pub fn declare(
                     c.ig_global_set_linkage(prior.storage.global.handle, c.IG_LINKAGE_WEAK),
                 );
             }
+        }
+        if (ctx.defined.contains(id) and note.section != null and previous.?.section == null) {
+            return ctx.fail(node, "section must be given where the variable is first defined");
         }
         if (external or ctx.defined.contains(id)) return;
     }
@@ -368,7 +382,12 @@ pub fn declare(
         .thread_local = thread_local,
         .weak = note.weak,
     }, null);
-    try ctx.declare(id, .{ .type = kind, .storage = .{ .global = forward }, .visibility = visibility });
+    try ctx.declare(id, .{
+        .type = kind,
+        .storage = .{ .global = forward },
+        .visibility = visibility,
+        .section = section,
+    });
     if (external) return;
     const weak = ctx.weak.swapRemove(id);
     const attributes = Attributes{
@@ -377,6 +396,7 @@ pub fn declare(
         .thread_local = thread_local,
         .weak = weak,
         .visibility = visibility,
+        .section = section,
     };
     _ = try define(ctx, node, name, kind, attributes, initial);
 }

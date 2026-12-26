@@ -285,8 +285,9 @@ pub fn declareFunction(ctx: *Context, node: u32, id: Id, kind: types.Id, note: a
         return ctx.fail(node, "conflicting GC strategies for a function declared before");
     }
     const visibility = note.visibility orelse if (previous) |found| found.visibility else .default;
-    const constructor = note.constructor or (if (previous) |found| found.constructor else false);
-    const destructor = note.destructor or (if (previous) |found| found.destructor else false);
+    if (note.section != null) return ctx.fail(node, "section on a function is not supported yet");
+    const constructor = note.constructor orelse if (previous) |found| found.constructor else null;
+    const destructor = note.destructor orelse if (previous) |found| found.destructor else null;
     try ctx.declare(id, .{
         .type = kind,
         .storage = .{ .function = name },

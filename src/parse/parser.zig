@@ -271,6 +271,7 @@ pub const Parser = struct {
             if (note.convention) |offset| note.convention = start_token + offset;
             if (note.gc) |offset| note.gc = start_token + offset;
             if (note.cleanup) |offset| note.cleanup = start_token + offset;
+            if (note.section) |offset| note.section = start_token + offset;
             const node_index: u32 = @intCast(start_node + saved.node);
             try self.tree.notes.put(self.arena, node_index, note);
         }
@@ -377,6 +378,10 @@ pub const Parser = struct {
             if (note.cleanup) |cleanup_index| {
                 if (cleanup_index < start_token or cleanup_index >= end_token) return;
                 note.cleanup = cleanup_index - start_token;
+            }
+            if (note.section) |section_index| {
+                if (section_index < start_token or section_index >= end_token) return;
+                note.section = section_index - start_token;
             }
             if (note.gc) |name_index| {
                 if (name_index < start_token or name_index >= end_token) return;

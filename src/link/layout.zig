@@ -138,13 +138,8 @@ pub fn build(
     var init_end: u64 = 0;
     if (hasKind(objects, .init_array)) {
         init_start = alignUpU64(cursor, 8) catch return error.ImageTooLarge;
-        cursor = init_start;
-        for (objects) |*object| {
-            for (object.sections) |*section| {
-                if (section.kind == .init_array and !section.discarded) cursor = try placeLoaded(section, cursor, image_base);
-            }
-        }
-        init_end = cursor;
+        init_end = try placeByPriority(arena, objects, .init_array, init_start, image_base);
+        cursor = init_end;
         _ = try appendOutput(arena, outputs, ".init_array", 14, 3, image_base + init_start, init_start, init_end - init_start, 8, 8);
     }
 
@@ -152,13 +147,8 @@ pub fn build(
     var fini_end: u64 = 0;
     if (hasKind(objects, .fini_array)) {
         fini_start = alignUpU64(cursor, 8) catch return error.ImageTooLarge;
-        cursor = fini_start;
-        for (objects) |*object| {
-            for (object.sections) |*section| {
-                if (section.kind == .fini_array and !section.discarded) cursor = try placeLoaded(section, cursor, image_base);
-            }
-        }
-        fini_end = cursor;
+        fini_end = try placeByPriority(arena, objects, .fini_array, fini_start, image_base);
+        cursor = fini_end;
         _ = try appendOutput(arena, outputs, ".fini_array", 15, 3, image_base + fini_start, fini_start, fini_end - fini_start, 8, 8);
     }
 
@@ -410,6 +400,38 @@ pub fn appendRelative(
 
 fn mulU64(a: u64, b: u64) !u64 {
     return std.math.mul(u64, a, b) catch error.ImageTooLarge;
+}
+
+// NOTE: numbered array sections run in ascending order, ahead of those without a priority.
+fn placeByPriority(
+    arena: std.mem.Allocator,
+    objects: []const elf.Object,
+    kind: elf.SectionKind,
+    start: u64,
+    image_base: u64,
+) !u64 {
+    var ordered: std.ArrayList(*elf.Section) = .empty;
+    for (objects) |*object| {
+        for (object.sections) |*section| {
+            if (section.kind == kind and !section.discarded) try ordered.append(arena, section);
+        }
+    }
+    std.mem.sort(*elf.Section, ordered.items, {}, runsBefore);
+
+    var cursor = start;
+    for (ordered.items) |section| {
+        cursor = try placeLoaded(section, cursor, image_base);
+    }
+    return cursor;
+}
+
+fn runsBefore(_: void, left: *elf.Section, right: *elf.Section) bool {
+    return priority(left.name) < priority(right.name);
+}
+
+fn priority(name: []const u8) u32 {
+    const dot = std.mem.findScalarLast(u8, name, '.') orelse return std.math.maxInt(u32);
+    return std.fmt.parseInt(u32, name[dot + 1 ..], 10) catch std.math.maxInt(u32);
 }
 
 fn placeLoaded(section: *elf.Section, cursor: u64, image_base: u64) !u64 {
