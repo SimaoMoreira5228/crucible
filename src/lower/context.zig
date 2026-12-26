@@ -8,8 +8,9 @@ const capsule = @import("../parse/capsule.zig");
 const types = @import("../sema/types.zig");
 const conventions_mod = @import("callconv.zig");
 const gc_mod = @import("gc.zig");
+const cancel_mod = @import("../cancel.zig");
 
-pub const Error = error{ CompileFailed, OutOfMemory };
+pub const Error = error{ CompileFailed, OutOfMemory, Cancelled };
 
 pub const trap_overflow: u16 = 1;
 pub const trap_bounds: u16 = 2;
@@ -146,6 +147,7 @@ pub const Context = struct {
     check_overflow: bool = false,
     check_bounds: bool = false,
     check_null: bool = false,
+    cancel: ?cancel_mod.Cancellation = null,
     tail_call: bool = false,
     tree: *const ast.Ast,
     tokens: []const Token,
@@ -197,6 +199,10 @@ pub const Context = struct {
 
     pub fn token(self: *const Context, node: u32) Token {
         return self.tokens[self.tree.nodes.items(.token)[node]];
+    }
+
+    pub fn checkCancelled(self: *Context) Error!void {
+        if (self.cancel) |cancel| try cancel.check();
     }
 
     pub fn ensureGcStrategy(self: *Context, node: u32) Error!void {

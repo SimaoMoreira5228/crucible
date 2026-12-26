@@ -19,6 +19,7 @@ const Error = context.Error;
 pub fn translationUnit(ctx: *Context) Error!void {
     var deferred: std.ArrayList(u32) = .empty;
     for (try ctx.children(ctx.tree.root())) |node| {
+        try ctx.checkCancelled();
         switch (ctx.tag(node)) {
             .function_definition => if (try isOptional(ctx, node)) {
                 _ = try declare(ctx, node);
@@ -35,6 +36,7 @@ pub fn translationUnit(ctx: *Context) Error!void {
     while (progress) {
         progress = false;
         for (deferred.items) |*node| {
+            try ctx.checkCancelled();
             if (node.* == std.math.maxInt(u32)) continue;
             const id = try definedName(ctx, node.*);
             if (!ctx.referenced.contains(id)) continue;
@@ -66,6 +68,7 @@ pub fn hasDeferred(ctx: *Context) Error!bool {
 pub fn validateDeferred(ctx: *Context) Error!void {
     var pack: ?u64 = null;
     for (try ctx.children(ctx.tree.root())) |node| {
+        try ctx.checkCancelled();
         switch (ctx.tag(node)) {
             .function_definition => if (try isOptional(ctx, node)) {
                 try validateDefinition(ctx, node, &pack);
@@ -245,6 +248,7 @@ fn promotedSignature(ctx: *Context, signature: types.Id, written: []const types.
 }
 
 fn definition(ctx: *Context, node: u32) Error!void {
+    try ctx.checkCancelled();
     const parts = try ctx.children(node);
     const header = try declare(ctx, node);
     const declared = header.declared;

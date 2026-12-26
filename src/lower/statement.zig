@@ -12,6 +12,7 @@ const Context = context.Context;
 const Error = context.Error;
 
 pub fn statement(ctx: *Context, node: u32) Error!void {
+    try ctx.checkCancelled();
     const function = ctx.function.?;
     switch (ctx.tag(node)) {
         .label, .case, .default, .case_range => {},

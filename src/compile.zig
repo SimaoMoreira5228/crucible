@@ -11,6 +11,7 @@ const Parser = @import("parse/parser.zig").Parser;
 const context = @import("lower/context.zig");
 const module = @import("lower/module.zig");
 const types = @import("sema/types.zig");
+const cancel_mod = @import("cancel.zig");
 const conventions_mod = @import("lower/callconv.zig");
 const gc_mod = @import("lower/gc.zig");
 const semantic_capsule = @import("parse/capsule.zig");
@@ -44,6 +45,7 @@ pub const Settings = struct {
     warnings: ?*std.ArrayList(Warning) = null,
     semantic_cache: ?*semantic_capsule.Cache = null,
     verify_capsules: bool = false,
+    cancel: ?cancel_mod.Cancellation = null,
 };
 
 pub const Result = union(enum) {
@@ -103,6 +105,10 @@ fn copyWarnings(
     }
 }
 
+fn checkpoint(settings: Settings) error{Cancelled}!void {
+    if (settings.cancel) |cancel| try cancel.check();
+}
+
 // NOTE: `arena` holds everything about the translation unit and may be freed once the result is used.
 pub fn compile(
     gpa: std.mem.Allocator,
@@ -113,6 +119,7 @@ pub fn compile(
     preprocessor_options: Options,
     settings: Settings,
 ) !Result {
+    try checkpoint(settings);
     const capsule_cache = preprocessor_options.preprocessor_cache;
     const semantic_cache = settings.semantic_cache;
     if (!settings.verify_capsules or (capsule_cache == null and semantic_cache == null)) {
@@ -276,6 +283,7 @@ fn prepare(
     preprocessor_options: Options,
     settings: Settings,
 ) !Lowered {
+    try checkpoint(settings);
     var frontend_state = std.heap.ArenaAllocator.init(gpa);
     defer frontend_state.deinit();
     const frontend = frontend_state.allocator();
@@ -283,23 +291,28 @@ fn prepare(
     var supported = preprocessor_options;
     supported.attributes = &support.attributes;
     supported.builtins = &support.builtins;
+    supported.cancel = settings.cancel;
     var pp = try Preprocessor.init(gpa, frontend, io, supported);
     defer pp.deinit();
     var tokens: std.ArrayList(Token) = .empty;
     pp.start(path, source) catch return .{ .failed = try makeDiagnostic(arena, "", 0, "cannot read the source") };
     while (true) {
-        const token = pp.next() catch {
-            try copyWarnings(arena, settings.warnings, pp.warnings.items);
-            return .{ .failed = try makeDiagnostic(
-                arena,
-                pp.diagnostic.path,
-                pp.diagnostic.line,
-                pp.diagnostic.message,
-            ) };
+        const token = pp.next() catch |err| switch (err) {
+            error.Cancelled => return error.Cancelled,
+            else => {
+                try copyWarnings(arena, settings.warnings, pp.warnings.items);
+                return .{ .failed = try makeDiagnostic(
+                    arena,
+                    pp.diagnostic.path,
+                    pp.diagnostic.line,
+                    pp.diagnostic.message,
+                ) };
+            },
         };
         if (token.kind == .end) break;
         try tokens.append(frontend, token);
     }
+    try checkpoint(settings);
     try copyWarnings(arena, settings.warnings, pp.warnings.items);
     try copyProbes(arena, settings.probes, pp.probes.items);
     if (settings.includes) |includes| {
@@ -343,6 +356,7 @@ fn prepare(
     }
     var parser = try Parser.init(gpa, frontend, &pp.identifiers, tokens.items);
     parser.capsule_cache = settings.semantic_cache;
+    parser.cancel = settings.cancel;
     if (settings.semantic_cache != null) {
         for (pp.file_names.items, 0..) |name, index| {
             if (std.mem.eql(u8, name, path)) {
@@ -351,12 +365,16 @@ fn prepare(
             }
         }
     }
-    const tree = parser.parse() catch return .{ .failed = try makeDiagnostic(
-        arena,
-        if (parser.diagnostic.file < pp.file_names.items.len) pp.file_names.items[parser.diagnostic.file] else "",
-        parser.diagnostic.line,
-        parser.diagnostic.message,
-    ) };
+    const tree = parser.parse() catch |err| switch (err) {
+        error.Cancelled => return error.Cancelled,
+        else => return .{ .failed = try makeDiagnostic(
+            arena,
+            if (parser.diagnostic.file < pp.file_names.items.len) pp.file_names.items[parser.diagnostic.file] else "",
+            parser.diagnostic.line,
+            parser.diagnostic.message,
+        ) },
+    };
+    try checkpoint(settings);
 
     const ig = c.ig_context_new() orelse return error.OutOfMemory;
     var keep_context = false;
@@ -380,6 +398,7 @@ fn prepare(
         .check_overflow = settings.check_overflow,
         .check_bounds = settings.check_bounds,
         .check_null = settings.check_null,
+        .cancel = settings.cancel,
         .tree = &tree,
         .tokens = tokens.items,
         .packing = packing.items,
@@ -401,7 +420,9 @@ fn prepare(
             return .{ .failed = try makeDiagnostic(arena, name, diagnostic.line, diagnostic.message) };
         }
     }
+    try checkpoint(settings);
     module.translationUnit(&lowering) catch |err| switch (err) {
+        error.Cancelled => return error.Cancelled,
         error.CompileFailed => {
             const diagnostic = lowering.diagnostic;
             const name = if (diagnostic.file < pp.file_names.items.len) pp.file_names.items[diagnostic.file] else "";
@@ -410,6 +431,7 @@ fn prepare(
         else => return err,
     };
 
+    try checkpoint(settings);
     const verified = c.ig_module_verify(lowering.module);
     if (verified != c.IG_OK) {
         return .{ .failed = try internalDiagnostic(arena, "the lowered module does not verify", verified) };
@@ -438,6 +460,7 @@ fn prepare(
         }
     }
 
+    try checkpoint(settings);
     frontend_state.deinit();
     frontend_state = .init(gpa);
     keep_context = true;
@@ -453,7 +476,9 @@ fn compilePass(
     preprocessor_options: Options,
     settings: Settings,
 ) !Result {
+    try checkpoint(settings);
     const lowered = try prepare(gpa, arena, io, path, source, preprocessor_options, settings);
+    try checkpoint(settings);
     switch (lowered) {
         .failed => |diagnostic| return .{ .failed = diagnostic },
         .preprocessed => |bytes| return .{ .object = bytes },
@@ -464,6 +489,7 @@ fn compilePass(
             if (settings.emit == .ir) {
                 if (c.ig_module_print(unit.module, &data, &size) != c.IG_OK) return error.OutOfMemory;
                 defer c.ig_free(data);
+                try checkpoint(settings);
                 return .{ .object = try arena.dupe(u8, data[0..size]) };
             }
             const target = c.ig_target_host(unit.context) orelse return .{ .failed = .{
@@ -473,11 +499,13 @@ fn compilePass(
             options.opt_level = settings.optimization;
             options.pic = @intFromBool(settings.pic);
             options.debug_info = @intFromBool(settings.debug);
+            try checkpoint(settings);
             const generated = c.ig_compile_object_mem(unit.module, target, &options, &data, &size);
             if (generated != c.IG_OK) {
                 return .{ .failed = try internalDiagnostic(arena, "code generation failed", generated) };
             }
             defer c.ig_free(data);
+            try checkpoint(settings);
             return .{ .object = try arena.dupe(u8, data[0..size]) };
         },
     }
@@ -515,7 +543,9 @@ pub fn compileJit(
 ) !JitResult {
     var settings = settings_input;
     settings.emit = .object;
+    try checkpoint(settings);
     const lowered = try prepare(gpa, arena, io, path, source, preprocessor_options, settings);
+    try checkpoint(settings);
     switch (lowered) {
         .failed => |diagnostic| return .{ .failed = diagnostic },
         .preprocessed => unreachable,
@@ -525,6 +555,7 @@ pub fn compileJit(
             const target = c.ig_target_host(unit.context) orelse return .{ .failed = .{
                 .message = "unsupported host",
             } };
+            try checkpoint(settings);
             const jit = c.ig_jit_new(unit.context, target) orelse return error.OutOfMemory;
             var added = false;
             defer if (!added) c.ig_jit_free(jit);
@@ -536,6 +567,10 @@ pub fn compileJit(
             if (status != c.IG_OK) {
                 return .{ .failed = try internalDiagnostic(arena, "JIT compilation failed", status) };
             }
+            if (settings.cancel) |cancel| cancel.check() catch {
+                c.ig_jit_free(jit);
+                return error.Cancelled;
+            };
             added = true;
             const handle = try gpa.create(Jit);
             handle.* = .{
@@ -569,6 +604,7 @@ fn validateDeferred(
         .check_overflow = input.check_overflow,
         .check_bounds = input.check_bounds,
         .check_null = input.check_null,
+        .cancel = input.cancel,
         .tree = input.tree,
         .tokens = input.tokens,
         .packing = input.packing,

@@ -12,7 +12,8 @@ typedef enum cr_status {
     CR_OK = 0,
     CR_INVALID_ARGUMENT = 1,
     CR_OUT_OF_MEMORY = 2,
-    CR_COMPILE_ERROR = 3
+    CR_COMPILE_ERROR = 3,
+    CR_CANCELLED = 4
 } cr_status;
 
 typedef enum cr_emit {
@@ -38,7 +39,8 @@ enum {
     CR_CAP_PRESERVE_MOST = 32,
     CR_CAP_CUSTOM_CALLCONV = 64,
     CR_CAP_SECRET = 128,
-    CR_CAP_GC = 256
+    CR_CAP_GC = 256,
+    CR_CAP_CANCEL = 512
 };
 
 typedef struct cr_options {
@@ -80,8 +82,10 @@ typedef struct cr_result {
 uint32_t cr_capabilities(void);
 
 cr_status cr_session_create(cr_session **output);
+/* Cancels an in-flight or next compile/query request on this session. */
+void cr_session_cancel(cr_session *session);
 
-/* Calls using one session must be sequential. */
+/* Calls using one session must be sequential, except cr_session_cancel. */
 cr_status cr_compile(
     cr_session *session,
     const char *path,

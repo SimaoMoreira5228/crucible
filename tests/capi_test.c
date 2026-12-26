@@ -338,6 +338,56 @@ int main(void) {
     cr_result_destroy(&result);
     options.emit = CR_EMIT_OBJECT;
 
+    if ((cr_capabilities() & CR_CAP_CANCEL) == 0) return 52;
+    cr_session_cancel(session);
+    if (cr_compile(session, "api.c", source, sizeof(source) - 1, &options, &result) != CR_CANCELLED) {
+        return 53;
+    }
+    if (result.data != NULL || result.diagnostic_message != NULL) return 54;
+    cr_result_destroy(&result);
+    if (cr_compile(session, "api.c", source, sizeof(source) - 1, &options, &result) != CR_OK) {
+        return 55;
+    }
+    cr_result_destroy(&result);
+    cr_session_cancel(session);
+    if (cr_query(session, "query.c", query_source, sizeof(query_source) - 1, &options, CR_QUERY_TOKENS,
+            &result) != CR_CANCELLED) {
+        return 56;
+    }
+    cr_result_destroy(&result);
+    if (cr_query(session, "query.c", query_source, sizeof(query_source) - 1, &options, CR_QUERY_TOKENS,
+            &result) != CR_OK || result.data == NULL) {
+        return 57;
+    }
+    cr_result_destroy(&result);
+    cr_session_cancel(session);
+    cr_jit *cancelled_jit = (cr_jit *)1;
+    if (cr_jit_compile(session, "jit.c", jit_source, sizeof(jit_source) - 1, &options, &result,
+            &cancelled_jit) != CR_CANCELLED || cancelled_jit != NULL) {
+        return 58;
+    }
+    cr_result_destroy(&result);
+    if (cr_jit_compile(session, "jit.c", jit_source, sizeof(jit_source) - 1, &options, &result,
+            &cancelled_jit) != CR_OK || cancelled_jit == NULL) {
+        return 59;
+    }
+    cr_jit_destroy(cancelled_jit);
+    static const uint8_t query_source_one[] = "int value = 1;\n";
+    static const uint8_t query_source_two[] = "int value = 2;\n";
+    if (cr_query(session, "invalidate.c", query_source_one, sizeof(query_source_one) - 1, &options,
+            CR_QUERY_TOKENS, &result) != CR_OK ||
+        result.data == NULL || !has_text(result.data, result.data_len, "\"text\":\"1\"")) {
+        return 60;
+    }
+    cr_result_destroy(&result);
+    if (cr_query(session, "invalidate.c", query_source_two, sizeof(query_source_two) - 1, &options,
+            CR_QUERY_TOKENS, &result) != CR_OK ||
+        result.data == NULL || !has_text(result.data, result.data_len, "\"text\":\"2\"")) {
+        return 61;
+    }
+    cr_result_destroy(&result);
+    cr_session_cancel(NULL);
+
     cr_session_destroy(session);
     return 0;
 }

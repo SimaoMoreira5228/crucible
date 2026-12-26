@@ -5,12 +5,13 @@ const identifiers = @import("../lex/identifiers.zig");
 const ast = @import("ast.zig");
 const capsule = @import("capsule.zig");
 const declaration = @import("declaration.zig");
+const cancel_mod = @import("../cancel.zig");
 
 const Keyword = identifiers.Keyword;
 const Identifiers = identifiers.Identifiers;
 const Id = identifiers.Id;
 
-pub const Error = error{ ParseFailed, OutOfMemory };
+pub const Error = error{ ParseFailed, OutOfMemory, Cancelled };
 
 // NOTE: keeps hostile input from overflowing the stack.
 const max_depth = 2048;
@@ -82,6 +83,7 @@ pub const Parser = struct {
     capture: ?*capsule.Recorder = null,
     capsule_cache: ?*capsule.Cache = null,
     capsule_skip_file: ?u16 = null,
+    cancel: ?cancel_mod.Cancellation = null,
     hash_primary: std.hash.Wyhash,
     hash_secondary: std.hash.Wyhash,
     hash_cursor: u32 = 0,
@@ -112,6 +114,7 @@ pub const Parser = struct {
         var scratch_state = std.heap.ArenaAllocator.init(self.gpa);
         defer scratch_state.deinit();
         while (self.at < self.tokens.len) {
+            if (self.cancel) |cancel| try cancel.check();
             const before_nodes = self.tree.nodes.len;
             if (self.cacheEligible()) {
                 _ = scratch_state.reset(.retain_capacity);
@@ -400,6 +403,7 @@ pub const Parser = struct {
 
     // NOTE: the nodes added since `start` become the children of this one.
     pub fn add(self: *Parser, tag: ast.Tag, token: u32, start: usize) Error!void {
+        if (self.cancel) |cancel| try cancel.check();
         const size: u32 = @intCast(self.tree.nodes.len - start + 1);
         try self.tree.nodes.append(self.arena, .{ .tag = tag, .token = token, .size = size });
     }

@@ -10,10 +10,11 @@ const Identifiers = @import("../lex/identifiers.zig").Identifiers;
 const LexicalCache = @import("../lex/cache.zig").LexicalCache;
 const capsule = @import("capsule.zig");
 const include_search = @import("include.zig");
+const cancel_mod = @import("../cancel.zig");
 
 const Sha256 = std.crypto.hash.sha2.Sha256;
 
-pub const Error = error{ PreprocessFailed, OutOfMemory, SourceTooLarge };
+pub const Error = error{ PreprocessFailed, OutOfMemory, SourceTooLarge, Cancelled };
 
 pub const Diagnostic = struct {
     path: []const u8 = "",
@@ -45,6 +46,7 @@ pub const Options = struct {
     cache: ?*LexicalCache = null,
     // NOTE: shared validated preprocessing capsules; its lifetime must exceed every compile using it.
     preprocessor_cache: ?*capsule.Cache = null,
+    cancel: ?cancel_mod.Cancellation = null,
 };
 
 pub const Conditional = struct {
@@ -134,6 +136,7 @@ pub const Preprocessor = struct {
 
     pub fn next(self: *Preprocessor) Error!Token {
         while (true) {
+            if (self.options.cancel) |cancel| try cancel.check();
             var token = try self.raw();
             if (token.kind == .end) return token;
             if (try expand.enter(self, &token)) continue;
@@ -172,6 +175,7 @@ pub const Preprocessor = struct {
     }
 
     pub fn raw(self: *Preprocessor) Error!Token {
+        if (self.options.cancel) |cancel| try cancel.check();
         while (self.contexts.items.len > 0) {
             const context = &self.contexts.items[self.contexts.items.len - 1];
             if (context.next < context.tokens.len) {

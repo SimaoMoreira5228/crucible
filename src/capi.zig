@@ -8,6 +8,23 @@ const Jit = opaque {};
 
 const SessionState = struct {
     threaded_io: std.Io.Threaded = .init_single_threaded,
+    mutex: std.Io.Mutex = .init,
+    cancel: crucible.Cancel = .{},
+    active_ops: usize = 0,
+    pending_cancel: bool = false,
+    query_cache: crucible.QueryCache = undefined,
+};
+
+const Operation = struct {
+    state: *SessionState,
+    token: crucible.Cancellation,
+
+    fn finish(self: *Operation) void {
+        const io = self.state.threaded_io.io();
+        self.state.mutex.lockUncancelable(io);
+        defer self.state.mutex.unlock(io);
+        self.state.active_ops -= 1;
+    }
 };
 
 const Status = enum(c_int) {
@@ -15,6 +32,7 @@ const Status = enum(c_int) {
     invalid_argument = 1,
     out_of_memory = 2,
     compile_error = 3,
+    cancelled = 4,
 };
 
 const Options = extern struct {
@@ -97,6 +115,20 @@ fn emptyResult() Result {
     };
 }
 
+fn beginOperation(session: *Session) ?Operation {
+    const state = sessionState(session);
+    const io = state.threaded_io.io();
+    state.mutex.lockUncancelable(io);
+    defer state.mutex.unlock(io);
+    if (state.pending_cancel) {
+        state.pending_cancel = false;
+        return null;
+    }
+    const token = state.cancel.handle();
+    state.active_ops += 1;
+    return .{ .state = state, .token = token };
+}
+
 fn setFailure(output: *Result, diagnostic: crucible.Diagnostic) Status {
     const diagnostic_path = std.fmt.allocPrintSentinel(
         std.heap.c_allocator,
@@ -173,7 +205,7 @@ fn destroyResult(output: *Result) void {
 }
 
 export fn cr_capabilities() callconv(.c) u32 {
-    return 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256;
+    return 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512;
 }
 
 export fn cr_session_create(output: ?*?*Session) callconv(.c) Status {
@@ -181,12 +213,30 @@ export fn cr_session_create(output: ?*?*Session) callconv(.c) Status {
     handle.* = null;
     const state = std.heap.c_allocator.create(SessionState) catch return .out_of_memory;
     state.* = .{};
+    state.query_cache = crucible.QueryCache.init(std.heap.c_allocator, state.threaded_io.io(), .{});
     handle.* = @ptrCast(state);
     return .ok;
 }
 
 export fn cr_session_destroy(session: ?*Session) callconv(.c) void {
-    if (session) |handle| std.heap.c_allocator.destroy(sessionState(handle));
+    if (session) |handle| {
+        const state = sessionState(handle);
+        state.query_cache.deinit();
+        std.heap.c_allocator.destroy(state);
+    }
+}
+
+export fn cr_session_cancel(session: ?*Session) callconv(.c) void {
+    const handle = session orelse return;
+    const state = sessionState(handle);
+    const io = state.threaded_io.io();
+    state.mutex.lockUncancelable(io);
+    defer state.mutex.unlock(io);
+    if (state.active_ops > 0) {
+        state.cancel.cancel();
+    } else {
+        state.pending_cancel = true;
+    }
 }
 
 export fn cr_compile(
@@ -202,6 +252,8 @@ export fn cr_compile(
     const handle = session orelse return .invalid_argument;
     const source_path = path orelse return .invalid_argument;
     if (source_len > 0 and source == null) return .invalid_argument;
+    var operation = beginOperation(handle) orelse return .cancelled;
+    defer operation.finish();
 
     var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
     defer arena.deinit();
@@ -213,6 +265,7 @@ export fn cr_compile(
         .failed => |status| return status,
     };
     request.settings.warnings = &warnings;
+    request.settings.cancel = operation.token;
 
     const state = sessionState(handle);
     const input = if (source) |bytes| bytes[0..source_len] else "";
@@ -224,7 +277,11 @@ export fn cr_compile(
         input,
         request.preprocessor_options,
         request.settings,
-    ) catch return .out_of_memory;
+    ) catch |err| switch (err) {
+        error.Cancelled => return .cancelled,
+        else => return .out_of_memory,
+    };
+    if (operation.token.isCancelled()) return .cancelled;
     copyWarnings(warnings.items, result) catch return .out_of_memory;
 
     switch (compiled) {
@@ -233,6 +290,11 @@ export fn cr_compile(
                 destroyResult(result);
                 return .out_of_memory;
             };
+            if (operation.token.isCancelled()) {
+                std.heap.c_allocator.free(owned);
+                destroyResult(result);
+                return .cancelled;
+            }
             result.data = owned.ptr;
             result.data_len = owned.len;
             return .ok;
@@ -260,6 +322,8 @@ export fn cr_query(
         1 => .ast,
         else => return .invalid_argument,
     };
+    var operation = beginOperation(handle) orelse return .cancelled;
+    defer operation.finish();
 
     var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
     defer arena.deinit();
@@ -271,19 +335,22 @@ export fn cr_query(
         .failed => |status| return status,
     };
     request.settings.warnings = &warnings;
+    request.settings.cancel = operation.token;
 
     const state = sessionState(handle);
     const input = if (source) |bytes| bytes[0..source_len] else "";
-    const queried = crucible.query(
-        std.heap.c_allocator,
+    const queried = state.query_cache.query(
         arena_allocator,
-        state.threaded_io.io(),
         std.mem.span(source_path),
         input,
         request.preprocessor_options,
         request.settings,
         query_kind,
-    ) catch return .out_of_memory;
+    ) catch |err| switch (err) {
+        error.Cancelled => return .cancelled,
+        else => return .out_of_memory,
+    };
+    if (operation.token.isCancelled()) return .cancelled;
     copyWarnings(warnings.items, result) catch return .out_of_memory;
     switch (queried) {
         .data => |bytes| {
@@ -291,6 +358,11 @@ export fn cr_query(
                 destroyResult(result);
                 return .out_of_memory;
             };
+            if (operation.token.isCancelled()) {
+                std.heap.c_allocator.free(owned);
+                destroyResult(result);
+                return .cancelled;
+            }
             result.data = owned.ptr;
             result.data_len = owned.len;
             return .ok;
@@ -315,6 +387,8 @@ export fn cr_jit_compile(
     const handle = session orelse return .invalid_argument;
     const source_path = path orelse return .invalid_argument;
     if (source_len > 0 and source == null) return .invalid_argument;
+    var operation = beginOperation(handle) orelse return .cancelled;
+    defer operation.finish();
 
     var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
     defer arena.deinit();
@@ -327,6 +401,7 @@ export fn cr_jit_compile(
     };
     if (request.settings.emit != .object) return .invalid_argument;
     request.settings.warnings = &warnings;
+    request.settings.cancel = operation.token;
 
     const state = sessionState(handle);
     const input = if (source) |bytes| bytes[0..source_len] else "";
@@ -338,7 +413,17 @@ export fn cr_jit_compile(
         input,
         request.preprocessor_options,
         request.settings,
-    ) catch return .out_of_memory;
+    ) catch |err| switch (err) {
+        error.Cancelled => return .cancelled,
+        else => return .out_of_memory,
+    };
+    if (operation.token.isCancelled()) {
+        switch (compiled) {
+            .jit => |jit| jit.deinit(),
+            .failed => {},
+        }
+        return .cancelled;
+    }
     copyWarnings(warnings.items, result) catch return .out_of_memory;
     switch (compiled) {
         .jit => |jit| {
