@@ -42,6 +42,8 @@ pub const Declared = struct {
     name: ?Id = null,
     // NOTE: the parameter names, when the declarator declares a function.
     parameters: []const ?Id = &.{},
+    // NOTE: the declarations of the parameters with a length to work out on entry to the function.
+    runtime_parameters: []const ?u32 = &.{},
 };
 
 const Words = struct {
@@ -390,6 +392,7 @@ pub fn declarator(ctx: *Context, node: u32, base: types.Id) Error!Declared {
     }
 
     var names: []const ?Id = &.{};
+    var runtime: []const ?u32 = &.{};
     var suffix = parts.len;
     while (suffix > at) {
         suffix -= 1;
@@ -400,43 +403,41 @@ pub fn declarator(ctx: *Context, node: u32, base: types.Id) Error!Declared {
             const found = try parameters(ctx, part, current);
             current = found.type;
             names = found.parameters;
+            runtime = found.runtime_parameters;
         }
     }
 
-    const found = core orelse return .{ .type = current, .parameters = names };
-    if (ctx.tag(found) == .name) return .{ .type = current, .name = ctx.token(found).id, .parameters = names };
+    var result = Declared{ .type = current, .parameters = names, .runtime_parameters = runtime };
+    const found = core orelse return result;
+    if (ctx.tag(found) == .name) {
+        result.name = ctx.token(found).id;
+        return result;
+    }
     var inner = try declarator(ctx, found, current);
-    if (inner.parameters.len == 0) inner.parameters = names;
+    if (inner.parameters.len == 0) {
+        inner.parameters = names;
+        inner.runtime_parameters = runtime;
+    }
     return inner;
-}
-
-fn hasEffects(ctx: *const Context, node: u32) bool {
-    switch (ctx.tag(node)) {
-        .call, .assign, .postfix => return true,
-        .unary => {
-            const text = ctx.token(node).text;
-            if (std.mem.eql(u8, text, "++") or std.mem.eql(u8, text, "--")) return true;
-        },
-        else => {},
-    }
-    var children = ctx.tree.children(node);
-    while (children.next()) |child| {
-        if (hasEffects(ctx, child)) return true;
-    }
-    return false;
 }
 
 fn array(ctx: *Context, node: u32, element: types.Id) Error!types.Id {
     const variable = variable_array.isVariable(ctx, element);
-    if (ctx.types.size(element) == null and !variable) return ctx.fail(node, "array of an incomplete type");
+    // NOTE: the elements of a parameter may still be waiting for their length.
+    const pending = ctx.parameter_list and ctx.types.get(element).kind == .array;
+    if (ctx.types.size(element) == null and !variable and !pending) {
+        return ctx.fail(node, "array of an incomplete type");
+    }
     var count: ?u64 = null;
     for (try ctx.children(node)) |child| {
         if (ctx.tag(child) == .specifier) continue;
         const size = constant.evaluate(ctx, child) catch |err| switch (err) {
             error.CompileFailed => {
-                // NOTE: a parameter's outermost length is dropped when it becomes a pointer.
-                if (ctx.function == null and !hasEffects(ctx, child)) continue;
-                if (ctx.function == null) return ctx.fail(child, "a parameter size with side effects is not supported");
+                if (ctx.parameter_list) {
+                    ctx.runtime_bounds += 1;
+                    continue;
+                }
+                if (ctx.function == null) continue;
                 return variable_array.declare(ctx, child, element, null);
             },
             else => return err,
@@ -444,15 +445,54 @@ fn array(ctx: *Context, node: u32, element: types.Id) Error!types.Id {
         if (size.value < 0) return ctx.fail(node, "negative array size");
         count = @intCast(size.value);
     }
-    if (variable) return variable_array.declare(ctx, node, element, count orelse return ctx.fail(node, "array of an incomplete type"));
+    if (variable) {
+        if (count) |length| return variable_array.declare(ctx, node, element, length);
+    }
     return ctx.types.add(ctx.arena, .{ .kind = .array, .child = element, .count = count });
+}
+
+// NOTE: the type a parameter is passed as, or null for the `void` of an empty list.
+pub fn parameter(ctx: *Context, node: u32) Error!?Declared {
+    const inner = try ctx.children(node);
+    const note = try ctx.note(node);
+    const specified = try specifiers(ctx, inner);
+    if (note.gc != null) return ctx.fail(node, "ingot::gc applies only to functions");
+    const declared = try declarator(ctx, inner[specified.count], specified.type);
+    var kind = try applyConvention(ctx, node, declared.type, note);
+    kind = try applySecret(ctx, node, kind, note);
+    kind = try applyGcRef(ctx, node, kind, note);
+    const found = ctx.types.get(kind);
+    if (found.kind == .void and declared.name == null) return null;
+    const array_bound: ?u64 = if (found.kind == .array) found.count else null;
+    if (found.kind == .array) {
+        var element = found.child;
+        if (ctx.types.isSecret(kind)) element = try ctx.types.withSecret(ctx.arena, element);
+        kind = try ctx.types.pointer(ctx.arena, element);
+    }
+    if (found.kind == .function) kind = try ctx.types.pointer(ctx.arena, kind);
+    if (found.kind == .record and found.record.?.transparent and found.record.?.fields.len > 0) {
+        kind = found.record.?.fields[0].type;
+    }
+    if (note.bounds != 0) {
+        if (ctx.types.get(kind).kind != .pointer) {
+            return ctx.fail(node, "ingot::bounds requires a pointer or array parameter");
+        }
+        kind = try ctx.types.withBounds(ctx.arena, kind, note.bounds);
+    } else if (array_bound) |count| {
+        kind = try ctx.types.withBounds(ctx.arena, kind, count);
+    }
+    return .{ .type = kind, .name = declared.name };
 }
 
 fn parameters(ctx: *Context, node: u32, result: types.Id) Error!Declared {
     var kinds: std.ArrayList(types.Id) = .empty;
     var names: std.ArrayList(?Id) = .empty;
+    var runtime: std.ArrayList(?u32) = .empty;
     var variadic = false;
     var old_style = false;
+    const outer = ctx.parameter_list;
+    ctx.parameter_list = true;
+    defer ctx.parameter_list = outer;
     const parts = try ctx.children(node);
     for (parts) |part| {
         if (ctx.tag(part) == .variadic) {
@@ -463,40 +503,16 @@ fn parameters(ctx: *Context, node: u32, result: types.Id) Error!Declared {
         if (ctx.tag(part) == .name) {
             try kinds.append(ctx.arena, types.int_type);
             try names.append(ctx.arena, ctx.token(part).id);
+            try runtime.append(ctx.arena, null);
             old_style = true;
             continue;
         }
 
-        const inner = try ctx.children(part);
-        const parameter_note = try ctx.note(part);
-        const specified = try specifiers(ctx, inner);
-        if (parameter_note.gc != null) return ctx.fail(part, "ingot::gc applies only to functions");
-        const declared = try declarator(ctx, inner[specified.count], specified.type);
-        var kind = try applyConvention(ctx, part, declared.type, parameter_note);
-        kind = try applySecret(ctx, part, kind, parameter_note);
-        kind = try applyGcRef(ctx, part, kind, parameter_note);
-        const found = ctx.types.get(kind);
-        if (found.kind == .void and declared.name == null) continue;
-        const array_bound: ?u64 = if (found.kind == .array) found.count else null;
-        if (found.kind == .array) {
-            var element = found.child;
-            if (ctx.types.isSecret(kind)) element = try ctx.types.withSecret(ctx.arena, element);
-            kind = try ctx.types.pointer(ctx.arena, element);
-        }
-        if (found.kind == .function) kind = try ctx.types.pointer(ctx.arena, kind);
-        if (found.kind == .record and found.record.?.transparent and found.record.?.fields.len > 0) {
-            kind = found.record.?.fields[0].type;
-        }
-        if (parameter_note.bounds != 0) {
-            if (ctx.types.get(kind).kind != .pointer) {
-                return ctx.fail(part, "ingot::bounds requires a pointer or array parameter");
-            }
-            kind = try ctx.types.withBounds(ctx.arena, kind, parameter_note.bounds);
-        } else if (array_bound) |count| {
-            kind = try ctx.types.withBounds(ctx.arena, kind, count);
-        }
-        try kinds.append(ctx.arena, kind);
+        const before = ctx.runtime_bounds;
+        const declared = try parameter(ctx, part) orelse continue;
+        try kinds.append(ctx.arena, declared.type);
         try names.append(ctx.arena, declared.name);
+        try runtime.append(ctx.arena, if (ctx.runtime_bounds != before) part else null);
     }
     const function = try ctx.types.add(ctx.arena, .{
         .kind = .function,
@@ -505,7 +521,7 @@ fn parameters(ctx: *Context, node: u32, result: types.Id) Error!Declared {
         .variadic = variadic,
         .unprototyped = parts.len == 0 or old_style,
     });
-    return .{ .type = function, .parameters = names.items };
+    return .{ .type = function, .parameters = names.items, .runtime_parameters = runtime.items };
 }
 
 pub fn typeName(ctx: *Context, node: u32) Error!types.Id {

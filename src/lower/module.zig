@@ -208,7 +208,12 @@ fn declare(ctx: *Context, node: u32) Error!Header {
     }
     try declarations.declareFunction(ctx, node, id, header_type, note);
     return .{
-        .declared = .{ .type = header_type, .name = declared.name, .parameters = declared.parameters },
+        .declared = .{
+            .type = header_type,
+            .name = declared.name,
+            .parameters = declared.parameters,
+            .runtime_parameters = declared.runtime_parameters,
+        },
         .written = written,
         .specified = specified,
         .id = id,
@@ -328,7 +333,11 @@ fn definition(ctx: *Context, node: u32) Error!void {
 
     const scope = ctx.enterScope();
     function.scope = scope;
+    // NOTE: parameter lengths are worked out in the body, which leaves the entry block open for stack slots.
+    const start = try control.newBlock(ctx, node);
+    var body_end = start;
     for (signature.parameters, declared.parameters, 0..) |kind, parameter, index| {
+        control.at(ctx, function.entry.?);
         const parameter_id = parameter orelse return ctx.fail(node, "a parameter without a name");
         const wanted = if (header.written.len > 0) header.written[index] else kind;
         var handle = try ctx.check(node, c.ig_builder_param_var(function.builder, @intCast(index)));
@@ -354,12 +363,19 @@ fn definition(ctx: *Context, node: u32) Error!void {
             function.addressed.contains(parameter_id);
         if (!needs_memory) {
             try ctx.declare(parameter_id, .{ .type = wanted, .storage = .{ .variable = handle } });
-            continue;
+        } else {
+            try spill(ctx, node, parameter_id, wanted, &handle);
         }
-        try spill(ctx, node, parameter_id, wanted, &handle);
+        if (header.written.len > 0) continue;
+        if (declared.runtime_parameters[index]) |part| {
+            control.at(ctx, body_end);
+            var symbol = ctx.symbols.get(parameter_id).?;
+            symbol.type = (try declarations.parameter(ctx, part)).?.type;
+            try ctx.declare(parameter_id, symbol);
+            body_end = function.current.?;
+        }
     }
-    const start = try control.newBlock(ctx, node);
-    control.at(ctx, start);
+    control.at(ctx, body_end);
     try lowerBody(ctx, body_tree, body);
     try finish(ctx, node, start);
     if (declared_symbol.constructor) |priority| {

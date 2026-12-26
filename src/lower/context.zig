@@ -157,6 +157,10 @@ pub const Context = struct {
     tail_call: bool = false,
     tree: *const ast.Ast,
     tokens: []const Token,
+    // NOTE: set while lowering a parameter list, where a length only the running function knows is left out.
+    parameter_list: bool = false,
+    // NOTE: how many lengths parameter lists have left out.
+    runtime_bounds: u32 = 0,
     // NOTE: the variables holding the lengths of variable length arrays.
     lengths: std.ArrayList(*c.ig_var) = .empty,
     // NOTE: what INGOT numbers each of the preprocessor's files, when debug information is wanted.
