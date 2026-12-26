@@ -10,6 +10,7 @@ const global = @import("global.zig");
 const constant = @import("constant.zig");
 const record = @import("record.zig");
 const constructors = @import("constructors.zig");
+const symbol_alias = @import("symbol_alias.zig");
 const ast = @import("../parse/ast.zig");
 const capsule = @import("../parse/capsule.zig");
 const Id = @import("../lex/identifiers.zig").Id;
@@ -40,7 +41,11 @@ pub fn translationUnit(ctx: *Context) Error!void {
             try ctx.checkCancelled();
             if (node.* == std.math.maxInt(u32)) continue;
             const id = try definedName(ctx, node.*);
-            if (!ctx.referenced.contains(id)) continue;
+            const aliased = if (ctx.symbols.get(id)) |symbol|
+                symbol.storage == .function and symbol_alias.isTarget(ctx, symbol.storage.function)
+            else
+                false;
+            if (!ctx.referenced.contains(id) and !aliased) continue;
             try definition(ctx, node.*);
             node.* = std.math.maxInt(u32);
             progress = true;
@@ -57,6 +62,7 @@ pub fn translationUnit(ctx: *Context) Error!void {
         const declaration = try ctx.check(node, c.ig_global_new(ctx.module, name.ptr, byte, 1));
         try ctx.succeed(node, c.ig_global_set_linkage(declaration, c.IG_LINKAGE_WEAK));
     }
+    try symbol_alias.verifyTargets(ctx);
 }
 
 pub fn hasDeferred(ctx: *Context) Error!bool {
@@ -158,6 +164,20 @@ fn fileDeclaration(ctx: *Context, node: u32) Error!void {
             var named = declared.type;
             if (note.alignment > ctx.types.alignment(named)) named = try ctx.types.aligned(ctx.arena, named, note.alignment);
             try ctx.declare(id, .{ .type = named, .storage = .type_name });
+        } else if (note.alias) |target| {
+            if (inner.len > 1) return ctx.fail(item, "an alias cannot be initialized");
+            if (ctx.types.get(declared.type).kind == .function) {
+                try declarations.declareFunction(ctx, item, id, declared.type, note);
+            } else {
+                if (!specified.static and !specified.external) {
+                    return ctx.fail(item, "a variable alias must be declared extern or static");
+                }
+                var declaration = specified;
+                declaration.external = true;
+                declaration.static = false;
+                try global.declare(ctx, item, id, declared.type, declaration, null);
+            }
+            try symbol_alias.declare(ctx, item, id, target, specified.static, note);
         } else if (ctx.types.get(declared.type).kind == .function) {
             try declarations.declareFunction(ctx, item, id, declared.type, note);
         } else {
@@ -267,6 +287,7 @@ fn definition(ctx: *Context, node: u32) Error!void {
     }
     const declared_symbol = ctx.symbols.get(header.id).?;
     const name = declared_symbol.storage.function;
+    try ctx.definitions.put(ctx.arena, name, {});
     const result = try ctx.irType(node, signature.child);
     const emitted = if (signature.convention == .custom)
         try ctx.check(node, c.ig_func_new_custom(

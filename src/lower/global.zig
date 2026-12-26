@@ -293,6 +293,7 @@ pub fn define(
     if (attributes.thread_local) try ctx.succeed(node, c.ig_global_set_thread_local(handle, 1));
     if (attributes.weak) try ctx.succeed(node, c.ig_global_set_linkage(handle, c.IG_LINKAGE_WEAK));
     if (attributes.external) return result;
+    try ctx.definitions.put(ctx.arena, name, {});
     if (attributes.section) |token| {
         const section = try ctx.joinedStrings(token);
         if (c.ig_global_set_section(handle, section.ptr) != c.IG_OK) {

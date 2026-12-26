@@ -43,6 +43,7 @@ pub fn declaration(ctx: *Context, node: u32) Error!void {
             }
         }
 
+        if (note.alias != null) return ctx.fail(item, "an alias can only be declared at file scope");
         const automatic = !specified.static and !specified.external and !specified.typedef and
             ctx.types.get(declared.type).kind != .function;
         if (note.section != null and automatic) {

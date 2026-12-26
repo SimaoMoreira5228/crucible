@@ -129,9 +129,9 @@ fn skipAttributeEntry(self: *Parser) Error!void {
 // NOTE: attributes that would give a different program if ignored. The rest are hints.
 fn changesMeaning(name: []const u8) bool {
     const names = [_][]const u8{
-        "vector_size", "scalar_storage_order", "alias", "ifunc",
-        "ms_abi",      "weakref",              "naked", "regparm",
-        "ms_struct",   "gcc_struct",
+        "vector_size", "scalar_storage_order", "ifunc",
+        "ms_abi",      "weakref",              "naked",
+        "regparm",     "ms_struct",            "gcc_struct",
     };
     for (names) |known| {
         if (std.mem.eql(u8, name, known)) return true;
@@ -180,6 +180,10 @@ fn gnuAttributes(self: *Parser, from: u32) Error!void {
             const value = argument orelse return self.fail("section requires a string argument");
             if (value.kind != .string) return self.fail("section requires a string argument");
             note.section = @intCast(index + 2);
+        } else if (std.mem.eql(u8, name, "alias")) {
+            const value = argument orelse return self.fail("alias requires a string argument");
+            if (value.kind != .string) return self.fail("alias requires a string argument");
+            note.alias = @intCast(index + 2);
         } else if (std.mem.eql(u8, name, "cleanup")) {
             const value = argument orelse return self.fail("cleanup requires a function name");
             if (value.kind != .identifier) return self.fail("cleanup requires a function name");

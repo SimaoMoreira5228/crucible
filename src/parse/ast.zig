@@ -115,6 +115,8 @@ pub const Note = struct {
     destructor: ?u16 = null,
     // NOTE: the token of the string that names the section.
     section: ?u32 = null,
+    // NOTE: the token of the string that names what this is another name for.
+    alias: ?u32 = null,
     // NOTE: the token of the function `cleanup` names.
     cleanup: ?u32 = null,
     transparent: bool = false,
@@ -140,6 +142,7 @@ pub const Note = struct {
         if (other.constructor != null) self.constructor = other.constructor;
         if (other.destructor != null) self.destructor = other.destructor;
         if (other.section != null) self.section = other.section;
+        if (other.alias != null) self.alias = other.alias;
         if (other.cleanup != null) self.cleanup = other.cleanup;
         self.transparent = self.transparent or other.transparent;
         self.bounds = @max(self.bounds, other.bounds);
@@ -236,6 +239,7 @@ pub const Ast = struct {
             if (note.gc) |offset| note.gc = lazy.token_base + offset;
             if (note.cleanup) |offset| note.cleanup = lazy.token_base + offset;
             if (note.section) |offset| note.section = lazy.token_base + offset;
+            if (note.alias) |offset| note.alias = lazy.token_base + offset;
             try tree.notes.put(arena, recipe.node, note);
         }
         return .{ .tree = tree, .body = @intCast(lazy.recipe.nodes.len - 1) };

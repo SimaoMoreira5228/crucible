@@ -104,6 +104,11 @@ pub const Dispatch = struct {
     target: *c.ig_var,
 };
 
+pub const Alias = struct {
+    target: []const u8,
+    node: u32,
+};
+
 pub const Function = struct {
     builder: *c.ig_builder,
     emitted: ?*c.ig_func = null,
@@ -190,6 +195,9 @@ pub const Context = struct {
     referenced: std.AutoHashMapUnmanaged(Id, void) = .empty,
     // NOTE: the file scope objects that have a definition.
     defined: std.AutoHashMapUnmanaged(Id, void) = .empty,
+    // NOTE: the link names this translation unit defines, which are what an alias may name.
+    definitions: std.StringHashMapUnmanaged(void) = .empty,
+    aliases: std.StringArrayHashMapUnmanaged(Alias) = .empty,
     diagnostic: Diagnostic = .{},
 
     pub fn fail(self: *Context, node: u32, message: []const u8) Error {
