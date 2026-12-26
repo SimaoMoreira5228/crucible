@@ -47,6 +47,8 @@ pub fn query(
             error.Cancelled => return error.Cancelled,
             else => {
                 try copyWarnings(arena, settings.warnings, pp.warnings.items);
+                try copyProbes(arena, settings.probes, pp.probes.items);
+                try copyIncludes(arena, &pp, settings.includes);
                 return .{ .failed = try diagnostic(
                     arena,
                     pp.diagnostic.path,
@@ -61,17 +63,7 @@ pub fn query(
     if (settings.cancel) |cancel| try cancel.check();
     try copyWarnings(arena, settings.warnings, pp.warnings.items);
     try copyProbes(arena, settings.probes, pp.probes.items);
-    if (settings.includes) |includes| {
-        var paths = pp.loaded.keyIterator();
-        while (paths.next()) |found| {
-            const owned = try arena.dupe(u8, found.*);
-            try includes.append(arena, owned);
-        }
-        for (pp.embedded.items) |found| {
-            const owned = try arena.dupe(u8, found);
-            try includes.append(arena, owned);
-        }
-    }
+    try copyIncludes(arena, &pp, settings.includes);
 
     return switch (kind) {
         .tokens => try writeTokens(arena, &pp, tokens.items, settings.cancel),
@@ -215,6 +207,23 @@ fn copyProbes(
             .from_directory = probe.from_directory,
             .resolved_path = if (probe.resolved_path) |resolved| try arena.dupe(u8, resolved) else null,
         });
+    }
+}
+
+fn copyIncludes(
+    arena: std.mem.Allocator,
+    pp: *const Preprocessor,
+    output: ?*std.ArrayList([]const u8),
+) !void {
+    const includes = output orelse return;
+    var paths = pp.loaded.keyIterator();
+    while (paths.next()) |found| {
+        const owned = try arena.dupe(u8, found.*);
+        try includes.append(arena, owned);
+    }
+    for (pp.embedded.items) |found| {
+        const owned = try arena.dupe(u8, found);
+        try includes.append(arena, owned);
     }
 }
 

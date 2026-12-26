@@ -346,3 +346,44 @@ test "query cache enforces bounded entries and bytes" {
     try std.testing.expectEqual(@as(usize, 0), tiny_stats.entries);
     try std.testing.expect(tiny_stats.bytes <= 64);
 }
+
+test "query cache invalidates failed preprocessor queries on header changes" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer path_arena.deinit();
+    const root = try std.fmt.allocPrint(path_arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const directories = [_][]const u8{root};
+    const options = crucible.Options{ .directories = &directories };
+    const source = "#include <missing.h>\nint value = missing_value;\n";
+    var cache = crucible.QueryCache.init(gpa, std.testing.io, .{});
+    defer cache.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const first = try cache.query(arena, "missing.c", source, options, .{}, .tokens);
+    try std.testing.expect(first == .failed);
+    try std.testing.expect(std.mem.indexOf(u8, first.failed.message, "header not found") != null);
+    const second = try cache.query(arena, "missing.c", source, options, .{}, .tokens);
+    try std.testing.expect(second == .failed);
+    try std.testing.expectEqual(@as(usize, 1), cache.stats().hits);
+    try std.testing.expectEqual(@as(usize, 1), cache.stats().misses);
+
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "missing.h", .data = "int missing_value = 5;\n" });
+    const found = try expectData(try cache.query(arena, "missing.c", source, options, .{}, .tokens));
+    try std.testing.expect(std.mem.indexOf(u8, found, "\"text\":\"missing_value\"") != null);
+    try std.testing.expectEqualStrings(
+        try expectData(try crucible.query(gpa, arena, std.testing.io, "missing.c", source, options, .{}, .tokens)),
+        found,
+    );
+    try std.testing.expectEqual(@as(usize, 1), cache.stats().invalidations);
+    try std.testing.expectEqual(@as(usize, 2), cache.stats().misses);
+
+    try tmp.dir.deleteFile(std.testing.io, "missing.h");
+    const gone = try cache.query(arena, "missing.c", source, options, .{}, .tokens);
+    try std.testing.expect(gone == .failed);
+    try std.testing.expect(std.mem.indexOf(u8, gone.failed.message, "header not found") != null);
+    try std.testing.expectEqual(@as(usize, 2), cache.stats().invalidations);
+    try std.testing.expectEqual(@as(usize, 3), cache.stats().misses);
+}
