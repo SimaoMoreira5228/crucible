@@ -233,23 +233,6 @@ test "integrated image consumes mixed-tool objects and rejects unsupported featu
             .inputs = &.{.{ .object = "not an ELF object" }},
         }),
     );
-    const tls_object = try expectObject(try crucible.compile(
-        gpa,
-        arena,
-        std.testing.io,
-        "tls_pic.c",
-        "_Thread_local long tls = 3;\nlong read_tls(void) { return tls; }\nlong main(void) { return read_tls() == 3 ? 0 : 1; }\n",
-        .{},
-        .{ .optimization = 2, .pic = true },
-    ));
-    try std.testing.expectError(
-        error.UnsupportedRelocation,
-        crucible.image.link(arena, .{
-            .target = .x86_64_linux,
-            .profile = .freestanding_exit_main,
-            .inputs = &.{.{ .object = tls_object }},
-        }),
-    );
     const duplicate = try compileCrucible(arena, "duplicate.c", "long main(void) { return 0; }\n");
     try std.testing.expectError(
         error.DuplicateSymbol,

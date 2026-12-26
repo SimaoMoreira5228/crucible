@@ -178,29 +178,12 @@ test "static PIE images relocate against GCC and Clang PIE objects" {
 
     const caps = crucible.image.capabilities(.x86_64_linux, .static_pie_exit_main) orelse
         return error.TestUnexpectedResult;
-    try std.testing.expect(caps.pie and caps.static and !caps.shared and !caps.relocatable and !caps.tls);
+    try std.testing.expect(caps.pie and caps.static and !caps.shared and !caps.relocatable and caps.tls);
     try std.testing.expect(caps.executable and caps.constructors and caps.archives and caps.weak and caps.comdat);
     try std.testing.expect(crucible.image.capabilities(.aarch64_linux, .static_pie_exit_main) == null);
 
     const crucible_main = try compileCrucible(arena, "pie_main.c", pie_main);
     const crucible_provider = try compileCrucible(arena, "pie_provider.c", pie_provider);
-    const tls_object = try expectObject(try crucible.compile(
-        gpa,
-        arena,
-        std.testing.io,
-        "pie_tls.c",
-        "_Thread_local long pie_tls = 1;\nlong main(void) { return (int)pie_tls - 1; }\n",
-        .{},
-        .{ .optimization = 2 },
-    ));
-    try std.testing.expectError(
-        error.UnsupportedSection,
-        crucible.image.link(arena, .{
-            .target = .x86_64_linux,
-            .profile = .static_pie_exit_main,
-            .inputs = &.{.{ .object = tls_object }},
-        }),
-    );
 
     var tested: usize = 0;
     for ([_][]const u8{ "gcc", "clang" }) |tool| {

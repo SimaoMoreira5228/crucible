@@ -15,6 +15,8 @@ pub const Layout = struct {
     second_memsz: u64,
     got_offset: u64 = 0,
     got_count: usize = 0,
+    tlsdesc_offset: u64 = 0,
+    tlsdesc_count: usize = 0,
     init_start: u64 = 0,
     init_end: u64 = 0,
     fini_start: u64 = 0,
@@ -101,18 +103,26 @@ pub fn build(
     }
 
     var got_count: usize = 0;
+    var tlsdesc_count: usize = 0;
     for (objects) |*object| {
         for (object.relocations) |relocation| {
             if (relocation.section_index >= object.sections.len) return error.InvalidObject;
             if (object.sections[relocation.section_index].discarded) continue;
             if (isGotRelocation(relocation.kind)) got_count += 1;
+            if (relocation.kind == elf.r_x86_64_gotpc32_tlsdesc) tlsdesc_count += 1;
         }
     }
     var got_offset: u64 = 0;
-    if (got_count > 0) {
-        got_offset = alignUpU64(cursor, 8) catch return error.ImageTooLarge;
-        cursor = try addU64(got_offset, @as(u64, @intCast(got_count)) * 8);
-        _ = try appendOutput(arena, outputs, ".got", 1, 3, image_base + got_offset, got_offset, @as(u64, @intCast(got_count)) * 8, 8, 0);
+    var tlsdesc_offset: u64 = 0;
+    if (got_count > 0 or tlsdesc_count > 0) {
+        got_offset = alignUpU64(cursor, 16) catch return error.ImageTooLarge;
+        var got_end = try addU64(got_offset, @as(u64, @intCast(got_count)) * 8);
+        if (tlsdesc_count > 0) {
+            tlsdesc_offset = alignUpU64(got_end, 16) catch return error.ImageTooLarge;
+            got_end = try addU64(tlsdesc_offset, @as(u64, @intCast(tlsdesc_count)) * 16);
+        }
+        cursor = got_end;
+        _ = try appendOutput(arena, outputs, ".got", 1, 3, image_base + got_offset, got_offset, got_end - got_offset, 16, 0);
     }
 
     var init_start: u64 = 0;
@@ -146,7 +156,7 @@ pub fn build(
     var rela_offset: u64 = 0;
     var rela_capacity: usize = 0;
     if (pie) {
-        rela_capacity = try relativeCapacity(objects, got_count);
+        rela_capacity = try relativeCapacity(objects);
         if (rela_capacity > 0) {
             rela_offset = alignUpU64(cursor, 8) catch return error.ImageTooLarge;
             const rela_bytes = try mulU64(@intCast(rela_capacity), 24);
@@ -170,7 +180,6 @@ pub fn build(
     }
     if (tls_align > max_image_bytes) return error.ImageTooLarge;
     const has_tls = has_tdata or has_tbss;
-    if (pie and has_tls) return error.UnsupportedSection;
     var tls_start: u64 = 0;
     var tdata_end: u64 = 0;
     var file_data_end: u64 = 0;
@@ -295,6 +304,8 @@ pub fn build(
         .second_memsz = second_memsz,
         .got_offset = got_offset,
         .got_count = got_count,
+        .tlsdesc_offset = tlsdesc_offset,
+        .tlsdesc_count = tlsdesc_count,
         .init_start = if (init_end > init_start) image_base + init_start else 0,
         .init_end = if (init_end > init_start) image_base + init_end else 0,
         .fini_start = if (fini_end > fini_start) image_base + fini_start else 0,
@@ -340,15 +351,21 @@ fn appendOutput(
     return index;
 }
 
-fn relativeCapacity(objects: []const elf.Object, got_count: usize) !usize {
-    var capacity = got_count;
+fn relativeCapacity(objects: []const elf.Object) !usize {
+    var capacity: usize = 0;
     for (objects) |*object| {
         for (object.relocations) |relocation| {
             if (relocation.section_index >= object.sections.len) return error.InvalidObject;
             const section = &object.sections[relocation.section_index];
             if (section.discarded or section.kind == .debug) continue;
-            if (relocation.kind == elf.r_x86_64_64) {
-                capacity = std.math.add(usize, capacity, 1) catch return error.ImageTooLarge;
+            switch (relocation.kind) {
+                elf.r_x86_64_64,
+                elf.r_x86_64_gotpcrel,
+                elf.r_x86_64_gotpcrelx,
+                elf.r_x86_64_rex_gotpcrelx,
+                elf.r_x86_64_gotpc32_tlsdesc,
+                => capacity = std.math.add(usize, capacity, 1) catch return error.ImageTooLarge,
+                else => {},
             }
         }
     }
@@ -357,7 +374,7 @@ fn relativeCapacity(objects: []const elf.Object, got_count: usize) !usize {
 
 pub fn isWritableRelativeKind(kind: elf.SectionKind) bool {
     return switch (kind) {
-        .data, .init_array, .fini_array => true,
+        .data, .tdata, .init_array, .fini_array => true,
         else => false,
     };
 }
