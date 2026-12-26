@@ -66,7 +66,8 @@ pub const Result = struct {
 // NOTE: Profile contract: static x86_64 Linux image whose built-in `_start` runs `.init_array`,
 // calls `main`, runs `.fini_array` in reverse and exits through `exit_group`; archive members are
 // selected lazily, COMDAT groups are deduplicated and both profiles support static single-thread
-// TLS, including x86_64 TLS descriptors. The PIE profile is base-independent. Shared linking
+// TLS, including x86_64 TLS descriptors and general-dynamic TLS. The PIE profile is
+// base-independent. Shared linking
 // and dynamic loading are excluded. Debug sections and `.eh_frame` are preserved.
 pub fn capabilities(target: Target, profile: Profile) ?Capabilities {
     if (target != .x86_64_linux) return null;
@@ -179,12 +180,18 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
             }
         }
     }
+    const runtime_addr = try addU64(base, runtime_offset);
+    const tls_get_addr_addr = try addU64(runtime_addr, runtime.tls_get_addr_offset);
+    const tls_get_addr_entry = try globals.getOrPut(arena, "__tls_get_addr");
+    if (tls_get_addr_entry.found_existing) return error.DuplicateSymbol;
+    tls_get_addr_entry.value_ptr.* = .{ .address = tls_get_addr_addr, .weak = false };
     if (globals.contains(caps.entry_symbol)) return error.DuplicateSymbol;
     const runtime_symbol = globals.get(caps.runtime_symbol) orelse return error.UndefinedSymbol;
 
     var relocation_count: usize = 0;
     var got_index: usize = 0;
     var tlsdesc_index: usize = 0;
+    var tlsgd_index: usize = 0;
     var relative_count: usize = 0;
     for (objects) |*object| {
         for (object.relocations) |relocation| {
@@ -203,9 +210,12 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
                 elf.r_x86_64_rex_gotpcrelx,
                 elf.r_x86_64_gottpoff,
                 elf.r_x86_64_gotpc32_tlsdesc,
+                elf.r_x86_64_tlsgd,
+                elf.r_x86_64_tlsld,
+                elf.r_x86_64_dtpoff32,
                 elf.r_x86_64_tpoff32,
                 => 4,
-                elf.r_x86_64_tpoff64 => 8,
+                elf.r_x86_64_dtpoff64, elf.r_x86_64_tpoff64 => 8,
                 else => return error.UnsupportedRelocation,
             };
             if (relocation.offset > section.copy_size or width > section.copy_size - relocation.offset) {
@@ -252,6 +262,40 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
                     }
                     std.mem.writeInt(u32, image[target_offset..][0..4], @bitCast(@as(i32, @intCast(value))), .little);
                 },
+                elf.r_x86_64_tlsgd, elf.r_x86_64_tlsld => {
+                    if (tlsgd_index >= layout.tlsgd_count) return error.InvalidRelocation;
+                    const entry_offset_u64 = try addU64(
+                        layout.tlsgd_offset,
+                        @as(u64, @intCast(tlsgd_index)) * 16,
+                    );
+                    if (entry_offset_u64 + 16 > image.len) return error.InvalidRelocation;
+                    const entry_addr = try addU64(
+                        base,
+                        try addU64(layout.tlsgd_offset, @as(u64, @intCast(tlsgd_index)) * 16),
+                    );
+                    const entry_offset: usize = @intCast(entry_offset_u64);
+                    std.mem.writeInt(u64, image[entry_offset..][0..8], 1, .little);
+                    const module_offset: u64 = if (relocation.kind == elf.r_x86_64_tlsgd) symbol_address else 0;
+                    std.mem.writeInt(u64, image[entry_offset + 8 ..][0..8], module_offset, .little);
+                    const value = @as(i128, entry_addr) + addend - @as(i128, patch_addr);
+                    if (value < std.math.minInt(i32) or value > std.math.maxInt(i32)) {
+                        return error.InvalidRelocation;
+                    }
+                    std.mem.writeInt(u32, image[target_offset..][0..4], @bitCast(@as(i32, @intCast(value))), .little);
+                    tlsgd_index += 1;
+                },
+                elf.r_x86_64_dtpoff32 => {
+                    const value = @as(i128, symbol_address) + addend;
+                    if (value < std.math.minInt(i32) or value > std.math.maxInt(i32)) {
+                        return error.InvalidRelocation;
+                    }
+                    std.mem.writeInt(u32, image[target_offset..][0..4], @bitCast(@as(i32, @intCast(value))), .little);
+                },
+                elf.r_x86_64_dtpoff64 => {
+                    const value = @as(i128, symbol_address) + addend;
+                    if (value < 0 or value > std.math.maxInt(u64)) return error.InvalidRelocation;
+                    std.mem.writeInt(u64, image[target_offset..][0..8], @intCast(value), .little);
+                },
                 elf.r_x86_64_gotpc32_tlsdesc => {
                     if (tlsdesc_index >= layout.tlsdesc_count) return error.InvalidRelocation;
                     const descriptor_offset_u64 = try addU64(
@@ -263,7 +307,6 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
                         base,
                         try addU64(layout.tlsdesc_offset, @as(u64, @intCast(tlsdesc_index)) * 16),
                     );
-                    const runtime_addr = try addU64(base, runtime_offset);
                     const resolver_addr = try addU64(runtime_addr, runtime.resolver_offset);
                     const offset_value = @as(i128, symbol_address) - @as(i128, layout.tls_block_size);
                     if (offset_value < std.math.minInt(i64) or offset_value > std.math.maxInt(i64)) {
@@ -341,14 +384,17 @@ pub fn link(arena: std.mem.Allocator, options: Options) !Result {
             relocation_count += 1;
         }
     }
-    if (got_index != layout.got_count or tlsdesc_index != layout.tlsdesc_count) {
+    if (got_index != layout.got_count or
+        tlsdesc_index != layout.tlsdesc_count or
+        tlsgd_index != layout.tlsgd_count)
+    {
         return error.InvalidRelocation;
     }
 
-    const runtime_addr = try addU64(base, runtime_offset);
     if (relative_count > std.math.maxInt(u32)) return error.InvalidRelocation;
     try runtime.patch(image, base, runtime_offset, .{
         .tp = layout.tls_tp,
+        .tls_block_size = layout.tls_block_size,
         .rela_count = @intCast(relative_count),
         .rela_address = if (pie and layout.rela_capacity > 0) try addU64(base, layout.rela_offset) else 0,
         .init_start = layout.init_start,
@@ -398,10 +444,14 @@ fn symbolIsDiscarded(object: *const elf.Object, symbol: elf.Symbol) !bool {
 }
 
 fn isTlsRelocation(kind: u32) bool {
-    return kind == elf.r_x86_64_tpoff32 or
+    return kind == elf.r_x86_64_dtpoff32 or
+        kind == elf.r_x86_64_dtpoff64 or
+        kind == elf.r_x86_64_tpoff32 or
         kind == elf.r_x86_64_tpoff64 or
         kind == elf.r_x86_64_gottpoff or
-        kind == elf.r_x86_64_gotpc32_tlsdesc;
+        kind == elf.r_x86_64_gotpc32_tlsdesc or
+        kind == elf.r_x86_64_tlsgd or
+        kind == elf.r_x86_64_tlsld;
 }
 
 fn symbolAddress(section: *const elf.Section, offset: u64) !u64 {

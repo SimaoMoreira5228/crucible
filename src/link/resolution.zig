@@ -26,6 +26,7 @@ pub fn select(
 ) ![]elf.Object {
     if (inputs.len == 0) return error.InvalidObject;
     var state = State{};
+    try state.defined.put(arena, "__tls_get_addr", .{ .weak = false });
     try require(arena, &state, runtime_symbol);
     for (inputs) |input| {
         switch (input) {

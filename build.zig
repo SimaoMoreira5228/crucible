@@ -118,6 +118,7 @@ pub fn build(b: *std.Build) void {
         "tests/tls_conformance_test.zig",
         "tests/pie_conformance_test.zig",
         "tests/tlsdesc_conformance_test.zig",
+        "tests/tlsgd_conformance_test.zig",
         "tests/project_test.zig",
     }) |path| {
         const test_mod = b.createModule(.{

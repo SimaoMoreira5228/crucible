@@ -25,13 +25,20 @@ pub const code = [_]u8{
     0x48, 0x85, 0xc0, 0x74, 0xef, 0xff, 0xd0, 0xeb,
     0xeb, 0x44, 0x89, 0xe7, 0xb8, 0xe7, 0x00, 0x00,
     0x00, 0x0f, 0x05, 0xf4, 0xf3, 0x0f, 0x1e, 0xfa,
-    0x48, 0x8b, 0x40, 0x08, 0xc3,
+    0x48, 0x8b, 0x40, 0x08, 0xc3, 0x66, 0x66, 0x2e,
+    0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xf3, 0x0f, 0x1e, 0xfa, 0x64, 0x48, 0x8b, 0x04,
+    0x25, 0x00, 0x00, 0x00, 0x00, 0x48, 0xb9, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48,
+    0x29, 0xc8, 0x48, 0x03, 0x47, 0x08, 0xc3,
 };
 
 pub const resolver_offset: u64 = 188;
+pub const tls_get_addr_offset: u64 = 208;
 
 pub const Patch = struct {
     tp: u64,
+    tls_block_size: u64,
     rela_count: u32,
     rela_address: u64,
     init_start: u64,
@@ -48,9 +55,8 @@ pub fn patch(image: []u8, image_base: u64, runtime_offset: u64, values: Patch) !
     try writeImm32(image, runtime_offset, 9, @intCast(next_addr));
     try writeImm32(image, runtime_offset, 17, values.rela_count);
     try patchRip32(image, image_base, runtime_offset, 28, values.rela_address);
-    const tls_immediate = std.math.add(u64, runtime_offset, 58) catch return error.InvalidRelocation;
-    if (tls_immediate > image.len or image.len - tls_immediate < 8) return error.InvalidRelocation;
-    std.mem.writeInt(u64, image[@intCast(tls_immediate)..][0..8], values.tp, .little);
+    try writeImm64(image, runtime_offset, 58, values.tp);
+    try writeImm64(image, runtime_offset, tls_get_addr_offset + 15, values.tls_block_size);
     try patchRip32(image, image_base, runtime_offset, 98, values.init_start);
     try patchRip32(image, image_base, runtime_offset, 105, values.init_end);
     try patchRip32(image, image_base, runtime_offset, 133, values.main);
@@ -62,6 +68,12 @@ fn writeImm32(image: []u8, runtime_offset: u64, field_offset: u64, value: u32) !
     const offset = std.math.add(u64, runtime_offset, field_offset) catch return error.InvalidRelocation;
     if (offset > image.len or image.len - offset < 4) return error.InvalidRelocation;
     std.mem.writeInt(u32, image[@intCast(offset)..][0..4], value, .little);
+}
+
+fn writeImm64(image: []u8, runtime_offset: u64, field_offset: u64, value: u64) !void {
+    const offset = std.math.add(u64, runtime_offset, field_offset) catch return error.InvalidRelocation;
+    if (offset > image.len or image.len - offset < 8) return error.InvalidRelocation;
+    std.mem.writeInt(u64, image[@intCast(offset)..][0..8], value, .little);
 }
 
 fn patchRip32(
