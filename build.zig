@@ -115,6 +115,7 @@ pub fn build(b: *std.Build) void {
         "tests/link_conformance_test.zig",
         "tests/archive_conformance_test.zig",
         "tests/comdat_conformance_test.zig",
+        "tests/tls_conformance_test.zig",
         "tests/project_test.zig",
     }) |path| {
         const test_mod = b.createModule(.{

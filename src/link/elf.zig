@@ -19,6 +19,7 @@ pub const SymbolLocation = union(enum) {
 pub const Symbol = struct {
     name: []const u8,
     bind: Bind,
+    tls: bool = false,
     location: SymbolLocation,
 };
 
@@ -27,6 +28,8 @@ pub const SectionKind = enum {
     rodata,
     data,
     bss,
+    tdata,
+    tbss,
     init_array,
     fini_array,
     eh_frame,
@@ -43,6 +46,7 @@ pub const Section = struct {
     out_addr: u64 = 0,
     out_offset: u64 = 0,
     debug_base: u64 = 0,
+    tls_offset: u64 = 0,
     has_group: bool = false,
     in_group: bool = false,
     discarded: bool = false,
@@ -83,6 +87,9 @@ pub const r_x86_64_plt32: u32 = 4;
 pub const r_x86_64_gotpcrel: u32 = 9;
 pub const r_x86_64_32: u32 = 10;
 pub const r_x86_64_32s: u32 = 11;
+pub const r_x86_64_tpoff64: u32 = 18;
+pub const r_x86_64_gottpoff: u32 = 22;
+pub const r_x86_64_tpoff32: u32 = 23;
 pub const r_x86_64_gotpcrelx: u32 = 41;
 pub const r_x86_64_rex_gotpcrelx: u32 = 42;
 
@@ -187,16 +194,14 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) ParseError!Object {
             if (raw.flags & shf_group != 0) return error.InvalidObject;
             continue;
         }
-        if (raw.flags & (shf_tls | shf_compressed) != 0) return error.UnsupportedSection;
+        if (raw.flags & shf_compressed != 0) return error.UnsupportedSection;
         if (std.mem.eql(u8, name, ".eh_frame_hdr") or
             std.mem.eql(u8, name, ".ctors") or
             std.mem.eql(u8, name, ".dtors") or
             std.mem.eql(u8, name, ".init") or
             std.mem.eql(u8, name, ".fini") or
             std.mem.eql(u8, name, ".preinit_array") or
-            std.mem.eql(u8, name, ".jcr") or
-            std.mem.eql(u8, name, ".tdata") or
-            std.mem.eql(u8, name, ".tbss"))
+            std.mem.eql(u8, name, ".jcr"))
         {
             return error.UnsupportedSection;
         }
@@ -211,7 +216,9 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) ParseError!Object {
             ""
         else
             try checkedSlice(bytes, raw.offset, raw.size);
-        const kind: SectionKind = if (std.mem.startsWith(u8, name, ".init_array"))
+        const kind: SectionKind = if (raw.flags & shf_tls != 0)
+            if (raw.section_type == sht_nobits) .tbss else .tdata
+        else if (std.mem.startsWith(u8, name, ".init_array"))
             .init_array
         else if (std.mem.startsWith(u8, name, ".fini_array"))
             .fini_array
@@ -275,6 +282,7 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) ParseError!Object {
         symbol.* = .{
             .name = try stringAt(symbol_names, name_offset),
             .bind = bind,
+            .tls = (info & 0xf) == 6,
             .location = location,
         };
     }
@@ -318,7 +326,7 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) ParseError!Object {
     for (rela_sections.items) |raw| {
         if (raw.info >= section_count) return error.InvalidObject;
         const target = section_map[raw.info] orelse continue;
-        if (sections.items[target].kind == .bss) return error.UnsupportedSection;
+        if (sections.items[target].kind == .bss or sections.items[target].kind == .tbss) return error.UnsupportedSection;
         const entry_size: usize = @intCast(if (raw.entsize == 0) 24 else raw.entsize);
         if (entry_size < 24) return error.InvalidObject;
         const data = try checkedSlice(bytes, raw.offset, raw.size);

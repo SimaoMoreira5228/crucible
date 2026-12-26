@@ -14,7 +14,13 @@ pub const Section = struct {
 const elf_header_size: usize = 64;
 const program_header_size: usize = 56;
 const section_header_size: usize = 64;
-const program_header_count: usize = 3;
+
+pub const Tls = struct {
+    offset: u64,
+    filesz: u64,
+    memsz: u64,
+    alignment: u64,
+};
 
 pub fn layoutSize(sections: []const Section, sections_offset: usize) usize {
     return sections_offset + (sections.len + 1) * section_header_size;
@@ -28,6 +34,7 @@ pub fn write(
     data_offset: u64,
     data_filesz: u64,
     data_memsz: u64,
+    tls: ?Tls,
     sections: []const Section,
     shstrtab_index: usize,
     shstrtab_offset: usize,
@@ -44,6 +51,7 @@ pub fn write(
     std.mem.writeInt(u32, image[48..52], 0, .little);
     std.mem.writeInt(u16, image[52..54], elf_header_size, .little);
     std.mem.writeInt(u16, image[54..56], program_header_size, .little);
+    const program_header_count: u16 = if (tls != null) 4 else 3;
     std.mem.writeInt(u16, image[56..58], program_header_count, .little);
     std.mem.writeInt(u16, image[58..60], section_header_size, .little);
     std.mem.writeInt(u16, image[60..62], @intCast(sections.len + 1), .little);
@@ -62,6 +70,19 @@ pub fn write(
         0x1000,
     );
     writeProgramHeader(image, 64 + program_header_size * 2, 0x6474e551, 6, 0, 0, 0, 0, 16);
+    if (tls) |segment| {
+        writeProgramHeader(
+            image,
+            64 + program_header_size * 3,
+            7,
+            4,
+            segment.offset,
+            base + segment.offset,
+            segment.filesz,
+            segment.memsz,
+            segment.alignment,
+        );
+    }
 
     var name_offset: u64 = 1;
     for (sections, 0..) |section, index| {

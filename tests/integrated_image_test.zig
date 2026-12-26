@@ -116,7 +116,7 @@ test "integrated native image matches clean linked behavior and deterministic by
     const caps = crucible.image.capabilities(.x86_64_linux, .freestanding_exit_main) orelse
         return error.TestUnexpectedResult;
     try std.testing.expect(caps.executable and caps.static and caps.deterministic);
-    try std.testing.expect(!caps.pie and !caps.shared and !caps.relocatable and !caps.tls);
+    try std.testing.expect(!caps.pie and !caps.shared and !caps.relocatable and caps.tls);
     try std.testing.expect(caps.constructors and !caps.unwind and caps.debug);
     try std.testing.expect(caps.archives and caps.weak and caps.comdat);
     try std.testing.expect(caps.builtin_start);
@@ -233,9 +233,17 @@ test "integrated image consumes mixed-tool objects and rejects unsupported featu
             .inputs = &.{.{ .object = "not an ELF object" }},
         }),
     );
-    const tls_object = try compileCrucible(arena, "tls.c", "_Thread_local long tls = 3;\nlong main(void) { return 0; }\n");
+    const tls_object = try expectObject(try crucible.compile(
+        gpa,
+        arena,
+        std.testing.io,
+        "tls_pic.c",
+        "_Thread_local long tls = 3;\nlong read_tls(void) { return tls; }\nlong main(void) { return read_tls() == 3 ? 0 : 1; }\n",
+        .{},
+        .{ .optimization = 2, .pic = true },
+    ));
     try std.testing.expectError(
-        error.UnsupportedSection,
+        error.UnsupportedRelocation,
         crucible.image.link(arena, .{
             .target = .x86_64_linux,
             .profile = .freestanding_exit_main,
