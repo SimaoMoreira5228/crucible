@@ -101,6 +101,7 @@ pub const Note = struct {
     unsupported: bool = false,
     weak: bool = false,
     transparent: bool = false,
+    bounds: u32 = 0,
 
     pub fn merge(self: *Note, other: Note) void {
         self.packed_layout = self.packed_layout or other.packed_layout;
@@ -110,6 +111,7 @@ pub const Note = struct {
         self.unsupported = self.unsupported or other.unsupported;
         self.weak = self.weak or other.weak;
         self.transparent = self.transparent or other.transparent;
+        self.bounds = @max(self.bounds, other.bounds);
     }
 };
 

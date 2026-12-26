@@ -85,6 +85,11 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
     }
 
     const builder = ctx.function.?.builder;
+    if (ctx.check_null) {
+        if (indirect) |pointer| {
+            _ = try ctx.check(node, c.ig_check_null(builder, pointer, context.trap_null));
+        }
+    }
     const result = try ctx.irType(node, found.child);
     const emitted = if (direct) |name|
         c.ig_call_symbol(builder, name.ptr, result, arguments.ptr, count, c.IG_CC_C)

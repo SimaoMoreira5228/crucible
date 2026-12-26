@@ -63,6 +63,7 @@ pub const Type = struct {
     record: ?*Record = null,
     // NOTE: what an `aligned` typedef asks for.
     over_aligned: u32 = 0,
+    bounds: ?u64 = null,
     variadic: bool = false,
     // NOTE: a function declared with `()`, whose calls are not checked.
     unprototyped: bool = false,
@@ -225,6 +226,29 @@ pub const Table = struct {
         var value = self.get(id);
         value.over_aligned = over;
         return self.add(arena, value);
+    }
+
+    pub fn withBounds(self: *Table, arena: std.mem.Allocator, id: Id, count: u64) !Id {
+        var value = self.get(id);
+        value.bounds = count;
+        return self.add(arena, value);
+    }
+
+    pub fn boundsOf(self: *const Table, id: Id) ?u64 {
+        var current = id;
+        while (true) {
+            const value = self.get(current);
+            if (value.bounds) |count| return count;
+            if (value.atomic) |atomic| {
+                current = atomic;
+                continue;
+            }
+            if (value.unqualified) |unqualified| {
+                current = unqualified;
+                continue;
+            }
+            return null;
+        }
     }
 
     pub fn isInteger(self: *const Table, id: Id) bool {

@@ -188,6 +188,8 @@ fn parseCommand(
         .pic = parsed.pic,
         .debug = parsed.debug,
         .check_overflow = parsed.check_overflow,
+        .check_bounds = parsed.check_bounds,
+        .check_null = parsed.check_null,
         .semantic_cache = caches.semantic,
         .verify_capsules = verify_capsules,
     };

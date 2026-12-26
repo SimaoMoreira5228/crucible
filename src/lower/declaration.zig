@@ -200,6 +200,7 @@ fn builtinType(ctx: *const Context, name: []const u8) ?types.Id {
 // NOTE: applies `__mode__`, the one attribute that changes which type a declarator names.
 pub fn attributed(ctx: *Context, node: u32, kind: types.Id) Error!types.Id {
     const note = try ctx.note(node);
+    if (note.bounds != 0) return ctx.fail(node, "ingot::bounds applies only to parameters");
     if (note.transparent) {
         const found = ctx.types.get(kind);
         if (found.kind != .record or !found.record.?.is_union) return ctx.fail(node, "only a union can be transparent");
@@ -424,15 +425,25 @@ fn parameters(ctx: *Context, node: u32, result: types.Id) Error!Declared {
         }
 
         const inner = try ctx.children(part);
+        const parameter_note = try ctx.note(part);
         const specified = try specifiers(ctx, inner);
         const declared = try declarator(ctx, inner[specified.count], specified.type);
         var kind = declared.type;
         const found = ctx.types.get(kind);
         if (found.kind == .void and declared.name == null) continue;
+        const array_bound: ?u64 = if (found.kind == .array) found.count else null;
         if (found.kind == .array) kind = try ctx.types.pointer(ctx.arena, found.child);
         if (found.kind == .function) kind = try ctx.types.pointer(ctx.arena, kind);
         if (found.kind == .record and found.record.?.transparent and found.record.?.fields.len > 0) {
             kind = found.record.?.fields[0].type;
+        }
+        if (parameter_note.bounds != 0) {
+            if (ctx.types.get(kind).kind != .pointer) {
+                return ctx.fail(part, "ingot::bounds requires a pointer or array parameter");
+            }
+            kind = try ctx.types.withBounds(ctx.arena, kind, parameter_note.bounds);
+        } else if (array_bound) |count| {
+            kind = try ctx.types.withBounds(ctx.arena, kind, count);
         }
         try kinds.append(ctx.arena, kind);
         try names.append(ctx.arena, declared.name);

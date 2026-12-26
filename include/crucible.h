@@ -24,11 +24,15 @@ typedef enum cr_emit {
 enum {
     CR_FLAG_PIC = 1,
     CR_FLAG_DEBUG = 2,
-    CR_FLAG_CHECK_OVERFLOW = 4
+    CR_FLAG_CHECK_OVERFLOW = 4,
+    CR_FLAG_CHECK_BOUNDS = 8,
+    CR_FLAG_CHECK_NULL = 16
 };
 
 enum {
-    CR_CAP_CHECK_OVERFLOW = 1
+    CR_CAP_CHECK_OVERFLOW = 1,
+    CR_CAP_CHECK_BOUNDS = 2,
+    CR_CAP_CHECK_NULL = 4
 };
 
 typedef struct cr_options {

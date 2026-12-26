@@ -49,7 +49,7 @@ pub fn main(init: std.process.Init) !void {
                 "  -c                 compile without linking\n" ++
                 "  -E                 preprocess only\n" ++
                 "  -O0..-O3           select optimization level\n" ++
-                "  -fcheck=overflow   trap on checked integer overflow\n" ++
+                "  -fcheck=overflow,bounds,null  enable checked traps\n" ++
                 "  -jN, --jobs=N      compile up to N translation units at once\n" ++
                 "  --capsule-cache=DIR store validated preprocessing capsules on disk\n" ++
                 "  --semantic-cache-dir=DIR store validated semantic capsules on disk\n" ++
@@ -470,6 +470,8 @@ fn compileOne(
         .pic = arguments.pic,
         .debug = arguments.debug,
         .check_overflow = arguments.check_overflow,
+        .check_bounds = arguments.check_bounds,
+        .check_null = arguments.check_null,
         .includes = &includes,
         .warnings = &warnings,
         .semantic_cache = semantic_cache,

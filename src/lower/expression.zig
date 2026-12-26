@@ -49,20 +49,28 @@ pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
         .variable => |variable| {
             const value = c.ig_builder_use(b, variable) orelse
                 return ctx.fail(node, "variable is used before it is written");
-            return .{ .type = plain, .value = value };
+            return .{ .type = plain, .value = value, .bound = ctx.types.boundsOf(place.type) };
         },
         .address => |address| {
             // NOTE: arrays and functions turn into pointers where a value is wanted.
             if (found.kind == .array) {
                 const qualifiers = found.qualifiers & (types.const_qualifier | types.volatile_qualifier);
                 const child = try inheritQualifiers(ctx, found.child, qualifiers);
-                return .{ .type = try ctx.types.pointer(ctx.arena, child), .value = address };
+                return .{
+                    .type = try ctx.types.pointer(ctx.arena, child),
+                    .value = address,
+                    .bound = found.count,
+                };
             }
             if (found.kind == .function) return .{ .type = try ctx.types.pointer(ctx.arena, place.type), .value = address };
             if (found.kind == .record) return .{ .type = place.type, .value = address };
             if (found.atomic != null) return atomic.load(ctx, node, address, plain, c.IG_ORDERING_SEQ_CST);
             const ty = try ctx.irType(node, plain);
-            return .{ .type = plain, .value = try ctx.check(node, c.ig_load(b, ty, address, 0, flags)) };
+            return .{
+                .type = plain,
+                .value = try ctx.check(node, c.ig_load(b, ty, address, 0, flags)),
+                .bound = ctx.types.boundsOf(place.type),
+            };
         },
     }
 }
@@ -171,6 +179,11 @@ pub fn lvalue(ctx: *Context, node: u32) Error!Place {
             const parts = try ctx.children(node);
             const base = try rvalue(ctx, parts[0]);
             const index = try rvalue(ctx, parts[1]);
+            if (ctx.check_bounds and ctx.types.get(base.type).kind == .pointer and ctx.types.isInteger(index.type)) {
+                const count = base.bound orelse
+                    return ctx.fail(node, "bounds check requires a statically known array bound or ingot::bounds parameter annotation");
+                try checkBounds(ctx, node, index, count);
+            }
             return dereference(ctx, node, try operator.apply(ctx, node, "+", base, index));
         },
         .string => {
@@ -214,7 +227,22 @@ fn inheritQualifiers(ctx: *Context, id: types.Id, qualifiers: u8) Error!types.Id
 fn dereference(ctx: *Context, node: u32, pointer: Value) Error!Place {
     const found = ctx.types.get(pointer.type);
     if (found.kind != .pointer) return ctx.fail(node, "only a pointer can be dereferenced");
+    if (ctx.check_null) {
+        _ = try ctx.check(node, c.ig_check_null(builder(ctx), pointer.value, context.trap_null));
+    }
     return .{ .type = found.child, .target = .{ .address = pointer.value.? } };
+}
+
+fn checkBounds(ctx: *Context, node: u32, index: Value, count: u64) Error!void {
+    if (count > std.math.maxInt(i64)) return ctx.fail(node, "array bound is too large for a bounds check");
+    const bits = ctx.types.get(index.type).bits;
+    const index_type = if (bits > 64) types.unsigned_int128 else types.unsigned_long;
+    const converted = try convert(ctx, node, index, index_type);
+    const length = try integer(ctx, node, index_type, @intCast(count));
+    _ = try ctx.check(
+        node,
+        c.ig_check_bounds(builder(ctx), converted.value, length.value, context.trap_bounds),
+    );
 }
 
 pub fn rvalue(ctx: *Context, node: u32) Error!Value {

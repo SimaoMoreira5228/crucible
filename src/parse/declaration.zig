@@ -295,6 +295,7 @@ fn parameters(p: *Parser) Error![]const Id {
             try names.append(p.arena, p.identifier(0).?);
             try p.leaf(.name);
         } else {
+            const notes = p.noted();
             _ = try specifiers(p);
             if (p.mark() == inner) return p.fail("expected a parameter");
             const found = try declarator(p);
@@ -303,6 +304,7 @@ fn parameters(p: *Parser) Error![]const Id {
                 try p.declareName(id, .ordinary);
             }
             try p.add(.parameter, first, inner);
+            try p.annotate(notes, false);
         }
         if (!p.accept(.comma) and !p.is(.r_paren)) return p.fail("expected , or ) in parameters");
     }

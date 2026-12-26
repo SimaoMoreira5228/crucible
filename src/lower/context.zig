@@ -9,6 +9,10 @@ const types = @import("../sema/types.zig");
 
 pub const Error = error{ CompileFailed, OutOfMemory };
 
+pub const trap_overflow: u16 = 1;
+pub const trap_bounds: u16 = 2;
+pub const trap_null: u16 = 3;
+
 pub const Diagnostic = struct {
     line: u32 = 0,
     file: u16 = 0,
@@ -48,6 +52,7 @@ pub const Value = struct {
     type: types.Id,
     // NOTE: null only for an expression of type `void`.
     value: ?*c.ig_value = null,
+    bound: ?u64 = null,
 };
 
 pub const Place = struct {
@@ -130,6 +135,8 @@ pub const Context = struct {
     body_scratch: *std.heap.ArenaAllocator,
     validation_cache: ?*capsule.Cache = null,
     check_overflow: bool = false,
+    check_bounds: bool = false,
+    check_null: bool = false,
     tree: *const ast.Ast,
     tokens: []const Token,
     // NOTE: the variables holding the lengths of variable length arrays.

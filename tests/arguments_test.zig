@@ -155,12 +155,23 @@ test "checked overflow option is explicit and capability checked" {
         .failed => return error.UnexpectedParseFailure,
     };
     try std.testing.expect(checked.check_overflow);
+    try std.testing.expect(!checked.check_bounds);
+    try std.testing.expect(!checked.check_null);
+    const all = switch (try Arguments.parse(allocator, &.{ "-fcheck=overflow,bounds,null", "-c" })) {
+        .parsed => |value| value,
+        .failed => return error.UnexpectedParseFailure,
+    };
+    try std.testing.expect(all.check_overflow);
+    try std.testing.expect(all.check_bounds);
+    try std.testing.expect(all.check_null);
     const plain = switch (try Arguments.parse(allocator, &.{ "-fcheck=none", "-c" })) {
         .parsed => |value| value,
         .failed => return error.UnexpectedParseFailure,
     };
     try std.testing.expect(!plain.check_overflow);
-    for ([_][]const u8{ "-fcheck=bounds", "-fcheck=null", "-fcheck=overflow,bounds", "-fcheck=unknown" }) |option| {
+    try std.testing.expect(!plain.check_bounds);
+    try std.testing.expect(!plain.check_null);
+    for ([_][]const u8{ "-fcheck=unknown", "-fcheck=overflow,bad" }) |option| {
         const parsed = try Arguments.parse(allocator, &.{option});
         switch (parsed) {
             .parsed => return error.UnexpectedParseSuccess,

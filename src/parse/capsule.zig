@@ -42,6 +42,7 @@ pub const BucketKey = struct {
 pub const ValidationKey = struct {
     prefix: ast.PrefixHash,
     pack: u64,
+    flags: u8,
 };
 
 pub const Input = struct {
@@ -431,7 +432,7 @@ pub fn tokenSig(token: Token) TokenSig {
 }
 
 const store_magic = "IGSM";
-const store_version: u16 = 1;
+const store_version: u16 = 2;
 const StoreError = error{ CorruptStore, StoreTooLarge, OutOfMemory };
 
 fn storePath(gpa: std.mem.Allocator, directory: []const u8, key: BucketKey) ![]u8 {
@@ -478,6 +479,7 @@ fn putNote(list: *std.ArrayList(u8), gpa: std.mem.Allocator, saved: NoteSig) !vo
     try putU8(list, gpa, flags);
     try putU32(list, gpa, saved.note.alignment);
     try putU32(list, gpa, saved.note.mode);
+    try putU32(list, gpa, saved.note.bounds);
     if (saved.note.symbol) |symbol| {
         try putU8(list, gpa, 1);
         try putU32(list, gpa, symbol);
@@ -617,7 +619,7 @@ fn readNodes(reader: *Reader, arena: std.mem.Allocator) ![]const NodeSig {
 
 fn readNotes(reader: *Reader, arena: std.mem.Allocator) ![]const NoteSig {
     const count = try reader.readU32();
-    if (count > max_nodes or count > reader.remaining() / 14) return error.CorruptStore;
+    if (count > max_nodes or count > reader.remaining() / 18) return error.CorruptStore;
     const result = try arena.alloc(NoteSig, count);
     for (result) |*saved| {
         const node = try reader.readU32();
@@ -626,6 +628,7 @@ fn readNotes(reader: *Reader, arena: std.mem.Allocator) ![]const NoteSig {
             .packed_layout = flags & 1 != 0,
             .alignment = try reader.readU32(),
             .mode = @intCast(try reader.readU32()),
+            .bounds = try reader.readU32(),
             .unsupported = flags & 2 != 0,
             .weak = flags & 4 != 0,
             .transparent = flags & 8 != 0,

@@ -35,6 +35,8 @@ pub const Arguments = struct {
     pic: bool = false,
     debug: bool = false,
     check_overflow: bool = false,
+    check_bounds: bool = false,
+    check_null: bool = false,
     version: bool = false,
     verbose: bool = false,
     help: bool = false,
@@ -192,20 +194,31 @@ pub const Arguments = struct {
                 if (value.len == 0) {
                     return .{ .failed = .{ .option = argument, .reason = .invalid_value } };
                 }
-                var overflow = false;
                 var parts = std.mem.splitScalar(u8, value, ',');
                 while (parts.next()) |part| {
                     if (part.len == 0) {
                         return .{ .failed = .{ .option = argument, .reason = .invalid_value } };
                     }
-                    if (std.mem.eql(u8, part, "none")) continue;
+                    if (std.mem.eql(u8, part, "none")) {
+                        result.check_overflow = false;
+                        result.check_bounds = false;
+                        result.check_null = false;
+                        continue;
+                    }
                     if (std.mem.eql(u8, part, "overflow")) {
-                        overflow = true;
+                        result.check_overflow = true;
+                        continue;
+                    }
+                    if (std.mem.eql(u8, part, "bounds")) {
+                        result.check_bounds = true;
+                        continue;
+                    }
+                    if (std.mem.eql(u8, part, "null")) {
+                        result.check_null = true;
                         continue;
                     }
                     return .{ .failed = .{ .option = argument, .reason = .unsupported } };
                 }
-                result.check_overflow = overflow;
             } else if (std.mem.eql(u8, argument, "-fcheck")) {
                 return .{ .failed = .{ .option = argument, .reason = .missing_value } };
             } else if (std.mem.eql(u8, argument, "-c")) {

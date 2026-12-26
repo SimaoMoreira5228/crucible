@@ -480,17 +480,61 @@ pub const Parser = struct {
                 continue;
             }
             if (self.is(.l_bracket) and self.peek(1).is(.l_bracket)) {
-                var depth: u32 = 0;
-                while (self.at < self.tokens.len) {
-                    if (self.is(.l_bracket)) depth += 1;
-                    if (self.is(.r_bracket)) depth -= 1;
-                    self.at += 1;
-                    if (depth == 0) break;
-                }
+                try self.bracketAttributes();
                 continue;
             }
             return;
         }
+    }
+
+    fn bracketAttributes(self: *Parser) Error!void {
+        self.at += 2;
+        while (true) {
+            if (self.is(.r_bracket) and self.peek(1).is(.r_bracket)) {
+                self.at += 2;
+                return;
+            }
+            const first = self.peek(0);
+            if (first.kind == .identifier and std.mem.eql(u8, first.text, "ingot")) {
+                if (!self.peek(1).is(.colon_colon)) return self.fail("expected :: in ingot attribute");
+                const name = self.peek(2);
+                if (name.kind != .identifier) return self.fail("expected an ingot attribute name");
+                self.at += 3;
+                if (!std.mem.eql(u8, name.text, "bounds")) return self.fail("unsupported ingot attribute");
+                try self.expect(.l_paren, "expected ( after ingot::bounds");
+                const argument = self.peek(0);
+                if (argument.kind != .number) return self.fail("expected a positive integer in ingot::bounds");
+                const count = std.fmt.parseInt(u32, argument.text, 0) catch
+                    return self.fail("invalid ingot::bounds argument");
+                if (count == 0) return self.fail("ingot::bounds must be positive");
+                self.at += 1;
+                try self.expect(.r_paren, "expected ) after ingot::bounds argument");
+                try self.pending.append(self.arena, .{ .bounds = count });
+            } else {
+                try self.skipAttributeEntry();
+            }
+            if (self.accept(.comma)) continue;
+            if (self.is(.r_bracket) and self.peek(1).is(.r_bracket)) continue;
+            return self.fail("expected , or ]] in attribute list");
+        }
+    }
+
+    fn skipAttributeEntry(self: *Parser) Error!void {
+        var parentheses: u32 = 0;
+        while (self.at < self.tokens.len) {
+            if (self.is(.l_paren)) {
+                parentheses += 1;
+            } else if (self.is(.r_paren)) {
+                if (parentheses == 0) return self.fail("unbalanced attribute");
+                parentheses -= 1;
+            } else if (parentheses == 0 and self.is(.comma)) {
+                return;
+            } else if (parentheses == 0 and self.is(.r_bracket) and self.peek(1).is(.r_bracket)) {
+                return;
+            }
+            self.at += 1;
+        }
+        return self.fail("unterminated attribute");
     }
 
     // NOTE: attributes that would give a different program if ignored. The rest are hints.

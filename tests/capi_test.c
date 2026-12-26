@@ -164,12 +164,39 @@ int main(void) {
         return 32;
     }
     cr_result_destroy(&result);
-    options.flags = 8;
+    options.flags = 32;
     if (cr_compile(session, "checked.c", overflow_source, sizeof(overflow_source) - 1, &options, &result) !=
         CR_INVALID_ARGUMENT) {
         return 33;
     }
     options.flags = 0;
+
+    if ((cr_capabilities() & (CR_CAP_CHECK_BOUNDS | CR_CAP_CHECK_NULL)) !=
+        (CR_CAP_CHECK_BOUNDS | CR_CAP_CHECK_NULL)) {
+        return 34;
+    }
+    static const uint8_t bounds_source[] =
+        "long get([[ingot::bounds(2)]] int *p, int i) { return p[i] + *p; }\n";
+    options.emit = CR_EMIT_IR;
+    options.flags = CR_FLAG_CHECK_BOUNDS | CR_FLAG_CHECK_NULL;
+    if (cr_compile(session, "bounds.c", bounds_source, sizeof(bounds_source) - 1, &options, &result) !=
+            CR_OK ||
+        result.data == NULL || !has_text(result.data, result.data_len, "check.bounds") ||
+        !has_text(result.data, result.data_len, "check.null")) {
+        return 35;
+    }
+    cr_result_destroy(&result);
+    static const uint8_t missing_bounds_source[] = "long bad(int *p, int i) { return p[i]; }\n";
+    options.flags = CR_FLAG_CHECK_BOUNDS;
+    if (cr_compile(session, "missing_bounds.c", missing_bounds_source, sizeof(missing_bounds_source) - 1,
+            &options, &result) != CR_COMPILE_ERROR ||
+        result.diagnostic_message == NULL ||
+        !has_text(result.diagnostic_message, strlen(result.diagnostic_message), "bounds check requires")) {
+        return 36;
+    }
+    cr_result_destroy(&result);
+    options.flags = 0;
+    options.emit = CR_EMIT_OBJECT;
 
     cr_session_destroy(session);
     return 0;

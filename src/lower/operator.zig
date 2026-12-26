@@ -30,7 +30,7 @@ pub fn apply(ctx: *Context, node: u32, text: []const u8, left: Value, right: Val
     const builder = ctx.function.?.builder;
     // NOTE: signed overflow is undefined in C, which the optimizer may use.
     const wrap: u32 = if (signed) c.IG_FLAG_NSW else 0;
-    const overflow_trap: u16 = 1;
+    const overflow_trap: u16 = context.trap_overflow;
     const result = if (eql(u8, text, "<<"))
         c.ig_shl(builder, x, y, 0)
     else if (eql(u8, text, ">>"))

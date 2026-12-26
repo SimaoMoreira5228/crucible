@@ -95,7 +95,10 @@ fn validationKey(ctx: *Context, node: u32, pack: *?u64) ?capsule.ValidationKey {
     if (ctx.validation_cache == null) return null;
     const prefix = ctx.tree.prefix_hashes.get(node) orelse return null;
     if (pack.* == null) pack.* = packHash(ctx.packing);
-    return .{ .prefix = prefix, .pack = pack.*.? };
+    const flags: u8 = @intFromBool(ctx.check_overflow) |
+        (@as(u8, @intFromBool(ctx.check_bounds)) << 1) |
+        (@as(u8, @intFromBool(ctx.check_null)) << 2);
+    return .{ .prefix = prefix, .pack = pack.*.?, .flags = flags };
 }
 
 fn packHash(packing: []const @import("../pp/pack.zig").Change) u64 {
