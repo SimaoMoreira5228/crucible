@@ -24,6 +24,7 @@ pub const Kind = enum {
 pub const const_qualifier: u8 = 1;
 pub const volatile_qualifier: u8 = 2;
 pub const restrict_qualifier: u8 = 4;
+pub const secret_qualifier: u8 = 8;
 
 pub const Field = struct {
     // NOTE: null for an anonymous struct or union, whose members are looked up as if they were here.
@@ -250,6 +251,18 @@ pub const Table = struct {
         var value = self.get(id);
         value.bounds = count;
         return self.add(arena, value);
+    }
+
+    pub fn withSecret(self: *Table, arena: std.mem.Allocator, id: Id) !Id {
+        if (self.isSecret(id)) return id;
+        var value = self.get(id);
+        value.qualifiers |= secret_qualifier;
+        value.unqualified = self.plain(id);
+        return self.add(arena, value);
+    }
+
+    pub fn isSecret(self: *const Table, id: Id) bool {
+        return self.get(id).qualifiers & secret_qualifier != 0;
     }
 
     pub fn boundsOf(self: *const Table, id: Id) ?u64 {

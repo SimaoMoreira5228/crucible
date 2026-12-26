@@ -209,16 +209,34 @@ pub fn attributed(ctx: *Context, node: u32, kind: types.Id) Error!types.Id {
         if (found.kind != .record or !found.record.?.is_union) return ctx.fail(node, "only a union can be transparent");
         found.record.?.transparent = true;
     }
-    if (note.mode == 0) return result;
-    if (!ctx.types.isInteger(result)) return ctx.fail(node, "this mode is not supported yet");
-    const signed = ctx.types.get(result).signed;
-    result = switch (note.mode) {
-        8 => if (signed) types.signed_char else types.unsigned_char,
-        16 => if (signed) types.short_type else types.unsigned_short,
-        32 => if (signed) types.int_type else types.unsigned_int,
-        else => if (signed) types.long_type else types.unsigned_long,
-    };
-    return result;
+    if (note.mode != 0) {
+        if (!ctx.types.isInteger(result)) return ctx.fail(node, "this mode is not supported yet");
+        const signed = ctx.types.get(result).signed;
+        result = switch (note.mode) {
+            8 => if (signed) types.signed_char else types.unsigned_char,
+            16 => if (signed) types.short_type else types.unsigned_short,
+            32 => if (signed) types.int_type else types.unsigned_int,
+            else => if (signed) types.long_type else types.unsigned_long,
+        };
+    }
+    return applySecret(ctx, node, result, note);
+}
+
+pub fn applySecret(ctx: *Context, node: u32, kind: types.Id, note: ast.Note) Error!types.Id {
+    if (!note.secret) return kind;
+    const found = ctx.types.get(kind);
+    if (found.kind == .void or found.kind == .function or found.kind == .record) {
+        return ctx.fail(node, "ingot::secret applies only to scalar or array objects and parameters");
+    }
+    if (found.kind == .array) {
+        var current = found.child;
+        while (ctx.types.get(current).kind == .array) current = ctx.types.get(current).child;
+        const leaf = ctx.types.get(current).kind;
+        if (leaf == .void or leaf == .function or leaf == .record) {
+            return ctx.fail(node, "ingot::secret applies only to scalar or array objects and parameters");
+        }
+    }
+    return ctx.types.withSecret(ctx.arena, kind);
 }
 
 pub fn applyConvention(ctx: *Context, node: u32, kind: types.Id, note: ast.Note) Error!types.Id {
@@ -694,10 +712,15 @@ fn parameters(ctx: *Context, node: u32, result: types.Id) Error!Declared {
         const specified = try specifiers(ctx, inner);
         const declared = try declarator(ctx, inner[specified.count], specified.type);
         var kind = try applyConvention(ctx, part, declared.type, parameter_note);
+        kind = try applySecret(ctx, part, kind, parameter_note);
         const found = ctx.types.get(kind);
         if (found.kind == .void and declared.name == null) continue;
         const array_bound: ?u64 = if (found.kind == .array) found.count else null;
-        if (found.kind == .array) kind = try ctx.types.pointer(ctx.arena, found.child);
+        if (found.kind == .array) {
+            var element = found.child;
+            if (ctx.types.isSecret(kind)) element = try ctx.types.withSecret(ctx.arena, element);
+            kind = try ctx.types.pointer(ctx.arena, element);
+        }
         if (found.kind == .function) kind = try ctx.types.pointer(ctx.arena, kind);
         if (found.kind == .record and found.record.?.transparent and found.record.?.fields.len > 0) {
             kind = found.record.?.fields[0].type;
@@ -725,7 +748,9 @@ fn parameters(ctx: *Context, node: u32, result: types.Id) Error!Declared {
 
 pub fn typeName(ctx: *Context, node: u32) Error!types.Id {
     const parts = try ctx.children(node);
+    const note = try ctx.note(node);
+    if (note.secret) return ctx.fail(node, "ingot::secret applies only to declarations and parameters");
     const specified = try specifiers(ctx, parts);
     const kind = (try declarator(ctx, parts[specified.count], specified.type)).type;
-    return applyConvention(ctx, node, kind, try ctx.note(node));
+    return applyConvention(ctx, node, kind, note);
 }

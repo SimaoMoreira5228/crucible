@@ -107,6 +107,7 @@ pub const Note = struct {
     preserve_most: bool = false,
     // NOTE: the token of the name in `[[ingot::callconv(name)]]`.
     convention: ?u32 = null,
+    secret: bool = false,
 
     pub fn merge(self: *Note, other: Note) void {
         self.packed_layout = self.packed_layout or other.packed_layout;
@@ -121,6 +122,7 @@ pub const Note = struct {
         self.preserve_none = self.preserve_none or other.preserve_none;
         self.preserve_most = self.preserve_most or other.preserve_most;
         if (other.convention != null) self.convention = other.convention;
+        self.secret = self.secret or other.secret;
     }
 };
 

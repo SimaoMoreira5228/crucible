@@ -538,6 +538,10 @@ pub const Parser = struct {
                     self.at += 1;
                     try self.expect(.r_paren, "expected ) after ingot::callconv name");
                     try self.pushNote(.{ .convention = name_index });
+                } else if (std.mem.eql(u8, name.text, "secret") and
+                    std.mem.eql(u8, first.text, "ingot"))
+                {
+                    try self.pushNote(.{ .secret = true });
                 } else if (std.mem.eql(u8, first.text, "ingot")) {
                     return self.fail("unsupported ingot attribute");
                 }

@@ -48,7 +48,7 @@ fn item(p: *Parser) Error!void {
             => true,
             else => false,
         } else false;
-        if (p.is(.semicolon) or p.is(.l_brace) or statement_keyword) {
+        if (p.is(.semicolon) or p.is(.l_brace) or statement_keyword or !declaration.startsType(p, 0)) {
             p.at = before;
             p.pending.items.len = before_notes;
             return statement(p);

@@ -23,6 +23,7 @@ const Declarator = struct {
 };
 
 pub fn startsType(p: *Parser, ahead: u32) bool {
+    if (p.peek(ahead).is(.l_bracket) and p.peek(ahead + 1).is(.l_bracket)) return true;
     if (p.keyword(ahead)) |keyword| {
         return switch (keyword) {
             .auto, .char, .@"const", .double, .@"enum", .@"extern", .float, .@"inline", .int, .long => true,

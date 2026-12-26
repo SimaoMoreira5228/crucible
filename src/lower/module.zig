@@ -194,6 +194,7 @@ fn declare(ctx: *Context, node: u32) Error!Header {
     const id = declared.name orelse return ctx.fail(node, "a function without a name");
     const note = try ctx.note(node);
     var header_type = try declarations.applyConvention(ctx, node, declared.type, note);
+    header_type = try declarations.applySecret(ctx, node, header_type, note);
     if (ctx.types.get(header_type).kind != .function) return ctx.fail(node, "not a function");
     var written: []const types.Id = &.{};
     if (ctx.types.get(header_type).unprototyped and declared.parameters.len > 0) {
@@ -323,6 +324,10 @@ fn definition(ctx: *Context, node: u32) Error!void {
             const address = try ctx.check(node, c.ig_builder_use(function.builder, handle));
             try ctx.declare(parameter_id, .{ .type = kind, .storage = .{ .local = address } });
             continue;
+        }
+        if (ctx.types.isSecret(kind)) {
+            const raw = try ctx.check(node, c.ig_builder_use(function.builder, handle));
+            try ctx.succeed(node, c.ig_mark_secret(function.builder, raw));
         }
         if (wanted != kind) {
             const passed = try ctx.check(node, c.ig_builder_use(function.builder, handle));

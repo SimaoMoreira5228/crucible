@@ -13,6 +13,7 @@ const module = @import("lower/module.zig");
 const types = @import("sema/types.zig");
 const conventions_mod = @import("lower/callconv.zig");
 const semantic_capsule = @import("parse/capsule.zig");
+const ast = @import("parse/ast.zig");
 
 pub const Diagnostic = struct {
     // NOTE: empty when the problem is not at a place in a file.
@@ -370,7 +371,10 @@ fn prepare(
         .module = ig_module,
         .types = try types.Table.init(frontend),
     };
-    if (settings.debug) lowering.debug_files = try addFiles(frontend, lowering.module, path, pp.file_names.items);
+    const has_secret = treeHasSecret(&tree);
+    if (settings.debug or has_secret) {
+        lowering.debug_files = try addFiles(frontend, lowering.module, path, pp.file_names.items);
+    }
     try defineVaList(&lowering);
     if (try module.hasDeferred(&lowering)) {
         if (try validateDeferred(gpa, arena, &lowering)) |diagnostic| {
@@ -390,6 +394,29 @@ fn prepare(
     const verified = c.ig_module_verify(lowering.module);
     if (verified != c.IG_OK) {
         return .{ .failed = try internalDiagnostic(arena, "the lowered module does not verify", verified) };
+    }
+    if (has_secret) {
+        var ct_violation = std.mem.zeroes(c.ig_ct_violation);
+        const ct_status = c.ig_module_check_constant_time(lowering.module, &ct_violation);
+        if (ct_status == c.IG_ERROR_UNDEFINED_BEHAVIOR) {
+            const file: []const u8 = if (ct_violation.file != null and ct_violation.file_len > 0)
+                ct_violation.file[0..ct_violation.file_len]
+            else
+                path;
+            const rule = if (ct_violation.rule != null) std.mem.span(ct_violation.rule) else "secret value misuse";
+            const function: []const u8 = if (ct_violation.function != null and ct_violation.function_len > 0)
+                ct_violation.function[0..ct_violation.function_len]
+            else
+                "";
+            const message = if (function.len > 0)
+                try std.fmt.allocPrint(arena, "constant-time check failed in {s}: {s}", .{ function, rule })
+            else
+                try std.fmt.allocPrint(arena, "constant-time check failed: {s}", .{rule});
+            return .{ .failed = try makeDiagnostic(arena, file, ct_violation.line, message) };
+        }
+        if (ct_status != c.IG_OK) {
+            return .{ .failed = try internalDiagnostic(arena, "constant-time check failed", ct_status) };
+        }
     }
 
     frontend_state.deinit();
@@ -545,6 +572,14 @@ fn validateDeferred(
 }
 
 // NOTE: the file being compiled goes first, as debuggers name the unit after it.
+fn treeHasSecret(tree: *const ast.Ast) bool {
+    var notes = tree.notes.valueIterator();
+    while (notes.next()) |note| {
+        if (note.secret) return true;
+    }
+    return false;
+}
+
 fn addFiles(arena: std.mem.Allocator, target: *c.ig_module, path: []const u8, names: []const []const u8) ![]const u32 {
     var main: u32 = 0;
     if (c.ig_module_add_file(target, try arena.dupeSentinel(u8, path, 0), &main) != c.IG_OK) return error.OutOfMemory;

@@ -432,7 +432,7 @@ pub fn tokenSig(token: Token) TokenSig {
 }
 
 const store_magic = "IGSM";
-const store_version: u16 = 4;
+const store_version: u16 = 5;
 const StoreError = error{ CorruptStore, StoreTooLarge, OutOfMemory };
 
 fn storePath(gpa: std.mem.Allocator, directory: []const u8, key: BucketKey) ![]u8 {
@@ -495,6 +495,7 @@ fn putNote(list: *std.ArrayList(u8), gpa: std.mem.Allocator, saved: NoteSig) !vo
     } else {
         try putU8(list, gpa, 0);
     }
+    try putU8(list, gpa, @intFromBool(saved.note.secret));
 }
 
 fn putAction(list: *std.ArrayList(u8), gpa: std.mem.Allocator, action: ScopeAction) !void {
@@ -648,6 +649,7 @@ fn readNotes(reader: *Reader, arena: std.mem.Allocator) ![]const NoteSig {
         };
         if (try reader.flag()) note.symbol = try reader.readU32();
         if (try reader.flag()) note.convention = try reader.readU32();
+        note.secret = try reader.flag();
         saved.* = .{ .node = node, .note = note };
     }
     return result;

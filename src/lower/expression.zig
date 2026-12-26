@@ -40,8 +40,13 @@ pub fn condition(ctx: *Context, node: u32) Error!*c.ig_value {
 }
 
 pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
-    if (place.bits != null) return bitfield.read(ctx, node, place);
     const b = builder(ctx);
+    const secret = ctx.types.isSecret(place.type);
+    if (place.bits != null) {
+        const result = try bitfield.read(ctx, node, place);
+        if (secret) if (result.value) |raw| try ctx.succeed(node, c.ig_mark_secret(b, raw));
+        return result;
+    }
     const found = ctx.types.get(place.type);
     const plain = ctx.types.plain(place.type);
     const flags: u32 = if (ctx.types.isVolatile(place.type)) c.IG_FLAG_VOLATILE else 0;
@@ -49,12 +54,13 @@ pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
         .variable => |variable| {
             const value = c.ig_builder_use(b, variable) orelse
                 return ctx.fail(node, "variable is used before it is written");
+            if (secret) try ctx.succeed(node, c.ig_mark_secret(b, value));
             return .{ .type = plain, .value = value, .bound = ctx.types.boundsOf(place.type) };
         },
         .address => |address| {
             // NOTE: arrays and functions turn into pointers where a value is wanted.
             if (found.kind == .array) {
-                const qualifiers = found.qualifiers & (types.const_qualifier | types.volatile_qualifier);
+                const qualifiers = found.qualifiers & (types.const_qualifier | types.volatile_qualifier | types.secret_qualifier);
                 const child = try inheritQualifiers(ctx, found.child, qualifiers);
                 return .{
                     .type = try ctx.types.pointer(ctx.arena, child),
@@ -64,11 +70,17 @@ pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
             }
             if (found.kind == .function) return .{ .type = try ctx.types.pointer(ctx.arena, place.type), .value = address };
             if (found.kind == .record) return .{ .type = place.type, .value = address };
-            if (found.atomic != null) return atomic.load(ctx, node, address, plain, c.IG_ORDERING_SEQ_CST);
+            if (found.atomic != null) {
+                const result = try atomic.load(ctx, node, address, plain, c.IG_ORDERING_SEQ_CST);
+                if (secret) if (result.value) |raw| try ctx.succeed(node, c.ig_mark_secret(b, raw));
+                return result;
+            }
             const ty = try ctx.irType(node, plain);
+            const loaded = try ctx.check(node, c.ig_load(b, ty, address, 0, flags));
+            if (secret) try ctx.succeed(node, c.ig_mark_secret(b, loaded));
             return .{
                 .type = plain,
-                .value = try ctx.check(node, c.ig_load(b, ty, address, 0, flags)),
+                .value = loaded,
                 .bound = ctx.types.boundsOf(place.type),
             };
         },
@@ -210,7 +222,7 @@ fn member(ctx: *Context, node: u32) Error!Place {
     const name = ctx.token(parts[1]).id;
     const field = record.find(ctx, found.record.?, name) orelse return ctx.fail(node, "no such member");
     const address = try offset(ctx, node, base.value.?, field.offset);
-    const qualifiers = found.qualifiers & (types.const_qualifier | types.volatile_qualifier);
+    const qualifiers = found.qualifiers & (types.const_qualifier | types.volatile_qualifier | types.secret_qualifier);
     const kind = try inheritQualifiers(ctx, field.type, qualifiers);
     return .{ .type = kind, .bits = field.bits, .target = .{ .address = address } };
 }

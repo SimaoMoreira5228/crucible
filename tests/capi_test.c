@@ -272,6 +272,33 @@ int main(void) {
     cr_result_destroy(&result);
     options.emit = CR_EMIT_OBJECT;
 
+    if ((cr_capabilities() & CR_CAP_SECRET) == 0) return 45;
+    static const uint8_t secret_source[] =
+        "[[ingot::secret]] long key[2];\n"
+        "long get(long i) { return key[i] + 1; }\n";
+    options.emit = CR_EMIT_IR;
+    if (cr_compile(session, "secret.c", secret_source, sizeof(secret_source) - 1, &options, &result) !=
+            CR_OK ||
+        result.data == NULL || !has_text(result.data, result.data_len, "secret load.i64")) {
+        return 46;
+    }
+    cr_result_destroy(&result);
+    static const uint8_t leak_source[] =
+        "long bad([[ingot::secret]] long k) {\n"
+        "  if (k) return 1;\n"
+        "  return 0;\n"
+        "}\n";
+    if (cr_compile(session, "leak.c", leak_source, sizeof(leak_source) - 1, &options, &result) !=
+            CR_COMPILE_ERROR ||
+        result.diagnostic_message == NULL ||
+        !has_text(result.diagnostic_message, strlen(result.diagnostic_message),
+            "constant-time check failed") ||
+        result.diagnostic_line != 2) {
+        return 47;
+    }
+    cr_result_destroy(&result);
+    options.emit = CR_EMIT_OBJECT;
+
     cr_session_destroy(session);
     return 0;
 }
