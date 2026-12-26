@@ -63,6 +63,7 @@ pub const capability = struct {
     pub const snapshot: u32 = 1024;
     pub const jit: u32 = 2048;
     pub const runtime_hooks: u32 = 4096;
+    pub const integrated_image: u32 = 8192;
 };
 
 pub fn capabilities() u32 {
@@ -78,5 +79,7 @@ pub fn capabilities() u32 {
         capability.cancel |
         capability.snapshot |
         capability.jit |
-        capability.runtime_hooks;
+        capability.runtime_hooks |
+        capability.integrated_image;
 }
+pub const image = @import("link/image.zig");

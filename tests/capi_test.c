@@ -67,7 +67,10 @@ int main(void) {
 
     options.include_dirs = NULL;
     options.include_dir_count = 0;
-    if ((cr_capabilities() & CR_CAP_JIT) == 0) return 90;
+    if ((cr_capabilities() & (CR_CAP_JIT | CR_CAP_INTEGRATED_IMAGE)) !=
+        (CR_CAP_JIT | CR_CAP_INTEGRATED_IMAGE)) {
+        return 90;
+    }
     static const uint8_t jit_source[] =
         "int add(int a, int b) { return a + b; }\n"
         "int answer(void) { return 42; }\n";
