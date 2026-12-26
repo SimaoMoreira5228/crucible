@@ -108,6 +108,9 @@ pub const Note = struct {
     // NOTE: the token of the name in `[[ingot::callconv(name)]]`.
     convention: ?u32 = null,
     secret: bool = false,
+    // NOTE: the token of the strategy name in `[[ingot::gc(name)]]`.
+    gc: ?u32 = null,
+    gc_ref: bool = false,
 
     pub fn merge(self: *Note, other: Note) void {
         self.packed_layout = self.packed_layout or other.packed_layout;
@@ -123,6 +126,8 @@ pub const Note = struct {
         self.preserve_most = self.preserve_most or other.preserve_most;
         if (other.convention != null) self.convention = other.convention;
         self.secret = self.secret or other.secret;
+        if (other.gc != null) self.gc = other.gc;
+        self.gc_ref = self.gc_ref or other.gc_ref;
     }
 };
 
@@ -206,6 +211,7 @@ pub const Ast = struct {
             var note = recipe.note;
             if (note.symbol) |offset| note.symbol = lazy.token_base + offset;
             if (note.convention) |offset| note.convention = lazy.token_base + offset;
+            if (note.gc) |offset| note.gc = lazy.token_base + offset;
             try tree.notes.put(arena, recipe.node, note);
         }
         return .{ .tree = tree, .body = @intCast(lazy.recipe.nodes.len - 1) };

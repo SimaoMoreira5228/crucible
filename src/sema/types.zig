@@ -72,6 +72,8 @@ pub const Type = struct {
     // NOTE: what an `aligned` typedef asks for.
     over_aligned: u32 = 0,
     bounds: ?u64 = null,
+    // NOTE: a pointer represented as an INGOT `ref` with collector stack maps.
+    gc_ref: bool = false,
     variadic: bool = false,
     // NOTE: a function declared with `()`, whose calls are not checked.
     unprototyped: bool = false,
@@ -209,7 +211,7 @@ pub const Table = struct {
             else
                 self.unqualifiedId(a) == self.unqualifiedId(b),
             .record => x.record == y.record,
-            .pointer => self.same(x.child, y.child),
+            .pointer => x.gc_ref == y.gc_ref and self.same(x.child, y.child),
             // NOTE: an array of unknown length is compatible with any length.
             .array => (x.count == null or y.count == null or x.count.? == y.count.?) and self.same(x.child, y.child),
             .function => {
@@ -263,6 +265,29 @@ pub const Table = struct {
 
     pub fn isSecret(self: *const Table, id: Id) bool {
         return self.get(id).qualifiers & secret_qualifier != 0;
+    }
+
+    pub fn withGcRef(self: *Table, arena: std.mem.Allocator, id: Id) !Id {
+        var value = self.get(id);
+        if (value.kind == .pointer) {
+            if (value.gc_ref) return id;
+            value.gc_ref = true;
+            return self.add(arena, value);
+        }
+        if (value.kind == .array) {
+            value.child = try self.withGcRef(arena, value.child);
+            return self.add(arena, value);
+        }
+        return error.InvalidGcRef;
+    }
+
+    pub fn hasGcRef(self: *const Table, id: Id) bool {
+        const value = self.get(id);
+        return switch (value.kind) {
+            .pointer => value.gc_ref,
+            .array => self.hasGcRef(value.child),
+            else => false,
+        };
     }
 
     pub fn boundsOf(self: *const Table, id: Id) ?u64 {

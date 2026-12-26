@@ -144,7 +144,12 @@ fn pointerOperator(ctx: *Context, node: u32, text: []const u8, left: Value, righ
         const zero = try expression.integer(ctx, node, types.long_type, 0);
         amount = try ctx.check(node, c.ig_sub(builder, zero.value, amount, 0));
     }
-    return .{ .type = pointer.type, .value = try ctx.check(node, c.ig_ptradd(builder, pointer.value, amount, 0)) };
+    const pointer_type = ctx.types.get(pointer.type);
+    const result = if (pointer_type.gc_ref)
+        c.ig_ref_derive(builder, pointer.value, amount)
+    else
+        c.ig_ptradd(builder, pointer.value, amount, 0);
+    return .{ .type = pointer.type, .value = try ctx.check(node, result) };
 }
 
 pub fn binary(ctx: *Context, node: u32) Error!Value {

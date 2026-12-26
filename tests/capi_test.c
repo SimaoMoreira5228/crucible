@@ -299,6 +299,45 @@ int main(void) {
     cr_result_destroy(&result);
     options.emit = CR_EMIT_OBJECT;
 
+    if ((cr_capabilities() & CR_CAP_GC) == 0) return 48;
+    static const uint8_t gc_source[] =
+        "#pragma ingot gc_strategy toy poll(toy_poll)\n"
+        "typedef struct node node;\n"
+        "struct node { long value; };\n"
+        "[[ingot::gc_ref]] node *id([[ingot::gc_ref]] node *p) { return p; }\n"
+        "long sink([[ingot::gc_ref]] node *p, long x);\n"
+        "long caller([[ingot::gc_ref]] node *p) {\n"
+        "    long v = p->value;\n"
+        "    return sink(p, v) + p->value;\n"
+        "}\n";
+    options.emit = CR_EMIT_IR;
+    if (cr_compile(session, "gc.c", gc_source, sizeof(gc_source) - 1, &options, &result) != CR_OK ||
+        result.data == NULL || !has_text(result.data, result.data_len, "gc \"toy\"") ||
+        !has_text(result.data, result.data_len, ": ref")) {
+        return 49;
+    }
+    cr_result_destroy(&result);
+    options.emit = CR_EMIT_OBJECT;
+    if (cr_compile(session, "gc.c", gc_source, sizeof(gc_source) - 1, &options, &result) != CR_OK ||
+        result.data == NULL || result.data_len == 0 ||
+        !has_text(result.data, result.data_len, "ingot_stackmaps")) {
+        return 50;
+    }
+    cr_result_destroy(&result);
+    static const uint8_t bad_gc_source[] =
+        "#pragma ingot gc_strategy toy\n"
+        "[[ingot::gc_ref]] long value;\n";
+    options.emit = CR_EMIT_IR;
+    if (cr_compile(session, "bad_gc.c", bad_gc_source, sizeof(bad_gc_source) - 1, &options, &result) !=
+            CR_COMPILE_ERROR ||
+        result.diagnostic_message == NULL ||
+        !has_text(result.diagnostic_message, strlen(result.diagnostic_message),
+            "ingot::gc_ref applies only to pointer objects")) {
+        return 51;
+    }
+    cr_result_destroy(&result);
+    options.emit = CR_EMIT_OBJECT;
+
     cr_session_destroy(session);
     return 0;
 }

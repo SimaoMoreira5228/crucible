@@ -12,6 +12,7 @@ const context = @import("lower/context.zig");
 const module = @import("lower/module.zig");
 const types = @import("sema/types.zig");
 const conventions_mod = @import("lower/callconv.zig");
+const gc_mod = @import("lower/gc.zig");
 const semantic_capsule = @import("parse/capsule.zig");
 const ast = @import("parse/ast.zig");
 
@@ -327,6 +328,19 @@ fn prepare(
         const name = if (bad.file < pp.file_names.items.len) pp.file_names.items[bad.file] else "";
         return .{ .failed = try makeDiagnostic(arena, name, bad.line, bad.message) };
     }
+    var gc_strategies: std.ArrayList(gc_mod.Strategy) = .empty;
+    if (try gc_mod.parsePragmas(frontend, pp.pragmas.items, &gc_strategies)) |bad| {
+        const name = if (bad.file < pp.file_names.items.len) pp.file_names.items[bad.file] else "";
+        return .{ .failed = try makeDiagnostic(arena, name, bad.line, bad.message) };
+    }
+    for (pp.pragmas.items) |pragma| {
+        const pragma_tokens = pragma.tokens;
+        if (pragma_tokens.len == 0 or !std.mem.eql(u8, pragma_tokens[0].text, "ingot")) continue;
+        if (pragma_tokens.len >= 2 and (std.mem.eql(u8, pragma_tokens[1].text, "callconv") or
+            std.mem.eql(u8, pragma_tokens[1].text, "gc_strategy"))) continue;
+        const name = if (pragma_tokens[0].file < pp.file_names.items.len) pp.file_names.items[pragma_tokens[0].file] else "";
+        return .{ .failed = try makeDiagnostic(arena, name, pragma_tokens[0].line, "unsupported ingot pragma") };
+    }
     var parser = try Parser.init(gpa, frontend, &pp.identifiers, tokens.items);
     parser.capsule_cache = settings.semantic_cache;
     if (settings.semantic_cache != null) {
@@ -354,6 +368,10 @@ fn prepare(
         const name = if (bad.file < pp.file_names.items.len) pp.file_names.items[bad.file] else "";
         return .{ .failed = try makeDiagnostic(arena, name, bad.line, bad.message) };
     }
+    if (try gc_mod.registerModule(frontend, ig_module, gc_strategies.items)) |bad| {
+        const name = if (bad.file < pp.file_names.items.len) pp.file_names.items[bad.file] else "";
+        return .{ .failed = try makeDiagnostic(arena, name, bad.line, bad.message) };
+    }
     var lowering = context.Context{
         .gpa = gpa,
         .arena = frontend,
@@ -366,6 +384,7 @@ fn prepare(
         .tokens = tokens.items,
         .packing = packing.items,
         .conventions = conventions.items,
+        .gc_strategies = gc_strategies.items,
         .names = &pp.identifiers,
         .context = ig,
         .module = ig_module,
@@ -554,6 +573,7 @@ fn validateDeferred(
         .tokens = input.tokens,
         .packing = input.packing,
         .conventions = input.conventions,
+        .gc_strategies = input.gc_strategies,
         .names = input.names,
         .context = ig,
         .module = c.ig_module_new(ig, "validation") orelse return error.OutOfMemory,

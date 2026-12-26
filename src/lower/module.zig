@@ -195,6 +195,7 @@ fn declare(ctx: *Context, node: u32) Error!Header {
     const note = try ctx.note(node);
     var header_type = try declarations.applyConvention(ctx, node, declared.type, note);
     header_type = try declarations.applySecret(ctx, node, header_type, note);
+    header_type = try declarations.applyGcRef(ctx, node, header_type, note);
     if (ctx.types.get(header_type).kind != .function) return ctx.fail(node, "not a function");
     var written: []const types.Id = &.{};
     if (ctx.types.get(header_type).unprototyped and declared.parameters.len > 0) {
@@ -254,7 +255,8 @@ fn definition(ctx: *Context, node: u32) Error!void {
     for (signature.parameters, parameters) |kind, *parameter| {
         parameter.* = try ctx.irType(node, kind);
     }
-    const name = ctx.symbols.get(header.id).?.storage.function;
+    const declared_symbol = ctx.symbols.get(header.id).?;
+    const name = declared_symbol.storage.function;
     const result = try ctx.irType(node, signature.child);
     const emitted = if (signature.convention == .custom)
         try ctx.check(node, c.ig_func_new_custom(
@@ -301,13 +303,18 @@ fn definition(ctx: *Context, node: u32) Error!void {
 
     var function = context.Function{
         .builder = try ctx.check(node, c.ig_builder_new(emitted)),
+        .emitted = emitted,
         .name = ctx.names.name(header.id),
         .result = signature.child,
         .convention = signature.convention,
         .convention_name = signature.convention_name,
+        .gc_explicit = declared_symbol.gc_strategy,
     };
     ctx.function = &function;
     defer ctx.function = null;
+    if (function.gc_explicit != null or signatureUsesGcRef(ctx, signature)) {
+        try ctx.ensureGcStrategy(node);
+    }
     ctx.locate(node);
     function.current = c.ig_builder_current(function.builder);
     function.entry = function.current;
@@ -350,6 +357,14 @@ fn definition(ctx: *Context, node: u32) Error!void {
     try lowerBody(ctx, body_tree, body);
     try finish(ctx, node, start);
     try ctx.leaveScope(scope);
+}
+
+fn signatureUsesGcRef(ctx: *const Context, signature: types.Type) bool {
+    if (ctx.types.hasGcRef(signature.child)) return true;
+    for (signature.parameters) |parameter| {
+        if (ctx.types.hasGcRef(parameter)) return true;
+    }
+    return false;
 }
 
 fn findBodyAddressed(

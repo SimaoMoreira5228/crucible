@@ -54,6 +54,7 @@ pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
         .variable => |variable| {
             const value = c.ig_builder_use(b, variable) orelse
                 return ctx.fail(node, "variable is used before it is written");
+            if (found.kind == .pointer and found.gc_ref) try ctx.ensureGcStrategy(node);
             if (secret) try ctx.succeed(node, c.ig_mark_secret(b, value));
             return .{ .type = plain, .value = value, .bound = ctx.types.boundsOf(place.type) };
         },
@@ -76,7 +77,16 @@ pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
                 return result;
             }
             const ty = try ctx.irType(node, plain);
-            const loaded = try ctx.check(node, c.ig_load(b, ty, address, 0, flags));
+            var loaded: *c.ig_value = undefined;
+            if (found.kind == .pointer and found.gc_ref) {
+                const strategy = ctx.function.?.gc_strategy;
+                loaded = if (strategy != null and strategy.?.load != null)
+                    try ctx.check(node, c.ig_gc_load_ref(b, address))
+                else
+                    try ctx.check(node, c.ig_load(b, ty, address, 0, flags));
+            } else {
+                loaded = try ctx.check(node, c.ig_load(b, ty, address, 0, flags));
+            }
             if (secret) try ctx.succeed(node, c.ig_mark_secret(b, loaded));
             return .{
                 .type = plain,
@@ -103,12 +113,19 @@ fn store(ctx: *Context, node: u32, place: Place, value: Value, initializing: boo
     const converted = try convert(ctx, node, value, ctx.types.plain(place.type));
     const b = builder(ctx);
     const flags: u32 = if (ctx.types.isVolatile(place.type)) c.IG_FLAG_VOLATILE else 0;
+    const found = ctx.types.get(place.type);
+    const gc_ref = found.kind == .pointer and found.gc_ref;
+    if (gc_ref) try ctx.ensureGcStrategy(node);
     switch (place.target) {
         .variable => |variable| try ctx.succeed(node, c.ig_builder_def(b, variable, converted.value)),
         .address => |address| if (ctx.isRecord(place.type)) {
             try copy(ctx, node, address, converted.value.?, ctx.types.size(place.type).?);
         } else if (ctx.types.get(place.type).atomic != null) {
             try atomic.store(ctx, node, address, converted, c.IG_ORDERING_SEQ_CST);
+        } else if (gc_ref and ctx.function.?.gc_strategy != null and
+            ctx.function.?.gc_strategy.?.store != null)
+        {
+            _ = try ctx.check(node, c.ig_gc_store_ref(b, address, converted.value.?));
         } else {
             _ = try ctx.check(node, c.ig_store(b, address, converted.value, 0, flags));
         },

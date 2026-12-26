@@ -40,7 +40,15 @@ pub fn convert(ctx: *Context, node: u32, from: Value, to: types.Id) Error!Value 
         return .{ .type = to, .value = try ctx.check(node, result) };
     }
     if (source.kind == .pointer or target.kind == .pointer) {
-        if (source.kind == .pointer and target.kind == .pointer) return .{ .type = to, .value = value };
+        if (source.kind == .pointer and target.kind == .pointer) {
+            if (source.gc_ref == target.gc_ref) return .{ .type = to, .value = value };
+            if (ctx.function != null) try ctx.ensureGcStrategy(node);
+            const converted = try ctx.irType(node, to);
+            return .{ .type = to, .value = try ctx.check(node, c.ig_bitcast(b, value, converted)) };
+        }
+        if (source.kind == .pointer and source.gc_ref and ctx.function != null) {
+            try ctx.ensureGcStrategy(node);
+        }
         // NOTE: pointers and integers meet at 64 bits.
         var wide = value;
         if (source.kind != .pointer and source.bits < 64) {

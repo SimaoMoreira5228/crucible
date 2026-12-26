@@ -236,10 +236,8 @@ pub fn parsePragmas(
 ) error{OutOfMemory}!?Diagnostic {
     for (pragmas) |pragma| {
         const tokens = pragma.tokens;
-        if (tokens.len == 0 or !std.mem.eql(u8, tokens[0].text, "ingot")) continue;
-        if (tokens.len < 2 or !std.mem.eql(u8, tokens[1].text, "callconv")) {
-            return .{ .file = tokens[0].file, .line = tokens[0].line, .message = "unsupported ingot pragma" };
-        }
+        if (tokens.len < 2 or !std.mem.eql(u8, tokens[0].text, "ingot") or
+            !std.mem.eql(u8, tokens[1].text, "callconv")) continue;
         var parser = Parser{ .arena = arena, .tokens = tokens, .at = 2 };
         const definition = parser.parse() catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,

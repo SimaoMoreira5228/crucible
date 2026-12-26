@@ -7,6 +7,7 @@ const ast = @import("../parse/ast.zig");
 const capsule = @import("../parse/capsule.zig");
 const types = @import("../sema/types.zig");
 const conventions_mod = @import("callconv.zig");
+const gc_mod = @import("gc.zig");
 
 pub const Error = error{ CompileFailed, OutOfMemory };
 
@@ -39,6 +40,7 @@ pub const Global = struct {
 pub const Symbol = struct {
     type: types.Id,
     storage: Storage,
+    gc_strategy: ?[]const u8 = null,
 };
 
 const Shadowed = struct {
@@ -97,10 +99,14 @@ pub const Dispatch = struct {
 
 pub const Function = struct {
     builder: *c.ig_builder,
+    emitted: ?*c.ig_func = null,
     name: []const u8,
     result: types.Id,
     convention: types.CallingConvention = .c,
     convention_name: ?[]const u8 = null,
+    gc_strategy: ?*const gc_mod.Strategy = null,
+    gc_explicit: ?[]const u8 = null,
+    uses_ref: bool = false,
     // NOTE: sealed only at the end, when every predecessor is known.
     blocks: std.ArrayList(*c.ig_block) = .empty,
     labels: std.AutoHashMapUnmanaged(Id, *c.ig_block) = .empty,
@@ -152,6 +158,7 @@ pub const Context = struct {
     packing: []const @import("../pp/pack.zig").Change = &.{},
     // NOTE: the frontend-defined calling conventions declared by `#pragma ingot callconv`.
     conventions: []const conventions_mod.Definition = &.{},
+    gc_strategies: []const gc_mod.Strategy = &.{},
     names: *const Identifiers,
     context: *c.ig_context,
     module: *c.ig_module,
@@ -190,6 +197,28 @@ pub const Context = struct {
 
     pub fn token(self: *const Context, node: u32) Token {
         return self.tokens[self.tree.nodes.items(.token)[node]];
+    }
+
+    pub fn ensureGcStrategy(self: *Context, node: u32) Error!void {
+        const function = self.function orelse return;
+        if (function.gc_strategy != null) return;
+        const name = function.gc_explicit orelse blk: {
+            if (self.gc_strategies.len == 0) {
+                return self.fail(node, "ingot::gc_ref requires a declared GC strategy");
+            }
+            if (self.gc_strategies.len > 1) {
+                return self.fail(node, "ingot::gc_ref requires ingot::gc(name) when several GC strategies are declared");
+            }
+            break :blk self.gc_strategies[0].name;
+        };
+        const strategy = gc_mod.find(self.gc_strategies, name) orelse {
+            return self.fail(node, try std.fmt.allocPrint(self.arena, "GC strategy {s} is not declared", .{name}));
+        };
+        function.gc_strategy = strategy;
+        if (function.emitted) |emitted| {
+            const owned = try self.arena.dupeSentinel(u8, strategy.name, 0);
+            try self.succeed(node, c.ig_func_set_gc_strategy(emitted, owned.ptr));
+        }
     }
 
     // NOTE: what `#pragma pack` asks for where `node` is written.
@@ -297,7 +326,14 @@ pub const Context = struct {
                 return self.fail(node, "long double is not supported yet")
             else
                 c.ig_type_float(self.context, value.bits),
-            .pointer, .function, .array, .record => c.ig_type_ptr(self.context),
+            .pointer => if (value.gc_ref) blk: {
+                if (self.function) |function| {
+                    function.uses_ref = true;
+                    try self.ensureGcStrategy(node);
+                }
+                break :blk c.ig_type_ref(self.context);
+            } else c.ig_type_ptr(self.context),
+            .function, .array, .record => c.ig_type_ptr(self.context),
         };
         return result orelse self.fail(node, "out of types");
     }

@@ -265,6 +265,7 @@ pub const Parser = struct {
             var note = saved.note;
             if (note.symbol) |offset| note.symbol = start_token + offset;
             if (note.convention) |offset| note.convention = start_token + offset;
+            if (note.gc) |offset| note.gc = start_token + offset;
             const node_index: u32 = @intCast(start_node + saved.node);
             try self.tree.notes.put(self.arena, node_index, note);
         }
@@ -367,6 +368,10 @@ pub const Parser = struct {
             if (note.convention) |name_index| {
                 if (name_index < start_token or name_index >= end_token) return;
                 note.convention = name_index - start_token;
+            }
+            if (note.gc) |name_index| {
+                if (name_index < start_token or name_index >= end_token) return;
+                note.gc = name_index - start_token;
             }
             if (split_body and index >= body_start and index < root_index) {
                 try body_notes.append(scratch, .{ .node = @intCast(index - body_start), .note = note });
@@ -542,6 +547,28 @@ pub const Parser = struct {
                     std.mem.eql(u8, first.text, "ingot"))
                 {
                     try self.pushNote(.{ .secret = true });
+                } else if ((std.mem.eql(u8, name.text, "gc") or
+                    std.mem.eql(u8, name.text, "gc_strategy")) and std.mem.eql(u8, first.text, "ingot"))
+                {
+                    try self.expect(.l_paren, "expected ( after ingot::gc");
+                    const argument = self.peek(0);
+                    const gc_index: u32 = @intCast(self.at);
+                    if (argument.kind == .identifier) {
+                        self.at += 1;
+                    } else if (argument.kind == .string and argument.text.len >= 2) {
+                        if (argument.text[1 .. argument.text.len - 1].len == 0) {
+                            return self.fail("expected a GC strategy name in ingot::gc");
+                        }
+                        self.at += 1;
+                    } else {
+                        return self.fail("expected a GC strategy name in ingot::gc");
+                    }
+                    try self.expect(.r_paren, "expected ) after ingot::gc name");
+                    try self.pushNote(.{ .gc = gc_index });
+                } else if (std.mem.eql(u8, name.text, "gc_ref") and
+                    std.mem.eql(u8, first.text, "ingot"))
+                {
+                    try self.pushNote(.{ .gc_ref = true });
                 } else if (std.mem.eql(u8, first.text, "ingot")) {
                     return self.fail("unsupported ingot attribute");
                 }
@@ -640,7 +667,26 @@ pub const Parser = struct {
         return null;
     }
 
+    fn gcName(self: *const Parser, note: ast.Note) ?[]const u8 {
+        if (note.gc) |index| {
+            if (index >= self.tokens.len) return null;
+            const text = self.tokens[index].text;
+            if (text.len >= 2 and text[0] == '"') return text[1 .. text.len - 1];
+            return text;
+        }
+        return null;
+    }
+
     fn pushNote(self: *Parser, note: ast.Note) Error!void {
+        if (self.gcName(note)) |wanted| {
+            for (self.pending.items) |existing| {
+                if (self.gcName(existing)) |previous| {
+                    if (!std.mem.eql(u8, previous, wanted)) {
+                        return self.fail("conflicting GC strategies");
+                    }
+                }
+            }
+        }
         if (self.conventionName(note)) |wanted| {
             for (self.pending.items) |existing| {
                 if (self.conventionName(existing)) |previous| {

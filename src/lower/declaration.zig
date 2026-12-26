@@ -8,7 +8,15 @@ const variable_array = @import("variable_array.zig");
 const record = @import("record.zig");
 const expression = @import("expression.zig");
 const Id = @import("../lex/identifiers.zig").Id;
-const conventions_mod = @import("callconv.zig");
+const attributes = @import("attributes.zig");
+
+pub const applyConvention = attributes.applyConvention;
+pub const applySecret = attributes.applySecret;
+pub const applyGcRef = attributes.applyGcRef;
+pub const validateConventionType = attributes.validateConventionType;
+pub const irConvention = attributes.irConvention;
+pub const customConventionName = attributes.customConventionName;
+const gcName = attributes.gcName;
 
 const Context = context.Context;
 const Error = context.Error;
@@ -203,6 +211,9 @@ pub fn attributed(ctx: *Context, node: u32, kind: types.Id) Error!types.Id {
     const note = try ctx.note(node);
     if (note.bounds != 0) return ctx.fail(node, "ingot::bounds applies only to parameters");
     if (note.tail) return ctx.fail(node, "musttail applies only to return statements");
+    if (note.gc != null and ctx.types.get(kind).kind != .function) {
+        return ctx.fail(node, "ingot::gc applies only to functions");
+    }
     var result = try applyConvention(ctx, node, kind, note);
     if (note.transparent) {
         const found = ctx.types.get(result);
@@ -219,280 +230,8 @@ pub fn attributed(ctx: *Context, node: u32, kind: types.Id) Error!types.Id {
             else => if (signed) types.long_type else types.unsigned_long,
         };
     }
-    return applySecret(ctx, node, result, note);
-}
-
-pub fn applySecret(ctx: *Context, node: u32, kind: types.Id, note: ast.Note) Error!types.Id {
-    if (!note.secret) return kind;
-    const found = ctx.types.get(kind);
-    if (found.kind == .void or found.kind == .function or found.kind == .record) {
-        return ctx.fail(node, "ingot::secret applies only to scalar or array objects and parameters");
-    }
-    if (found.kind == .array) {
-        var current = found.child;
-        while (ctx.types.get(current).kind == .array) current = ctx.types.get(current).child;
-        const leaf = ctx.types.get(current).kind;
-        if (leaf == .void or leaf == .function or leaf == .record) {
-            return ctx.fail(node, "ingot::secret applies only to scalar or array objects and parameters");
-        }
-    }
-    return ctx.types.withSecret(ctx.arena, kind);
-}
-
-pub fn applyConvention(ctx: *Context, node: u32, kind: types.Id, note: ast.Note) Error!types.Id {
-    if (note.preserve_none and note.preserve_most) {
-        return ctx.fail(node, "conflicting preserve_none and preserve_most attributes");
-    }
-    if ((note.preserve_none or note.preserve_most) and note.convention != null) {
-        return ctx.fail(node, "conflicting calling convention attributes");
-    }
-    var result = kind;
-    const preserves = note.preserve_none or note.preserve_most;
-    if (preserves or note.convention != null) {
-        var convention: types.CallingConvention = undefined;
-        var name: ?[]const u8 = null;
-        if (note.convention) |index| {
-            if (index >= ctx.tokens.len or ctx.tokens[index].kind != .identifier) {
-                return ctx.fail(node, "invalid ingot::callconv name");
-            }
-            const raw = ctx.tokens[index].text;
-            const target = conventions_mod.hostTarget() orelse
-                return ctx.fail(node, "custom calling conventions are not supported on this target");
-            if (conventions_mod.find(ctx.conventions, raw, target) == null) {
-                return ctx.fail(node, try std.fmt.allocPrint(
-                    ctx.arena,
-                    "calling convention {s} is not declared for {s}",
-                    .{ raw, target.name() },
-                ));
-            }
-            convention = .custom;
-            name = try ctx.arena.dupe(u8, raw);
-        } else if (note.preserve_none) {
-            convention = .preserve_none;
-        } else {
-            convention = .preserve_most;
-        }
-        const found = ctx.types.get(result);
-        if (found.kind == .function) {
-            var value = found;
-            value.convention = convention;
-            value.convention_name = name;
-            result = try ctx.types.add(ctx.arena, value);
-        } else if (found.kind == .pointer and ctx.types.get(found.child).kind == .function) {
-            var pointee = ctx.types.get(found.child);
-            pointee.convention = convention;
-            pointee.convention_name = name;
-            var pointer = found;
-            pointer.child = try ctx.types.add(ctx.arena, pointee);
-            result = try ctx.types.add(ctx.arena, pointer);
-        } else if (convention == .custom) {
-            return ctx.fail(node, "ingot::callconv applies only to functions or function pointers");
-        } else {
-            return ctx.fail(node, "preserve_none and preserve_most apply only to functions or function pointers");
-        }
-    }
-    try validateConventionType(ctx, node, result);
-    return result;
-}
-
-pub fn validateConventionType(ctx: *Context, node: u32, kind: types.Id) Error!void {
-    const found = ctx.types.get(kind);
-    if (found.kind == .function) return validateConventionSignature(ctx, node, found);
-    if (found.kind == .pointer) {
-        const pointee = ctx.types.get(found.child);
-        if (pointee.kind == .function) return validateConventionSignature(ctx, node, pointee);
-    }
-}
-
-fn validateConventionSignature(ctx: *Context, node: u32, signature: types.Type) Error!void {
-    switch (signature.convention) {
-        .c => return,
-        .preserve_none, .preserve_most => return validatePreserveSignature(ctx, node, signature),
-        .custom => return validateCustomSignature(ctx, node, signature),
-    }
-}
-
-fn validatePreserveSignature(ctx: *Context, node: u32, signature: types.Type) Error!void {
-    if (signature.variadic or signature.unprototyped) {
-        return ctx.fail(node, "preserve_none and preserve_most do not support variadic or unprototyped functions");
-    }
-    if (signature.child != types.void_type) {
-        const result = ctx.types.get(signature.child);
-        switch (result.kind) {
-            .boolean => {},
-            .integer => if (!conventionIntegerWidth(result.bits)) {
-                return ctx.fail(node, "preserve_none and preserve_most require a supported scalar result width");
-            },
-            .floating => if (result.bits != 32 and result.bits != 64) {
-                return ctx.fail(node, "preserve_none and preserve_most require a supported floating result width");
-            },
-            .pointer => {},
-            else => return ctx.fail(node, "preserve_none and preserve_most require a scalar or void result"),
-        }
-    }
-    var integers: usize = 0;
-    var floats: usize = 0;
-    for (signature.parameters) |parameter| {
-        const kind = ctx.types.get(parameter);
-        switch (kind.kind) {
-            .pointer => {
-                integers += 1;
-                if (integers > 6) return ctx.fail(node, "preserve_none and preserve_most support at most six integer arguments");
-            },
-            .boolean => {
-                integers += 1;
-                if (integers > 6) return ctx.fail(node, "preserve_none and preserve_most support at most six integer arguments");
-            },
-            .integer => {
-                if (!conventionIntegerWidth(kind.bits)) {
-                    return ctx.fail(node, "preserve_none and preserve_most require supported scalar argument widths");
-                }
-                integers += 1;
-                if (integers > 6) return ctx.fail(node, "preserve_none and preserve_most support at most six integer arguments");
-            },
-            .floating => {
-                if (kind.bits != 32 and kind.bits != 64) {
-                    return ctx.fail(node, "preserve_none and preserve_most require supported floating argument widths");
-                }
-                floats += 1;
-                if (floats > 8) return ctx.fail(node, "preserve_none and preserve_most support at most eight floating arguments");
-            },
-            else => return ctx.fail(node, "preserve_none and preserve_most require scalar or pointer parameters"),
-        }
-    }
-}
-
-fn validateCustomSignature(ctx: *Context, node: u32, signature: types.Type) Error!void {
-    const name = signature.convention_name orelse
-        return ctx.fail(node, "internal error: custom calling convention without a name");
-    const target = conventions_mod.hostTarget() orelse
-        return ctx.fail(node, "custom calling conventions are not supported on this target");
-    const definition = conventions_mod.find(ctx.conventions, name, target) orelse
-        return ctx.fail(node, try std.fmt.allocPrint(
-            ctx.arena,
-            "calling convention {s} is not declared for {s}",
-            .{ name, target.name() },
-        ));
-    if (signature.variadic or signature.unprototyped) {
-        return ctx.fail(node, try std.fmt.allocPrint(
-            ctx.arena,
-            "calling convention {s} does not support variadic or unprototyped functions",
-            .{name},
-        ));
-    }
-    if (signature.child != types.void_type) {
-        const result = ctx.types.get(signature.child);
-        var class: conventions_mod.RegisterClass = undefined;
-        switch (result.kind) {
-            .boolean, .pointer => class = .gpr,
-            .integer => {
-                if (!conventionIntegerWidth(result.bits)) {
-                    return ctx.fail(node, try std.fmt.allocPrint(
-                        ctx.arena,
-                        "calling convention {s} requires a supported scalar result width",
-                        .{name},
-                    ));
-                }
-                class = .gpr;
-            },
-            .floating => {
-                if (result.bits != 32 and result.bits != 64) {
-                    return ctx.fail(node, try std.fmt.allocPrint(
-                        ctx.arena,
-                        "calling convention {s} requires a supported floating result width",
-                        .{name},
-                    ));
-                }
-                class = .fpr;
-            },
-            else => return ctx.fail(node, try std.fmt.allocPrint(
-                ctx.arena,
-                "calling convention {s} requires a scalar or void result",
-                .{name},
-            )),
-        }
-        if (!conventions_mod.hasReturnRegister(definition, class)) {
-            return ctx.fail(node, try std.fmt.allocPrint(
-                ctx.arena,
-                "calling convention {s} has no {s} return register",
-                .{ name, if (class == .gpr) "integer" else "floating" },
-            ));
-        }
-    }
-    var integers: usize = 0;
-    var floats: usize = 0;
-    for (signature.parameters) |parameter| {
-        const kind = ctx.types.get(parameter);
-        switch (kind.kind) {
-            .pointer, .boolean => {
-                integers += 1;
-                if (integers > definition.args.len) {
-                    return ctx.fail(node, try std.fmt.allocPrint(
-                        ctx.arena,
-                        "calling convention {s} accepts at most {d} integer arguments",
-                        .{ name, definition.args.len },
-                    ));
-                }
-            },
-            .integer => {
-                if (!conventionIntegerWidth(kind.bits)) {
-                    return ctx.fail(node, try std.fmt.allocPrint(
-                        ctx.arena,
-                        "calling convention {s} requires supported scalar argument widths",
-                        .{name},
-                    ));
-                }
-                integers += 1;
-                if (integers > definition.args.len) {
-                    return ctx.fail(node, try std.fmt.allocPrint(
-                        ctx.arena,
-                        "calling convention {s} accepts at most {d} integer arguments",
-                        .{ name, definition.args.len },
-                    ));
-                }
-            },
-            .floating => {
-                if (kind.bits != 32 and kind.bits != 64) {
-                    return ctx.fail(node, try std.fmt.allocPrint(
-                        ctx.arena,
-                        "calling convention {s} requires supported floating argument widths",
-                        .{name},
-                    ));
-                }
-                floats += 1;
-                if (floats > definition.fp_args.len) {
-                    return ctx.fail(node, try std.fmt.allocPrint(
-                        ctx.arena,
-                        "calling convention {s} accepts at most {d} floating arguments",
-                        .{ name, definition.fp_args.len },
-                    ));
-                }
-            },
-            else => return ctx.fail(node, try std.fmt.allocPrint(
-                ctx.arena,
-                "calling convention {s} requires scalar or pointer parameters",
-                .{name},
-            )),
-        }
-    }
-}
-
-fn conventionIntegerWidth(bits: u16) bool {
-    return bits == 1 or bits == 8 or bits == 16 or bits == 32 or bits == 64;
-}
-
-pub fn irConvention(convention: types.CallingConvention) ?c.ig_cc {
-    return switch (convention) {
-        .c => @intCast(c.IG_CC_C),
-        .preserve_none => @intCast(c.IG_CC_PRESERVE_NONE),
-        .preserve_most => @intCast(c.IG_CC_PRESERVE_MOST),
-        .custom => null,
-    };
-}
-
-pub fn customConventionName(ctx: *Context, node: u32, name: ?[]const u8) Error![:0]const u8 {
-    const text = name orelse return ctx.fail(node, "internal error: custom calling convention without a name");
-    return ctx.arena.dupeSentinel(u8, text, 0);
+    result = try applySecret(ctx, node, result, note);
+    return applyGcRef(ctx, node, result, note);
 }
 
 // NOTE: only what no rule of compatibility could allow is reported: pointees are not compared.
@@ -532,10 +271,22 @@ pub fn declareFunction(ctx: *Context, node: u32, id: Id, kind: types.Id, note: a
     try checkRedeclaration(ctx, node, id, kind);
     if (note.weak) try ctx.weak.put(ctx.arena, id, node);
     var name = try ctx.linkName(id, note);
-    if (ctx.symbols.get(id)) |previous| {
-        if (note.symbol == null and previous.storage == .function) name = previous.storage.function;
+    const previous = ctx.symbols.get(id);
+    if (previous) |found| {
+        if (note.symbol == null and found.storage == .function) name = found.storage.function;
     }
-    try ctx.declare(id, .{ .type = kind, .storage = .{ .function = name } });
+    const declared_gc = try gcName(ctx, node, note);
+    const previous_gc = if (previous) |found| found.gc_strategy else null;
+    if (declared_gc != null and previous_gc != null and
+        !std.mem.eql(u8, declared_gc.?, previous_gc.?))
+    {
+        return ctx.fail(node, "conflicting GC strategies for a function declared before");
+    }
+    try ctx.declare(id, .{
+        .type = kind,
+        .storage = .{ .function = name },
+        .gc_strategy = declared_gc orelse previous_gc,
+    });
 }
 
 fn fitsEnumValue(ctx: *Context, kind: types.Id, value: i64) bool {
@@ -710,9 +461,11 @@ fn parameters(ctx: *Context, node: u32, result: types.Id) Error!Declared {
         const inner = try ctx.children(part);
         const parameter_note = try ctx.note(part);
         const specified = try specifiers(ctx, inner);
+        if (parameter_note.gc != null) return ctx.fail(part, "ingot::gc applies only to functions");
         const declared = try declarator(ctx, inner[specified.count], specified.type);
         var kind = try applyConvention(ctx, part, declared.type, parameter_note);
         kind = try applySecret(ctx, part, kind, parameter_note);
+        kind = try applyGcRef(ctx, part, kind, parameter_note);
         const found = ctx.types.get(kind);
         if (found.kind == .void and declared.name == null) continue;
         const array_bound: ?u64 = if (found.kind == .array) found.count else null;
@@ -750,7 +503,8 @@ pub fn typeName(ctx: *Context, node: u32) Error!types.Id {
     const parts = try ctx.children(node);
     const note = try ctx.note(node);
     if (note.secret) return ctx.fail(node, "ingot::secret applies only to declarations and parameters");
+    if (note.gc != null) return ctx.fail(node, "ingot::gc applies only to functions");
     const specified = try specifiers(ctx, parts);
     const kind = (try declarator(ctx, parts[specified.count], specified.type)).type;
-    return applyConvention(ctx, node, kind, note);
+    return applyConvention(ctx, node, try applyGcRef(ctx, node, kind, note), note);
 }
