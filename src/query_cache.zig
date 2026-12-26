@@ -1,6 +1,7 @@
 const std = @import("std");
 const compile = @import("compile.zig");
 const query_mod = @import("query.zig");
+const query_store = @import("query_store.zig");
 
 const Kind = query_mod.Kind;
 const Options = @import("pp/preprocessor.zig").Options;
@@ -9,6 +10,8 @@ const QueryResult = query_mod.QueryResult;
 const Diagnostic = compile.Diagnostic;
 const Warning = compile.Warning;
 const IncludeProbe = compile.IncludeProbe;
+const Entry = query_store.Entry;
+const Dependency = query_store.Dependency;
 
 pub const Limits = struct {
     max_entries: usize = 64,
@@ -26,63 +29,11 @@ pub const Stats = struct {
 
 const max_dependency_bytes = 64 * 1024 * 1024;
 
-const Dependency = struct {
-    path: []u8,
-    digest: [32]u8,
-};
-
-const StoredProbe = struct {
-    name: []u8,
-    angled: bool,
-    next: bool,
-    found: bool,
-    from_path: []u8,
-    from_directory: ?usize,
-    resolved_path: ?[]u8,
-};
-
-const Entry = struct {
-    fingerprint: [32]u8,
-    path: []u8,
-    kind: Kind,
-    data: ?[]u8 = null,
-    failed: bool = false,
-    failed_path: []u8 = &.{},
-    failed_line: u32 = 0,
-    failed_message: []u8 = &.{},
-    warnings: []Warning = &.{},
-    includes: [][]u8 = &.{},
-    probes: []StoredProbe = &.{},
-    dependencies: []Dependency = &.{},
-    bytes: usize = 0,
-
-    fn deinit(self: *Entry, gpa: std.mem.Allocator) void {
-        gpa.free(self.path);
-        if (self.data) |data| gpa.free(data);
-        if (self.failed_path.len > 0) gpa.free(self.failed_path);
-        if (self.failed_message.len > 0) gpa.free(self.failed_message);
-        for (self.warnings) |warning| {
-            if (warning.path.len > 0) gpa.free(warning.path);
-            if (warning.message.len > 0) gpa.free(warning.message);
-        }
-        if (self.warnings.len > 0) gpa.free(self.warnings);
-        for (self.includes) |include| gpa.free(include);
-        if (self.includes.len > 0) gpa.free(self.includes);
-        for (self.probes) |probe| {
-            gpa.free(probe.name);
-            gpa.free(probe.from_path);
-            if (probe.resolved_path) |resolved| gpa.free(resolved);
-        }
-        if (self.probes.len > 0) gpa.free(self.probes);
-        for (self.dependencies) |dependency| gpa.free(dependency.path);
-        if (self.dependencies.len > 0) gpa.free(self.dependencies);
-    }
-};
-
 pub const Cache = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     limits: Limits,
+    disk: ?query_store.Store = null,
     entries: std.ArrayList(Entry) = .empty,
     bytes: usize = 0,
     hits: usize = 0,
@@ -95,8 +46,24 @@ pub const Cache = struct {
         return .{ .gpa = gpa, .io = io, .limits = limits };
     }
 
+    pub fn initPersistent(
+        gpa: std.mem.Allocator,
+        io: std.Io,
+        limits: Limits,
+        directory: []const u8,
+        disk_limits: query_store.Limits,
+    ) !Cache {
+        return .{
+            .gpa = gpa,
+            .io = io,
+            .limits = limits,
+            .disk = try query_store.Store.init(gpa, io, directory, disk_limits),
+        };
+    }
+
     pub fn deinit(self: *Cache) void {
-        for (self.entries.items) |*entry| entry.deinit(self.gpa);
+        if (self.disk) |*disk| disk.deinit();
+        for (self.entries.items) |*entry| entry.deinit();
         self.entries.deinit(self.gpa);
         self.* = undefined;
     }
@@ -128,8 +95,41 @@ pub const Cache = struct {
         {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
-            const outcome = try self.lookupLocked(arena, path, kind, fingerprint, preprocessor_options, settings);
-            if (outcome) |result| return result;
+            if (try self.lookupLocked(arena, path, kind, fingerprint, preprocessor_options, settings)) |result| {
+                return result;
+            }
+        }
+        if (self.disk) |*disk| {
+            if (try disk.load(fingerprint)) |loaded_value| {
+                var loaded = loaded_value;
+                var owned = true;
+                defer if (owned) loaded.deinit();
+                const usable = loaded.kind == kind and std.mem.eql(u8, loaded.path, path) and
+                    try self.validateEntry(&loaded, preprocessor_options);
+                if (usable) {
+                    if (settings.cancel) |cancel| try cancel.check();
+                    const result = try resultFromEntry(arena, settings, &loaded);
+                    self.mutex.lockUncancelable(self.io);
+                    defer self.mutex.unlock(self.io);
+                    self.hits += 1;
+                    if (self.limits.max_entries > 0 and loaded.bytes <= self.limits.max_bytes) {
+                        while (self.entries.items.len > 0 and
+                            (self.entries.items.len >= self.limits.max_entries or
+                                self.bytes + loaded.bytes > self.limits.max_bytes))
+                        {
+                            self.evictIndexLocked(0);
+                        }
+                        try self.entries.append(self.gpa, loaded);
+                        self.bytes += loaded.bytes;
+                        owned = false;
+                    }
+                    return result;
+                }
+                disk.remove(fingerprint);
+                self.mutex.lockUncancelable(self.io);
+                defer self.mutex.unlock(self.io);
+                self.invalidations += 1;
+            }
         }
 
         var local_warnings: std.ArrayList(Warning) = .empty;
@@ -155,33 +155,37 @@ pub const Cache = struct {
         try copyWarnings(arena, settings, local_warnings.items);
         try copyLocalLists(arena, settings, local_includes.items, local_probes.items);
 
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        self.misses += 1;
-        self.removeStaleLocked(path, kind, fingerprint);
-        var entry = try buildEntry(
+        var built = try buildEntry(
             self.gpa,
             self.io,
             fingerprint,
             path,
             kind,
-            preprocessor_options,
             local_warnings.items,
             local_includes.items,
             local_probes.items,
             result,
         );
-        if (entry.bytes <= self.limits.max_bytes) {
-            while (self.entries.items.len > 0 and
-                (self.entries.items.len >= self.limits.max_entries or
-                    self.bytes + entry.bytes > self.limits.max_bytes))
-            {
-                self.evictIndexLocked(0);
+        defer if (built) |*entry| entry.deinit();
+        if (built) |*entry| {
+            if (self.disk) |*disk| disk.store(entry) catch {};
+        }
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.misses += 1;
+        self.removeStaleLocked(path, kind, fingerprint);
+        if (built) |*entry| {
+            if (self.limits.max_entries > 0 and entry.bytes <= self.limits.max_bytes) {
+                while (self.entries.items.len > 0 and
+                    (self.entries.items.len >= self.limits.max_entries or
+                        self.bytes + entry.bytes > self.limits.max_bytes))
+                {
+                    self.evictIndexLocked(0);
+                }
+                try self.entries.append(self.gpa, entry.*);
+                self.bytes += entry.bytes;
+                built = null;
             }
-            try self.entries.append(self.gpa, entry);
-            self.bytes += entry.bytes;
-        } else {
-            entry.deinit(self.gpa);
         }
         return result;
     }
@@ -207,35 +211,30 @@ pub const Cache = struct {
                 self.removeIndexLocked(index);
                 continue;
             }
-            if (!self.validateLocked(entry, preprocessor_options)) {
+            if (!try self.validateEntry(entry, preprocessor_options)) {
+                if (self.disk) |*disk| disk.remove(entry.fingerprint);
                 self.invalidations += 1;
                 self.removeIndexLocked(index);
                 continue;
             }
             if (settings.cancel) |cancel| try cancel.check();
             self.hits += 1;
-            try copyWarnings(arena, settings, entry.warnings);
-            try copyEntryLists(arena, settings, entry);
-            return switch (entry.failed) {
-                true => .{ .failed = Diagnostic{
-                    .path = if (entry.failed_path.len > 0) try arena.dupe(u8, entry.failed_path) else "",
-                    .line = entry.failed_line,
-                    .message = if (entry.failed_message.len > 0) try arena.dupe(u8, entry.failed_message) else "",
-                } },
-                false => .{ .data = try arena.dupe(u8, entry.data.?) },
-            };
+            return try resultFromEntry(arena, settings, entry);
         }
         return null;
     }
 
-    fn validateLocked(self: *Cache, entry: *const Entry, preprocessor_options: Options) bool {
+    fn validateEntry(self: *Cache, entry: *const Entry, preprocessor_options: Options) !bool {
         for (entry.dependencies) |dependency| {
             const bytes = std.Io.Dir.cwd().readFileAlloc(
                 self.io,
                 dependency.path,
                 self.gpa,
                 .limited(max_dependency_bytes),
-            ) catch return false;
+            ) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return false,
+            };
             defer self.gpa.free(bytes);
             var digest: [32]u8 = undefined;
             std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
@@ -246,7 +245,7 @@ pub const Cache = struct {
         defer scratch.deinit();
         const arena = scratch.allocator();
         for (entry.probes) |probe| {
-            const resolved = resolveProbe(arena, self.io, preprocessor_options, probe) catch return false;
+            const resolved = try resolveProbe(arena, self.io, preprocessor_options, probe);
             if ((resolved != null) != probe.found) return false;
             if (resolved) |found| {
                 if (probe.resolved_path == null or !std.mem.eql(u8, found, probe.resolved_path.?)) return false;
@@ -278,7 +277,7 @@ pub const Cache = struct {
     fn removeIndexLocked(self: *Cache, index: usize) void {
         var entry = self.entries.orderedRemove(index);
         self.bytes -= entry.bytes;
-        entry.deinit(self.gpa);
+        entry.deinit();
     }
 };
 
@@ -336,116 +335,106 @@ fn buildEntry(
     fingerprint: [32]u8,
     path: []const u8,
     kind: Kind,
-    options: Options,
     warnings: []const Warning,
     includes: []const []const u8,
     probes: []const IncludeProbe,
     result: QueryResult,
-) !Entry {
-    _ = options;
-    var entry = Entry{
-        .fingerprint = fingerprint,
-        .path = try gpa.dupe(u8, path),
-        .kind = kind,
-    };
-    errdefer entry.deinit(gpa);
-    var used: usize = entry.path.len + @sizeOf(Entry);
+) !?Entry {
+    var entry = try Entry.init(gpa, fingerprint, path, kind);
+    errdefer entry.deinit();
+    const arena = entry.allocator();
     switch (result) {
-        .data => |bytes| {
-            entry.data = try gpa.dupe(u8, bytes);
-            used += bytes.len;
-        },
+        .data => |bytes| entry.data = try arena.dupe(u8, bytes),
         .failed => |diagnostic| {
             entry.failed = true;
             entry.failed_line = diagnostic.line;
-            if (diagnostic.path.len > 0) {
-                entry.failed_path = try gpa.dupe(u8, diagnostic.path);
-                used += diagnostic.path.len;
-            }
-            if (diagnostic.message.len > 0) {
-                entry.failed_message = try gpa.dupe(u8, diagnostic.message);
-                used += diagnostic.message.len;
-            }
+            entry.failed_path = try dupeText(arena, diagnostic.path);
+            entry.failed_message = try dupeText(arena, diagnostic.message);
         },
     }
-    var warnings_list: std.ArrayList(Warning) = .empty;
-    defer warnings_list.deinit(gpa);
-    for (warnings) |warning| {
-        const copy = Warning{
-            .path = if (warning.path.len > 0) try gpa.dupe(u8, warning.path) else "",
-            .line = warning.line,
-            .message = if (warning.message.len > 0) try gpa.dupe(u8, warning.message) else "",
-        };
-        warnings_list.append(gpa, copy) catch |err| {
-            if (copy.path.len > 0) gpa.free(copy.path);
-            if (copy.message.len > 0) gpa.free(copy.message);
-            return err;
-        };
-        used += copy.path.len + copy.message.len + @sizeOf(Warning);
-    }
-    entry.warnings = try warnings_list.toOwnedSlice(gpa);
-
-    var includes_list: std.ArrayList([]u8) = .empty;
-    defer includes_list.deinit(gpa);
-    for (includes) |include| {
-        const copy = try gpa.dupe(u8, include);
-        includes_list.append(gpa, copy) catch |err| {
-            gpa.free(copy);
-            return err;
-        };
-        used += include.len;
-    }
-    entry.includes = try includes_list.toOwnedSlice(gpa);
-
-    var probes_list: std.ArrayList(StoredProbe) = .empty;
-    defer probes_list.deinit(gpa);
-    for (probes) |probe| {
-        const copy = StoredProbe{
-            .name = try gpa.dupe(u8, probe.name),
-            .angled = probe.angled,
-            .next = probe.next,
-            .found = probe.found,
-            .from_path = try gpa.dupe(u8, probe.from_path),
-            .from_directory = probe.from_directory,
-            .resolved_path = if (probe.resolved_path) |resolved| try gpa.dupe(u8, resolved) else null,
-        };
-        probes_list.append(gpa, copy) catch |err| {
-            gpa.free(copy.name);
-            gpa.free(copy.from_path);
-            if (copy.resolved_path) |resolved| gpa.free(resolved);
-            return err;
-        };
-        used += copy.name.len + copy.from_path.len + @sizeOf(StoredProbe);
-        if (copy.resolved_path) |resolved| used += resolved.len;
-    }
-    entry.probes = try probes_list.toOwnedSlice(gpa);
-
-    var dependencies: std.ArrayList(Dependency) = .empty;
-    defer dependencies.deinit(gpa);
-    for (includes) |include| {
-        if (std.mem.eql(u8, include, path)) continue;
-        var duplicate = false;
-        for (dependencies.items) |known| {
-            if (std.mem.eql(u8, known.path, include)) {
-                duplicate = true;
-                break;
-            }
+    if (warnings.len > 0) {
+        const list = try arena.alloc(Warning, warnings.len);
+        for (warnings, list) |warning, *slot| {
+            slot.* = .{
+                .path = try dupeText(arena, warning.path),
+                .line = warning.line,
+                .message = try dupeText(arena, warning.message),
+            };
         }
-        if (duplicate) continue;
-        const bytes = std.Io.Dir.cwd().readFileAlloc(io, include, gpa, .limited(max_dependency_bytes)) catch continue;
-        defer gpa.free(bytes);
-        var digest: [32]u8 = undefined;
-        std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
-        const owned = try gpa.dupe(u8, include);
-        dependencies.append(gpa, .{ .path = owned, .digest = digest }) catch |err| {
-            gpa.free(owned);
-            return err;
-        };
-        used += include.len + @sizeOf(Dependency);
+        entry.warnings = list;
     }
-    entry.dependencies = try dependencies.toOwnedSlice(gpa);
-    entry.bytes = used;
+    if (includes.len > 0) {
+        const list = try arena.alloc([]const u8, includes.len);
+        for (includes, list) |include, *slot| slot.* = try arena.dupe(u8, include);
+        entry.includes = list;
+    }
+    if (probes.len > 0) {
+        const list = try arena.alloc(IncludeProbe, probes.len);
+        for (probes, list) |probe, *slot| {
+            slot.* = .{
+                .name = try arena.dupe(u8, probe.name),
+                .angled = probe.angled,
+                .next = probe.next,
+                .found = probe.found,
+                .from_path = try arena.dupe(u8, probe.from_path),
+                .from_directory = probe.from_directory,
+                .resolved_path = if (probe.resolved_path) |resolved| try arena.dupe(u8, resolved) else null,
+            };
+        }
+        entry.probes = list;
+    }
+    if (includes.len > 0) {
+        const dependencies = try arena.alloc(Dependency, includes.len);
+        var count: usize = 0;
+        for (includes) |include| {
+            var duplicate = false;
+            for (dependencies[0..count]) |known| {
+                if (std.mem.eql(u8, known.path, include)) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) continue;
+            const bytes = std.Io.Dir.cwd().readFileAlloc(
+                io,
+                include,
+                gpa,
+                .limited(max_dependency_bytes),
+            ) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return null,
+            };
+            defer gpa.free(bytes);
+            var digest: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+            dependencies[count] = .{
+                .path = try arena.dupe(u8, include),
+                .digest = digest,
+            };
+            count += 1;
+        }
+        if (count > 0) entry.dependencies = dependencies[0..count];
+    }
+    entry.bytes = entry.measure();
     return entry;
+}
+
+fn dupeText(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
+    if (text.len == 0) return "";
+    return arena.dupe(u8, text);
+}
+
+fn resultFromEntry(arena: std.mem.Allocator, settings: Settings, entry: *const Entry) !QueryResult {
+    try copyWarnings(arena, settings, entry.warnings);
+    try copyEntryLists(arena, settings, entry);
+    return switch (entry.failed) {
+        true => .{ .failed = Diagnostic{
+            .path = if (entry.failed_path.len > 0) try arena.dupe(u8, entry.failed_path) else "",
+            .line = entry.failed_line,
+            .message = if (entry.failed_message.len > 0) try arena.dupe(u8, entry.failed_message) else "",
+        } },
+        false => .{ .data = try arena.dupe(u8, entry.data.?) },
+    };
 }
 
 fn copyWarnings(arena: std.mem.Allocator, settings: Settings, warnings: []const Warning) !void {
@@ -511,7 +500,7 @@ fn resolveProbe(
     arena: std.mem.Allocator,
     io: std.Io,
     options: Options,
-    probe: StoredProbe,
+    probe: IncludeProbe,
 ) !?[]const u8 {
     if (std.fs.path.isAbsolute(probe.name)) {
         return if (fileExists(io, probe.name)) probe.name else null;

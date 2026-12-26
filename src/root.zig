@@ -28,6 +28,7 @@ pub const query = @import("query.zig").query;
 pub const QueryCache = @import("query_cache.zig").Cache;
 pub const QueryCacheLimits = @import("query_cache.zig").Limits;
 pub const QueryCacheStats = @import("query_cache.zig").Stats;
+pub const QueryStoreLimits = @import("query_store.zig").Limits;
 pub const Snapshot = @import("tooling.zig").Snapshot;
 pub const SnapshotQueryView = @import("tooling.zig").QueryView;
 pub const SnapshotLimits = @import("tooling.zig").Limits;
