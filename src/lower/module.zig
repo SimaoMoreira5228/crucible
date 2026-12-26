@@ -9,6 +9,8 @@ const control = @import("control.zig");
 const global = @import("global.zig");
 const constant = @import("constant.zig");
 const record = @import("record.zig");
+const ast = @import("../parse/ast.zig");
+const capsule = @import("../parse/capsule.zig");
 const Id = @import("../lex/identifiers.zig").Id;
 
 const Context = context.Context;
@@ -62,10 +64,11 @@ pub fn hasDeferred(ctx: *Context) Error!bool {
 }
 
 pub fn validateDeferred(ctx: *Context) Error!void {
+    var pack: ?u64 = null;
     for (try ctx.children(ctx.tree.root())) |node| {
         switch (ctx.tag(node)) {
             .function_definition => if (try isOptional(ctx, node)) {
-                try definition(ctx, node);
+                try validateDefinition(ctx, node, &pack);
             } else {
                 _ = try declare(ctx, node);
             },
@@ -74,6 +77,37 @@ pub fn validateDeferred(ctx: *Context) Error!void {
             else => return ctx.fail(node, "unsupported declaration"),
         }
     }
+}
+
+fn validateDefinition(ctx: *Context, node: u32, pack: *?u64) Error!void {
+    const key = validationKey(ctx, node, pack);
+    if (key) |found| {
+        if (ctx.validation_cache.?.isValidated(found)) {
+            _ = try declare(ctx, node);
+            return;
+        }
+    }
+    try definition(ctx, node);
+    if (key) |found| try ctx.validation_cache.?.markValidated(found);
+}
+
+fn validationKey(ctx: *Context, node: u32, pack: *?u64) ?capsule.ValidationKey {
+    if (ctx.validation_cache == null) return null;
+    const prefix = ctx.tree.prefix_hashes.get(node) orelse return null;
+    if (pack.* == null) pack.* = packHash(ctx.packing);
+    return .{ .prefix = prefix, .pack = pack.*.? };
+}
+
+fn packHash(packing: []const @import("../pp/pack.zig").Change) u64 {
+    var hasher = std.hash.Wyhash.init(0x6a09e667f3bcc909);
+    for (packing) |change| {
+        var buffer: [12]u8 = undefined;
+        std.mem.writeInt(u64, buffer[0..8], change.position, .little);
+        std.mem.writeInt(u32, buffer[8..12], change.alignment, .little);
+        hasher.update(&buffer);
+    }
+    var snapshot = hasher;
+    return snapshot.final();
 }
 
 fn isOptional(ctx: *Context, node: u32) Error!bool {
@@ -238,6 +272,15 @@ fn definition(ctx: *Context, node: u32) Error!void {
         try ctx.succeed(node, c.ig_func_set_result_struct(emitted, try record.layout(ctx, node, signature.child)));
     }
 
+    var materialized: ?ast.MaterializedBody = null;
+    const body_tree: ?*const ast.Ast = if (ctx.tree.lazy_bodies.contains(node)) blk: {
+        _ = ctx.body_scratch.reset(.retain_capacity);
+        materialized = try ctx.tree.materializeBody(ctx.body_scratch.allocator(), node) orelse
+            return ctx.fail(node, "internal error: missing function body recipe");
+        break :blk &materialized.?.tree;
+    } else null;
+    const body: u32 = if (materialized) |found| found.body else parts[parts.len - 1];
+
     var function = context.Function{
         .builder = try ctx.check(node, c.ig_builder_new(emitted)),
         .name = ctx.names.name(header.id),
@@ -246,10 +289,9 @@ fn definition(ctx: *Context, node: u32) Error!void {
     ctx.function = &function;
     defer ctx.function = null;
     ctx.locate(node);
-    const body = parts[parts.len - 1];
     function.current = c.ig_builder_current(function.builder);
     function.entry = function.current;
-    try findAddressed(ctx, body, &function);
+    try findBodyAddressed(ctx, body_tree, body, &function);
 
     const scope = ctx.enterScope();
     function.scope = scope;
@@ -281,9 +323,28 @@ fn definition(ctx: *Context, node: u32) Error!void {
     }
     const start = try control.newBlock(ctx, node);
     control.at(ctx, start);
-    try statement.statement(ctx, body);
+    try lowerBody(ctx, body_tree, body);
     try finish(ctx, node, start);
     try ctx.leaveScope(scope);
+}
+
+fn findBodyAddressed(
+    ctx: *Context,
+    tree: ?*const ast.Ast,
+    body: u32,
+    function: *context.Function,
+) Error!void {
+    const previous = ctx.tree;
+    if (tree) |changed| ctx.tree = changed;
+    defer ctx.tree = previous;
+    try findAddressed(ctx, body, function);
+}
+
+fn lowerBody(ctx: *Context, tree: ?*const ast.Ast, body: u32) Error!void {
+    const previous = ctx.tree;
+    if (tree) |changed| ctx.tree = changed;
+    defer ctx.tree = previous;
+    try statement.statement(ctx, body);
 }
 
 fn spill(ctx: *Context, node: u32, id: Id, kind: types.Id, handle: **c.ig_var) Error!void {

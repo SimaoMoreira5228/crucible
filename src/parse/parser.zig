@@ -82,6 +82,9 @@ pub const Parser = struct {
     capture: ?*capsule.Recorder = null,
     capsule_cache: ?*capsule.Cache = null,
     capsule_skip_file: ?u16 = null,
+    hash_primary: std.hash.Wyhash,
+    hash_secondary: std.hash.Wyhash,
+    hash_cursor: u32 = 0,
 
     // NOTE: `tokens` are preprocessed, and `names` is the table their identifiers were interned in.
     pub fn init(
@@ -95,6 +98,8 @@ pub const Parser = struct {
             .arena = arena,
             .names = names,
             .tokens = tokens,
+            .hash_primary = std.hash.Wyhash.init(0x9e3779b97f4a7c15),
+            .hash_secondary = std.hash.Wyhash.init(0x517cc1b727220a95),
         };
         for (builtin_types) |name| {
             try self.scopes.declare(arena, try names.intern(gpa, name), .type_name);
@@ -104,21 +109,41 @@ pub const Parser = struct {
 
     pub fn parse(self: *Parser) Error!ast.Ast {
         try self.tree.nodes.ensureTotalCapacity(self.arena, self.tokens.len);
+        var scratch_state = std.heap.ArenaAllocator.init(self.gpa);
+        defer scratch_state.deinit();
         while (self.at < self.tokens.len) {
+            const before_nodes = self.tree.nodes.len;
             if (self.cacheEligible()) {
-                {
-                    var scratch_state = std.heap.ArenaAllocator.init(self.gpa);
-                    defer scratch_state.deinit();
-                    const scratch = scratch_state.allocator();
-                    if (try self.replayCapsule(scratch)) continue;
-                    try self.parseCaptured(scratch);
-                }
-                continue;
+                _ = scratch_state.reset(.retain_capacity);
+                const scratch = scratch_state.allocator();
+                if (!try self.replayCapsule(scratch)) try self.parseCaptured(scratch);
+            } else {
+                try declaration.external(self);
             }
-            try declaration.external(self);
+            try self.recordPrefix(before_nodes);
         }
         try self.add(.translation_unit, 0, 0);
         return self.tree;
+    }
+
+    fn recordPrefix(self: *Parser, before_nodes: usize) Error!void {
+        if (self.at > self.hash_cursor) {
+            for (self.tokens[self.hash_cursor..self.at]) |token| {
+                const sig = capsule.tokenSig(token);
+                capsule.hashToken(&self.hash_primary, sig);
+                capsule.hashToken(&self.hash_secondary, sig);
+            }
+            self.hash_cursor = self.at;
+        }
+        if (self.capsule_cache == null or self.tree.nodes.len == before_nodes) return;
+        const root: u32 = @intCast(self.tree.nodes.len - 1);
+        if (self.tree.nodes.get(root).tag != .function_definition) return;
+        var primary = self.hash_primary;
+        var secondary = self.hash_secondary;
+        try self.tree.prefix_hashes.put(self.arena, root, .{
+            .primary = primary.final(),
+            .secondary = secondary.final(),
+        });
     }
 
     pub fn scopeKind(self: *Parser, id: Id) Kind {
@@ -154,13 +179,13 @@ pub const Parser = struct {
     fn replayCapsule(self: *Parser, scratch: std.mem.Allocator) Error!bool {
         const cache = self.capsule_cache orelse return false;
         const remaining = self.tokens.len - self.at;
-        const count = @min(remaining, 3);
-        var sigs: [3]capsule.TokenSig = undefined;
-        var keys: [3]capsule.BucketKey = undefined;
+        const count = @min(remaining, capsule.max_prefix);
+        var sigs: [capsule.max_prefix]capsule.TokenSig = undefined;
+        var keys: [capsule.max_prefix]capsule.BucketKey = undefined;
         for (0..count) |index| {
             sigs[index] = capsule.tokenSig(self.tokens[self.at + index]);
-            keys[index] = capsule.prefixKey(sigs[0 .. index + 1]);
         }
+        capsule.prefixKeys(sigs[0..count], keys[0..count]);
         const candidates = try cache.candidates(scratch, keys[0..count]);
         for (candidates) |candidate| {
             if (!self.matchesTokens(candidate.tokens)) continue;
@@ -242,6 +267,13 @@ pub const Parser = struct {
             const node_index: u32 = @intCast(start_node + saved.node);
             try self.tree.notes.put(self.arena, node_index, note);
         }
+        if (candidate.lazy_body) |recipe| {
+            const root_index: u32 = @intCast(self.tree.nodes.len - 1);
+            try self.tree.lazy_bodies.put(self.arena, root_index, .{
+                .recipe = recipe,
+                .token_base = start_token,
+            });
+        }
         for (candidate.top_level) |action| {
             const id = try self.names.intern(self.gpa, action.name);
             try self.scopes.declare(self.arena, id, action.kind);
@@ -273,8 +305,24 @@ pub const Parser = struct {
             dest.* = capsule.tokenSig(token);
         }
         const node_count = end_node - start_node;
-        const node_sigs = try scratch.alloc(capsule.NodeSig, node_count);
-        for (node_sigs, start_node..end_node) |*dest, index| {
+        const root_index = end_node - 1;
+        const root_node = self.tree.nodes.get(root_index);
+        var split_body = false;
+        var body_start = end_node;
+        if (root_node.tag == .function_definition and node_count >= 2) {
+            const body_root = self.tree.nodes.get(root_index - 1);
+            if (body_root.tag == .compound and body_root.size <= node_count - 1) {
+                const computed = root_index - body_root.size;
+                if (computed >= start_node) {
+                    split_body = true;
+                    body_start = computed;
+                }
+            }
+        }
+        const header_children = if (split_body) body_start - start_node else node_count - 1;
+        const header_count = header_children + 1;
+        const node_sigs = try scratch.alloc(capsule.NodeSig, header_count);
+        for (node_sigs[0..header_children], start_node..start_node + header_children) |*dest, index| {
             const node = self.tree.nodes.get(index);
             if (node.token < start_token or node.token >= end_token) return;
             dest.* = .{
@@ -283,6 +331,30 @@ pub const Parser = struct {
                 .size = node.size,
             };
         }
+        if (root_node.token < start_token or root_node.token >= end_token) return;
+        node_sigs[header_children] = .{
+            .tag = root_node.tag,
+            .token = root_node.token - start_token,
+            .size = if (split_body) @intCast(header_count) else root_node.size,
+        };
+
+        var body_recipe: ?ast.BodyRecipe = null;
+        var body_notes: std.ArrayList(capsule.NoteSig) = .empty;
+        if (split_body) {
+            const body_count = root_index - body_start;
+            const body_nodes = try scratch.alloc(capsule.NodeSig, body_count);
+            for (body_nodes, body_start..root_index) |*dest, index| {
+                const node = self.tree.nodes.get(index);
+                if (node.token < start_token or node.token >= end_token) return;
+                dest.* = .{
+                    .tag = node.tag,
+                    .token = node.token - start_token,
+                    .size = node.size,
+                };
+            }
+            body_recipe = .{ .nodes = body_nodes, .notes = &.{} };
+        }
+
         var notes: std.ArrayList(capsule.NoteSig) = .empty;
         for (start_node..end_node) |index| {
             const found = self.tree.notes.get(@intCast(index)) orelse continue;
@@ -291,12 +363,22 @@ pub const Parser = struct {
                 if (symbol_index < start_token or symbol_index >= end_token) return;
                 note.symbol = symbol_index - start_token;
             }
-            try notes.append(scratch, .{ .node = @intCast(index - start_node), .note = note });
+            if (split_body and index >= body_start and index < root_index) {
+                try body_notes.append(scratch, .{ .node = @intCast(index - body_start), .note = note });
+                continue;
+            }
+            const relative: u32 = if (split_body and index == root_index)
+                @intCast(header_children)
+            else
+                @intCast(index - start_node);
+            try notes.append(scratch, .{ .node = relative, .note = note });
         }
+        if (body_recipe) |*recipe| recipe.notes = body_notes.items;
         try cache.store(.{
             .tokens = token_sigs,
             .nodes = node_sigs,
             .notes = notes.items,
+            .lazy_body = body_recipe,
             .events = recorder.events.items,
             .top_level = recorder.top_level.items,
         });

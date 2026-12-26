@@ -4,6 +4,7 @@ const Token = @import("../pp/token.zig").Token;
 const Identifiers = @import("../lex/identifiers.zig").Identifiers;
 const Id = @import("../lex/identifiers.zig").Id;
 const ast = @import("../parse/ast.zig");
+const capsule = @import("../parse/capsule.zig");
 const types = @import("../sema/types.zig");
 
 pub const Error = error{ CompileFailed, OutOfMemory };
@@ -124,7 +125,10 @@ pub const PendingGoto = struct {
 };
 
 pub const Context = struct {
+    gpa: std.mem.Allocator,
     arena: std.mem.Allocator,
+    body_scratch: *std.heap.ArenaAllocator,
+    validation_cache: ?*capsule.Cache = null,
     tree: *const ast.Ast,
     tokens: []const Token,
     // NOTE: the variables holding the lengths of variable length arrays.

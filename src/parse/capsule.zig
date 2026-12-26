@@ -4,9 +4,11 @@ const lex = @import("../lex/token.zig");
 const Token = @import("../pp/token.zig").Token;
 
 pub const max_capsules = 4096;
-pub const max_bucket_capsules = 32;
+pub const max_bucket_capsules = 64;
+pub const max_prefix = 8;
 pub const max_tokens = 8192;
 pub const max_events = 8192;
+pub const max_validations = 8192;
 
 pub const TokenSig = struct {
     kind: lex.Kind,
@@ -14,16 +16,8 @@ pub const TokenSig = struct {
     text: []const u8,
 };
 
-pub const NodeSig = struct {
-    tag: ast.Tag,
-    token: u32,
-    size: u32,
-};
-
-pub const NoteSig = struct {
-    node: u32,
-    note: ast.Note,
-};
+pub const NodeSig = ast.NodeRecipe;
+pub const NoteSig = ast.NoteRecipe;
 
 pub const ScopeAction = struct {
     name: []const u8,
@@ -42,10 +36,16 @@ pub const BucketKey = struct {
     hash: u64,
 };
 
+pub const ValidationKey = struct {
+    prefix: ast.PrefixHash,
+    pack: u64,
+};
+
 pub const Input = struct {
     tokens: []const TokenSig,
     nodes: []const NodeSig,
     notes: []const NoteSig,
+    lazy_body: ?ast.BodyRecipe = null,
     events: []const ScopeEvent,
     top_level: []const ScopeAction,
 };
@@ -55,24 +55,40 @@ pub const Capsule = struct {
     tokens: []const TokenSig,
     nodes: []const NodeSig,
     notes: []const NoteSig,
+    lazy_body: ?ast.BodyRecipe = null,
     events: []const ScopeEvent,
     top_level: []const ScopeAction,
 };
 
+pub fn hashToken(hasher: *std.hash.Wyhash, sig: TokenSig) void {
+    const kind: u8 = @intCast(@backingInt(sig.kind));
+    const punctuator: u8 = @intCast(@backingInt(sig.punctuator));
+    hasher.update(&.{kind});
+    hasher.update(&.{punctuator});
+    var length: [4]u8 = undefined;
+    std.mem.writeInt(u32, &length, @intCast(sig.text.len), .little);
+    hasher.update(&length);
+    hasher.update(sig.text);
+}
+
 pub fn prefixKey(sigs: []const TokenSig) BucketKey {
-    const prefix: u8 = @intCast(@min(sigs.len, 3));
+    const prefix: u8 = @intCast(@min(sigs.len, max_prefix));
     var hasher = std.hash.Wyhash.init(0x9e3779b97f4a7c15);
-    for (sigs[0..prefix]) |sig| {
-        const kind: u8 = @intCast(@backingInt(sig.kind));
-        const punctuator: u8 = @intCast(@backingInt(sig.punctuator));
-        hasher.update(&.{kind});
-        hasher.update(&.{punctuator});
-        var length: [4]u8 = undefined;
-        std.mem.writeInt(u32, &length, @intCast(sig.text.len), .little);
-        hasher.update(&length);
-        hasher.update(sig.text);
-    }
+    for (sigs[0..prefix]) |sig| hashToken(&hasher, sig);
     return .{ .prefix = prefix, .hash = hasher.final() };
+}
+
+pub fn prefixKeys(sigs: []const TokenSig, keys: []BucketKey) void {
+    var hasher = std.hash.Wyhash.init(0x9e3779b97f4a7c15);
+    for (sigs, 0..) |sig, index| {
+        if (index >= keys.len) break;
+        hashToken(&hasher, sig);
+        var snapshot = hasher;
+        keys[index] = .{
+            .prefix = @intCast(index + 1),
+            .hash = snapshot.final(),
+        };
+    }
 }
 
 pub const Recorder = struct {
@@ -147,6 +163,7 @@ pub const Cache = struct {
     io: std.Io,
     arena: std.heap.ArenaAllocator,
     buckets: std.AutoHashMapUnmanaged(BucketKey, std.ArrayListUnmanaged(*Capsule)) = .empty,
+    validated: std.AutoHashMapUnmanaged(ValidationKey, void) = .empty,
     mutex: std.Io.Mutex = .init,
     hits: usize = 0,
     misses: usize = 0,
@@ -164,6 +181,7 @@ pub const Cache = struct {
         var lists = self.buckets.valueIterator();
         while (lists.next()) |list| list.deinit(self.gpa);
         self.buckets.deinit(self.gpa);
+        self.validated.deinit(self.gpa);
         self.arena.deinit();
         self.* = undefined;
     }
@@ -218,6 +236,10 @@ pub const Cache = struct {
         }
         const nodes = try alloc.dupe(NodeSig, input.nodes);
         const notes = try alloc.dupe(NoteSig, input.notes);
+        const lazy_body: ?ast.BodyRecipe = if (input.lazy_body) |body| .{
+            .nodes = try alloc.dupe(NodeSig, body.nodes),
+            .notes = try alloc.dupe(NoteSig, body.notes),
+        } else null;
         const events = try alloc.alloc(ScopeEvent, input.events.len);
         for (input.events, events) |source, *dest| {
             dest.* = try cloneEvent(alloc, source);
@@ -232,6 +254,7 @@ pub const Cache = struct {
             .tokens = tokens,
             .nodes = nodes,
             .notes = notes,
+            .lazy_body = lazy_body,
             .events = events,
             .top_level = top_level,
         };
@@ -240,6 +263,20 @@ pub const Cache = struct {
         if (!entry.found_existing) entry.value_ptr.* = .empty;
         try entry.value_ptr.append(self.gpa, capsule);
         self.entries += 1;
+    }
+
+    pub fn isValidated(self: *Cache, key: ValidationKey) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.validated.contains(key);
+    }
+
+    pub fn markValidated(self: *Cache, key: ValidationKey) !void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.validated.count() >= max_validations) return;
+        if (self.validated.contains(key)) return;
+        try self.validated.put(self.gpa, key, {});
     }
 
     pub fn recordHit(self: *Cache) void {

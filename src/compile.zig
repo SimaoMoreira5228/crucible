@@ -296,8 +296,13 @@ fn compilePass(
 
     const ig = c.ig_context_new() orelse return error.OutOfMemory;
     defer c.ig_context_free(ig);
+    var body_scratch: std.heap.ArenaAllocator = .init(gpa);
+    defer body_scratch.deinit();
     var lowering = context.Context{
+        .gpa = gpa,
         .arena = frontend,
+        .body_scratch = &body_scratch,
+        .validation_cache = settings.semantic_cache,
         .tree = &tree,
         .tokens = tokens.items,
         .packing = packing.items,
@@ -357,8 +362,13 @@ fn validateDeferred(
     const arena = scratch.allocator();
     const ig = c.ig_context_new() orelse return error.OutOfMemory;
     defer c.ig_context_free(ig);
+    var body_scratch: std.heap.ArenaAllocator = .init(gpa);
+    defer body_scratch.deinit();
     var validation = context.Context{
+        .gpa = gpa,
         .arena = arena,
+        .body_scratch = &body_scratch,
+        .validation_cache = input.validation_cache,
         .tree = input.tree,
         .tokens = input.tokens,
         .packing = input.packing,

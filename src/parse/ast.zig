@@ -113,9 +113,42 @@ pub const Note = struct {
     }
 };
 
+pub const NodeRecipe = struct {
+    tag: Tag,
+    token: u32,
+    size: u32,
+};
+
+pub const NoteRecipe = struct {
+    node: u32,
+    note: Note,
+};
+
+pub const BodyRecipe = struct {
+    nodes: []const NodeRecipe = &.{},
+    notes: []const NoteRecipe = &.{},
+};
+
+pub const LazyBody = struct {
+    recipe: BodyRecipe,
+    token_base: u32,
+};
+
+pub const MaterializedBody = struct {
+    tree: Ast,
+    body: u32,
+};
+
+pub const PrefixHash = struct {
+    primary: u64,
+    secondary: u64,
+};
+
 pub const Ast = struct {
     nodes: std.MultiArrayList(Node) = .empty,
     notes: std.AutoHashMapUnmanaged(u32, Note) = .empty,
+    lazy_bodies: std.AutoHashMapUnmanaged(u32, LazyBody) = .empty,
+    prefix_hashes: std.AutoHashMapUnmanaged(u32, PrefixHash) = .empty,
 
     // NOTE: yields the direct children of a node from the last to the first.
     pub const Children = struct {
@@ -138,5 +171,29 @@ pub const Ast = struct {
 
     pub fn root(self: *const Ast) u32 {
         return @intCast(self.nodes.len - 1);
+    }
+
+    pub fn materializeBody(
+        self: *const Ast,
+        arena: std.mem.Allocator,
+        node: u32,
+    ) !?MaterializedBody {
+        const lazy = self.lazy_bodies.get(node) orelse return null;
+        if (lazy.recipe.nodes.len == 0) return null;
+        var tree = Ast{};
+        try tree.nodes.ensureTotalCapacity(arena, lazy.recipe.nodes.len);
+        for (lazy.recipe.nodes) |recipe| {
+            try tree.nodes.append(arena, .{
+                .tag = recipe.tag,
+                .token = lazy.token_base + recipe.token,
+                .size = recipe.size,
+            });
+        }
+        for (lazy.recipe.notes) |recipe| {
+            var note = recipe.note;
+            if (note.symbol) |offset| note.symbol = lazy.token_base + offset;
+            try tree.notes.put(arena, recipe.node, note);
+        }
+        return .{ .tree = tree, .body = @intCast(lazy.recipe.nodes.len - 1) };
     }
 };
