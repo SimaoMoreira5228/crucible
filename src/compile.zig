@@ -11,6 +11,7 @@ const Parser = @import("parse/parser.zig").Parser;
 const context = @import("lower/context.zig");
 const module = @import("lower/module.zig");
 const types = @import("sema/types.zig");
+const conventions_mod = @import("lower/callconv.zig");
 const semantic_capsule = @import("parse/capsule.zig");
 
 pub const Diagnostic = struct {
@@ -320,6 +321,11 @@ fn prepare(
         const name = if (bad.file < pp.file_names.items.len) pp.file_names.items[bad.file] else "";
         return .{ .failed = try makeDiagnostic(arena, name, bad.line, "unsupported #pragma pack") };
     }
+    var conventions: std.ArrayList(conventions_mod.Definition) = .empty;
+    if (try conventions_mod.parsePragmas(frontend, pp.pragmas.items, &conventions)) |bad| {
+        const name = if (bad.file < pp.file_names.items.len) pp.file_names.items[bad.file] else "";
+        return .{ .failed = try makeDiagnostic(arena, name, bad.line, bad.message) };
+    }
     var parser = try Parser.init(gpa, frontend, &pp.identifiers, tokens.items);
     parser.capsule_cache = settings.semantic_cache;
     if (settings.semantic_cache != null) {
@@ -342,6 +348,11 @@ fn prepare(
     defer if (!keep_context) c.ig_context_free(ig);
     var body_scratch: std.heap.ArenaAllocator = .init(gpa);
     defer body_scratch.deinit();
+    const ig_module = c.ig_module_new(ig, "crucible") orelse return error.OutOfMemory;
+    if (try conventions_mod.registerModule(frontend, ig_module, conventions.items)) |bad| {
+        const name = if (bad.file < pp.file_names.items.len) pp.file_names.items[bad.file] else "";
+        return .{ .failed = try makeDiagnostic(arena, name, bad.line, bad.message) };
+    }
     var lowering = context.Context{
         .gpa = gpa,
         .arena = frontend,
@@ -353,9 +364,10 @@ fn prepare(
         .tree = &tree,
         .tokens = tokens.items,
         .packing = packing.items,
+        .conventions = conventions.items,
         .names = &pp.identifiers,
         .context = ig,
-        .module = c.ig_module_new(ig, "crucible") orelse return error.OutOfMemory,
+        .module = ig_module,
         .types = try types.Table.init(frontend),
     };
     if (settings.debug) lowering.debug_files = try addFiles(frontend, lowering.module, path, pp.file_names.items);
@@ -514,6 +526,7 @@ fn validateDeferred(
         .tree = input.tree,
         .tokens = input.tokens,
         .packing = input.packing,
+        .conventions = input.conventions,
         .names = input.names,
         .context = ig,
         .module = c.ig_module_new(ig, "validation") orelse return error.OutOfMemory,

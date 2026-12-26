@@ -255,14 +255,25 @@ fn definition(ctx: *Context, node: u32) Error!void {
     }
     const name = ctx.symbols.get(header.id).?.storage.function;
     const result = try ctx.irType(node, signature.child);
-    const emitted = try ctx.check(node, c.ig_func_new(
-        ctx.module,
-        name.ptr,
-        declarations.irConvention(signature.convention),
-        parameters.ptr,
-        parameters.len,
-        result,
-    ));
+    const emitted = if (signature.convention == .custom)
+        try ctx.check(node, c.ig_func_new_custom(
+            ctx.module,
+            name.ptr,
+            (try declarations.customConventionName(ctx, node, signature.convention_name)).ptr,
+            parameters.ptr,
+            parameters.len,
+            result,
+        ))
+    else
+        try ctx.check(node, c.ig_func_new(
+            ctx.module,
+            name.ptr,
+            declarations.irConvention(signature.convention) orelse
+                return ctx.fail(node, "internal error: missing built-in calling convention"),
+            parameters.ptr,
+            parameters.len,
+            result,
+        ));
     if (specified.static) try ctx.succeed(node, c.ig_func_set_linkage(emitted, c.IG_LINKAGE_LOCAL));
     const function_note = try ctx.note(node);
     if (function_note.tail) return ctx.fail(node, "musttail applies only to return statements");
@@ -292,6 +303,7 @@ fn definition(ctx: *Context, node: u32) Error!void {
         .name = ctx.names.name(header.id),
         .result = signature.child,
         .convention = signature.convention,
+        .convention_name = signature.convention_name,
     };
     ctx.function = &function;
     defer ctx.function = null;

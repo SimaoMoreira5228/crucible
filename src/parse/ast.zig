@@ -105,6 +105,8 @@ pub const Note = struct {
     tail: bool = false,
     preserve_none: bool = false,
     preserve_most: bool = false,
+    // NOTE: the token of the name in `[[ingot::callconv(name)]]`.
+    convention: ?u32 = null,
 
     pub fn merge(self: *Note, other: Note) void {
         self.packed_layout = self.packed_layout or other.packed_layout;
@@ -118,6 +120,7 @@ pub const Note = struct {
         self.tail = self.tail or other.tail;
         self.preserve_none = self.preserve_none or other.preserve_none;
         self.preserve_most = self.preserve_most or other.preserve_most;
+        if (other.convention != null) self.convention = other.convention;
     }
 };
 
@@ -200,6 +203,7 @@ pub const Ast = struct {
         for (lazy.recipe.notes) |recipe| {
             var note = recipe.note;
             if (note.symbol) |offset| note.symbol = lazy.token_base + offset;
+            if (note.convention) |offset| note.convention = lazy.token_base + offset;
             try tree.notes.put(arena, recipe.node, note);
         }
         return .{ .tree = tree, .body = @intCast(lazy.recipe.nodes.len - 1) };

@@ -5,6 +5,7 @@ const types = @import("../sema/types.zig");
 const expression = @import("expression.zig");
 const record = @import("record.zig");
 const declaration = @import("declaration.zig");
+const conventions_mod = @import("callconv.zig");
 const builtin = @import("builtin.zig");
 const library = @import("library.zig");
 const Id = @import("../lex/identifiers.zig").Id;
@@ -102,16 +103,42 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
         }
     }
     const result = try ctx.irType(node, found.child);
-    const cc = declaration.irConvention(found.convention);
-    const emitted = if (tail)
-        (if (direct) |name|
-            c.ig_call_symbol_ex(builder, name.ptr, result, arguments.ptr, count, cc, 1)
+    const tail_flag: c_int = @intFromBool(tail);
+    const emitted = if (found.convention == .custom) blk: {
+        const convention = try declaration.customConventionName(ctx, node, found.convention_name);
+        break :blk if (direct) |name|
+            c.ig_call_symbol_custom(
+                builder,
+                name.ptr,
+                result,
+                arguments.ptr,
+                count,
+                convention.ptr,
+                tail_flag,
+            )
         else
-            c.ig_call_indirect_ex(builder, indirect, arguments.ptr, count, result, cc, 1))
-    else if (direct) |name|
-        c.ig_call_symbol(builder, name.ptr, result, arguments.ptr, count, cc)
-    else
-        c.ig_call_indirect(builder, indirect, arguments.ptr, count, result, cc);
+            c.ig_call_indirect_custom(
+                builder,
+                indirect,
+                arguments.ptr,
+                count,
+                result,
+                convention.ptr,
+                tail_flag,
+            );
+    } else blk: {
+        const cc = declaration.irConvention(found.convention) orelse
+            return ctx.fail(node, "internal error: missing built-in calling convention");
+        break :blk if (tail)
+            (if (direct) |name|
+                c.ig_call_symbol_ex(builder, name.ptr, result, arguments.ptr, count, cc, 1)
+            else
+                c.ig_call_indirect_ex(builder, indirect, arguments.ptr, count, result, cc, 1))
+        else if (direct) |name|
+            c.ig_call_symbol(builder, name.ptr, result, arguments.ptr, count, cc)
+        else
+            c.ig_call_indirect(builder, indirect, arguments.ptr, count, result, cc);
+    };
     const value = try ctx.check(node, emitted);
     if (found.variadic or found.unprototyped) {
         const named: u32 = @intCast(if (found.unprototyped) count else found.parameters.len);
@@ -130,14 +157,76 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
     return .{ .type = found.child, .value = value };
 }
 
+fn validateCustomTail(ctx: *Context, node: u32, found: types.Type) Error!void {
+    const function = ctx.function.?;
+    const target = conventions_mod.hostTarget() orelse
+        return ctx.fail(node, "custom calling conventions are not supported on this target");
+    const name = found.convention_name orelse
+        return ctx.fail(node, "internal error: custom calling convention without a name");
+    const callee = conventions_mod.find(ctx.conventions, name, target) orelse
+        return ctx.fail(node, try std.fmt.allocPrint(
+            ctx.arena,
+            "calling convention {s} is not declared for {s}",
+            .{ name, target.name() },
+        ));
+    const caller_preserved: []const []const u8 = switch (function.convention) {
+        .c => conventions_mod.cPreserved(target),
+        .preserve_none => &.{},
+        .preserve_most => conventions_mod.preserveMostPreserved(target),
+        .custom => blk: {
+            const caller_name = function.convention_name orelse
+                return ctx.fail(node, "internal error: custom calling convention without a name");
+            const caller = conventions_mod.find(ctx.conventions, caller_name, target) orelse
+                return ctx.fail(node, try std.fmt.allocPrint(
+                    ctx.arena,
+                    "calling convention {s} is not declared for {s}",
+                    .{ caller_name, target.name() },
+                ));
+            break :blk caller.preserved;
+        },
+    };
+    if (conventions_mod.listsOverlap(target, callee.args, caller_preserved) or
+        conventions_mod.listsOverlap(target, callee.fp_args, caller_preserved))
+    {
+        return ctx.fail(node, "musttail call arguments use registers preserved by the calling convention");
+    }
+    if (found.child != types.void_type) {
+        const result = ctx.types.get(found.child);
+        const class: conventions_mod.RegisterClass = if (result.kind == .floating) .fpr else .gpr;
+        const callee_return = conventions_mod.firstReturnRegister(callee, class) orelse
+            return ctx.fail(node, "internal error: custom convention is missing a validated return register");
+        const caller_return = switch (function.convention) {
+            .custom => blk: {
+                const caller_name = function.convention_name orelse
+                    return ctx.fail(node, "internal error: custom calling convention without a name");
+                const caller = conventions_mod.find(ctx.conventions, caller_name, target) orelse
+                    return ctx.fail(node, try std.fmt.allocPrint(
+                        ctx.arena,
+                        "calling convention {s} is not declared for {s}",
+                        .{ caller_name, target.name() },
+                    ));
+                break :blk conventions_mod.firstReturnRegister(caller, class) orelse
+                    return ctx.fail(node, "internal error: custom convention is missing a validated return register");
+            },
+            else => conventions_mod.cReturnRegister(target, class),
+        };
+        if (callee_return.class != caller_return.class or callee_return.index != caller_return.index) {
+            return ctx.fail(node, "musttail custom call result register must match the enclosing function");
+        }
+    }
+}
+
 fn validateTailCall(ctx: *Context, node: u32, found: @import("../sema/types.zig").Type) Error!void {
     const function = ctx.function.?;
     if (found.convention == .preserve_most) {
         return ctx.fail(node, "musttail does not support preserve_most calls");
     }
-    if (found.convention != function.convention) {
+    if ((found.convention == .preserve_none or function.convention == .preserve_none) and
+        found.convention != function.convention)
+    {
         return ctx.fail(node, "musttail call convention must match the enclosing function");
     }
+    if (found.convention == .custom) try validateCustomTail(ctx, node, found);
     if (found.variadic or found.unprototyped) {
         return ctx.fail(node, "musttail does not support variadic or unprototyped calls");
     }

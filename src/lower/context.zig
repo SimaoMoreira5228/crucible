@@ -6,6 +6,7 @@ const Id = @import("../lex/identifiers.zig").Id;
 const ast = @import("../parse/ast.zig");
 const capsule = @import("../parse/capsule.zig");
 const types = @import("../sema/types.zig");
+const conventions_mod = @import("callconv.zig");
 
 pub const Error = error{ CompileFailed, OutOfMemory };
 
@@ -99,6 +100,7 @@ pub const Function = struct {
     name: []const u8,
     result: types.Id,
     convention: types.CallingConvention = .c,
+    convention_name: ?[]const u8 = null,
     // NOTE: sealed only at the end, when every predecessor is known.
     blocks: std.ArrayList(*c.ig_block) = .empty,
     labels: std.AutoHashMapUnmanaged(Id, *c.ig_block) = .empty,
@@ -148,6 +150,8 @@ pub const Context = struct {
     // NOTE: what was declared `weak`, with where, until a definition takes it off.
     weak: std.AutoArrayHashMapUnmanaged(Id, u32) = .empty,
     packing: []const @import("../pp/pack.zig").Change = &.{},
+    // NOTE: the frontend-defined calling conventions declared by `#pragma ingot callconv`.
+    conventions: []const conventions_mod.Definition = &.{},
     names: *const Identifiers,
     context: *c.ig_context,
     module: *c.ig_module,

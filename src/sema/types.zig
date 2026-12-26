@@ -7,6 +7,7 @@ pub const CallingConvention = enum {
     c,
     preserve_none,
     preserve_most,
+    custom,
 };
 
 pub const Kind = enum {
@@ -74,6 +75,7 @@ pub const Type = struct {
     // NOTE: a function declared with `()`, whose calls are not checked.
     unprototyped: bool = false,
     convention: CallingConvention = .c,
+    convention_name: ?[]const u8 = null,
 };
 
 pub const void_type: Id = 0;
@@ -117,6 +119,14 @@ const basic = [_]Type{
     .{ .kind = .integer, .bits = 128, .signed = true },
     .{ .kind = .integer, .bits = 128 },
 };
+
+pub fn sameConvention(a: Type, b: Type) bool {
+    if (a.convention != b.convention) return false;
+    if (a.convention != .custom) return true;
+    const left = a.convention_name orelse return false;
+    const right = b.convention_name orelse return false;
+    return std.mem.eql(u8, left, right);
+}
 
 pub const Table = struct {
     entries: std.ArrayList(Type) = .empty,
@@ -202,7 +212,7 @@ pub const Table = struct {
             // NOTE: an array of unknown length is compatible with any length.
             .array => (x.count == null or y.count == null or x.count.? == y.count.?) and self.same(x.child, y.child),
             .function => {
-                if (x.convention != y.convention) return false;
+                if (!sameConvention(x, y)) return false;
                 if (x.parameters.len != y.parameters.len or !self.same(x.child, y.child)) return false;
                 for (x.parameters, y.parameters) |p, q| {
                     if (!self.same(self.plain(p), self.plain(q))) return false;

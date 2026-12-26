@@ -35,7 +35,8 @@ enum {
     CR_CAP_CHECK_NULL = 4,
     CR_CAP_MUSTTAIL = 8,
     CR_CAP_PRESERVE_NONE = 16,
-    CR_CAP_PRESERVE_MOST = 32
+    CR_CAP_PRESERVE_MOST = 32,
+    CR_CAP_CUSTOM_CALLCONV = 64
 };
 
 typedef struct cr_options {

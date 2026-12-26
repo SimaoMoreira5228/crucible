@@ -264,6 +264,7 @@ pub const Parser = struct {
         for (candidate.notes) |saved| {
             var note = saved.note;
             if (note.symbol) |offset| note.symbol = start_token + offset;
+            if (note.convention) |offset| note.convention = start_token + offset;
             const node_index: u32 = @intCast(start_node + saved.node);
             try self.tree.notes.put(self.arena, node_index, note);
         }
@@ -362,6 +363,10 @@ pub const Parser = struct {
             if (note.symbol) |symbol_index| {
                 if (symbol_index < start_token or symbol_index >= end_token) return;
                 note.symbol = symbol_index - start_token;
+            }
+            if (note.convention) |name_index| {
+                if (name_index < start_token or name_index >= end_token) return;
+                note.convention = name_index - start_token;
             }
             if (split_body and index >= body_start and index < root_index) {
                 try body_notes.append(scratch, .{ .node = @intCast(index - body_start), .note = note });
@@ -521,6 +526,18 @@ pub const Parser = struct {
                     try self.pushNote(.{ .preserve_none = true });
                 } else if (std.mem.eql(u8, name.text, "preserve_most")) {
                     try self.pushNote(.{ .preserve_most = true });
+                } else if (std.mem.eql(u8, name.text, "callconv") and
+                    std.mem.eql(u8, first.text, "ingot"))
+                {
+                    try self.expect(.l_paren, "expected ( after ingot::callconv");
+                    const argument = self.peek(0);
+                    if (argument.kind != .identifier) {
+                        return self.fail("expected a calling convention name in ingot::callconv");
+                    }
+                    const name_index: u32 = @intCast(self.at);
+                    self.at += 1;
+                    try self.expect(.r_paren, "expected ) after ingot::callconv name");
+                    try self.pushNote(.{ .convention = name_index });
                 } else if (std.mem.eql(u8, first.text, "ingot")) {
                     return self.fail("unsupported ingot attribute");
                 }
@@ -610,13 +627,26 @@ pub const Parser = struct {
         }
     }
 
+    fn conventionName(self: *const Parser, note: ast.Note) ?[]const u8 {
+        if (note.preserve_none) return "preserve_none";
+        if (note.preserve_most) return "preserve_most";
+        if (note.convention) |index| {
+            if (index < self.tokens.len) return self.tokens[index].text;
+        }
+        return null;
+    }
+
     fn pushNote(self: *Parser, note: ast.Note) Error!void {
-        if (note.preserve_none or note.preserve_most) {
+        if (self.conventionName(note)) |wanted| {
             for (self.pending.items) |existing| {
-                if ((existing.preserve_none and note.preserve_most) or
-                    (existing.preserve_most and note.preserve_none))
-                {
-                    return self.fail("conflicting preserve_none and preserve_most attributes");
+                if (self.conventionName(existing)) |previous| {
+                    if (std.mem.eql(u8, previous, wanted)) continue;
+                    if ((std.mem.eql(u8, previous, "preserve_none") and std.mem.eql(u8, wanted, "preserve_most")) or
+                        (std.mem.eql(u8, previous, "preserve_most") and std.mem.eql(u8, wanted, "preserve_none")))
+                    {
+                        return self.fail("conflicting preserve_none and preserve_most attributes");
+                    }
+                    return self.fail("conflicting calling convention attributes");
                 }
             }
         }

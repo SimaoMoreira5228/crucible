@@ -236,6 +236,42 @@ int main(void) {
     cr_result_destroy(&result);
     options.emit = CR_EMIT_OBJECT;
 
+    if ((cr_capabilities() & CR_CAP_CUSTOM_CALLCONV) == 0) return 42;
+#if defined(__x86_64__)
+    static const uint8_t custom_source[] =
+        "#pragma ingot callconv vm x86_64 args(r12, r13) returns(rax) preserved(none)\n"
+        "long add_vm(long a, long b) [[ingot::callconv(vm)]] { return a + b; }\n"
+        "long call_vm(long a, long b) { return add_vm(a, b); }\n";
+#elif defined(__aarch64__)
+    static const uint8_t custom_source[] =
+        "#pragma ingot callconv vm aarch64 args(x19, x20) returns(x0) preserved(none)\n"
+        "long add_vm(long a, long b) [[ingot::callconv(vm)]] { return a + b; }\n"
+        "long call_vm(long a, long b) { return add_vm(a, b); }\n";
+#elif defined(__riscv)
+    static const uint8_t custom_source[] =
+        "#pragma ingot callconv vm riscv64 args(s1, s2) returns(a0) preserved(none)\n"
+        "long add_vm(long a, long b) [[ingot::callconv(vm)]] { return a + b; }\n"
+        "long call_vm(long a, long b) { return add_vm(a, b); }\n";
+#endif
+    options.emit = CR_EMIT_IR;
+    if (cr_compile(session, "custom.c", custom_source, sizeof(custom_source) - 1, &options, &result) !=
+            CR_OK ||
+        result.data == NULL || !has_text(result.data, result.data_len, "func callconv @vm @add_vm") ||
+        !has_text(result.data, result.data_len, "call.i64 callconv @vm @add_vm")) {
+        return 43;
+    }
+    cr_result_destroy(&result);
+    static const uint8_t bad_custom_pragma[] = "#pragma ingot callconv vm\n";
+    if (cr_compile(session, "bad_custom.c", bad_custom_pragma, sizeof(bad_custom_pragma) - 1,
+            &options, &result) != CR_COMPILE_ERROR ||
+        result.diagnostic_message == NULL ||
+        !has_text(result.diagnostic_message, strlen(result.diagnostic_message),
+            "expected a target architecture")) {
+        return 44;
+    }
+    cr_result_destroy(&result);
+    options.emit = CR_EMIT_OBJECT;
+
     cr_session_destroy(session);
     return 0;
 }
