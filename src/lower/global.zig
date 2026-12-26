@@ -330,6 +330,9 @@ pub fn declare(
     }
     const external = specified.external and initial == null;
     const note = try ctx.note(node);
+    if (note.cleanup != null) {
+        return ctx.fail(node, "cleanup applies only to automatic variables");
+    }
     if (note.constructor or note.destructor) {
         return ctx.fail(node, "constructor and destructor apply only to functions");
     }

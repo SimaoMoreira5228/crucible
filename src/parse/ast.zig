@@ -109,6 +109,8 @@ pub const Note = struct {
     visibility: ?Visibility = null,
     constructor: bool = false,
     destructor: bool = false,
+    // NOTE: the token of the function `cleanup` names.
+    cleanup: ?u32 = null,
     transparent: bool = false,
     bounds: u32 = 0,
     tail: bool = false,
@@ -131,6 +133,7 @@ pub const Note = struct {
         if (other.visibility != null) self.visibility = other.visibility;
         self.constructor = self.constructor or other.constructor;
         self.destructor = self.destructor or other.destructor;
+        if (other.cleanup != null) self.cleanup = other.cleanup;
         self.transparent = self.transparent or other.transparent;
         self.bounds = @max(self.bounds, other.bounds);
         self.tail = self.tail or other.tail;
@@ -224,6 +227,7 @@ pub const Ast = struct {
             if (note.symbol) |offset| note.symbol = lazy.token_base + offset;
             if (note.convention) |offset| note.convention = lazy.token_base + offset;
             if (note.gc) |offset| note.gc = lazy.token_base + offset;
+            if (note.cleanup) |offset| note.cleanup = lazy.token_base + offset;
             try tree.notes.put(arena, recipe.node, note);
         }
         return .{ .tree = tree, .body = @intCast(lazy.recipe.nodes.len - 1) };

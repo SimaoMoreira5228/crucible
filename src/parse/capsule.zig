@@ -466,7 +466,7 @@ pub fn tokenSig(token: Token) TokenSig {
 }
 
 const store_magic = "IGSM";
-const store_version: u16 = 7;
+const store_version: u16 = 8;
 const StoreError = error{ CorruptStore, StoreTooLarge, OutOfMemory };
 
 fn storeName(key: BucketKey, buffer: *[64]u8) []const u8 {
@@ -546,6 +546,12 @@ fn putNote(list: *std.ArrayList(u8), gpa: std.mem.Allocator, saved: NoteSig) !vo
         try putU8(list, gpa, 0);
     }
     try putU8(list, gpa, @intFromBool(saved.note.gc_ref));
+    if (saved.note.cleanup) |name| {
+        try putU8(list, gpa, 1);
+        try putU32(list, gpa, name);
+    } else {
+        try putU8(list, gpa, 0);
+    }
 }
 
 fn putAction(list: *std.ArrayList(u8), gpa: std.mem.Allocator, action: ScopeAction) !void {
@@ -679,7 +685,7 @@ fn readNodes(reader: *Reader, arena: std.mem.Allocator) ![]const NodeSig {
 
 fn readNotes(reader: *Reader, arena: std.mem.Allocator) ![]const NoteSig {
     const count = try reader.readU32();
-    if (count > max_nodes or count > reader.remaining() / 18) return error.CorruptStore;
+    if (count > max_nodes or count > reader.remaining() / 19) return error.CorruptStore;
     const result = try arena.alloc(NoteSig, count);
     for (result) |*saved| {
         const node = try reader.readU32();
@@ -708,6 +714,7 @@ fn readNotes(reader: *Reader, arena: std.mem.Allocator) ![]const NoteSig {
         note.secret = try reader.flag();
         if (try reader.flag()) note.gc = try reader.readU32();
         note.gc_ref = try reader.flag();
+        if (try reader.flag()) note.cleanup = try reader.readU32();
         saved.* = .{ .node = node, .note = note };
     }
     return result;

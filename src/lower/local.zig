@@ -7,6 +7,7 @@ const expression = @import("expression.zig");
 const global = @import("global.zig");
 const control = @import("control.zig");
 const variable_array = @import("variable_array.zig");
+const scope_exit = @import("scope_exit.zig");
 const literal = @import("literal.zig");
 
 const Context = context.Context;
@@ -35,6 +36,12 @@ pub fn declaration(ctx: *Context, node: u32) Error!void {
         declared.type = try declarations.attributed(ctx, item, declared.type);
         const id = declared.name orelse return ctx.fail(item, "a declaration without a name");
         const initial: ?u32 = if (inner.len > 1) inner[1] else null;
+        if (note.cleanup != null) {
+            const function_type = ctx.types.get(declared.type).kind == .function;
+            if (specified.typedef or specified.static or specified.external or function_type) {
+                return ctx.fail(item, "cleanup applies only to automatic variables");
+            }
+        }
 
         if (specified.thread_local and !specified.static and !specified.external) {
             return ctx.fail(item, "a thread local variable must be static or extern");
@@ -43,7 +50,9 @@ pub fn declaration(ctx: *Context, node: u32) Error!void {
             try ctx.declare(id, .{ .type = declared.type, .storage = .type_name });
         } else if (ctx.types.get(declared.type).kind == .function) {
             try declarations.declareFunction(ctx, item, id, declared.type, note);
-        } else if (specified.constant and ctx.types.isInteger(declared.type) and initial != null) {
+        } else if (specified.constant and ctx.types.isInteger(declared.type) and initial != null and
+            note.cleanup == null)
+        {
             try global.constantObject(ctx, id, declared.type, initial.?);
         } else if (specified.static or specified.external) {
             try global.declare(ctx, item, id, declared.type, specified, initial);
@@ -56,10 +65,12 @@ pub fn declaration(ctx: *Context, node: u32) Error!void {
 fn variable(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id, declared: types.Id, initial: ?u32) Error!void {
     const function = ctx.function.?;
     var kind = declared;
+    const note = try ctx.note(node);
     if (variable_array.isVariable(ctx, kind)) {
         if (initial != null) return ctx.fail(node, "a variable length array cannot be initialized");
-        const alignment = @max(ctx.types.alignment(kind), (try ctx.note(node)).alignment);
+        const alignment = @max(ctx.types.alignment(kind), note.alignment);
         const address = try variable_array.allocate(ctx, node, kind, alignment);
+        if (note.cleanup) |token| try scope_exit.declareCleanup(ctx, node, token, address);
         return ctx.declare(id, .{ .type = kind, .storage = .{ .local = address } });
     }
     if (initial) |found| kind = try global.completeArray(ctx, found, kind);
@@ -67,7 +78,8 @@ fn variable(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id, 
 
     const kind_type = ctx.types.get(kind);
     const needs_memory = kind_type.kind == .array or kind_type.kind == .record or
-        ctx.types.isVolatile(kind) or ctx.types.isAtomic(kind) or function.addressed.contains(id);
+        ctx.types.isVolatile(kind) or ctx.types.isAtomic(kind) or function.addressed.contains(id) or
+        note.cleanup != null;
     if (!needs_memory) {
         const handle = try ctx.check(node, c.ig_builder_var(function.builder, try ctx.irType(node, kind)));
         try ctx.declare(id, .{ .type = kind, .storage = .{ .variable = handle } });
@@ -78,10 +90,11 @@ fn variable(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id, 
         return;
     }
 
-    const alignment = @max(ctx.types.alignment(kind), (try ctx.note(node)).alignment);
+    const alignment = @max(ctx.types.alignment(kind), note.alignment);
     const address = try control.allocate(ctx, node, size, alignment);
     try ctx.declare(id, .{ .type = kind, .storage = .{ .local = address } });
     if (initial) |found| try initialize(ctx, found, kind, address);
+    if (note.cleanup) |token| try scope_exit.declareCleanup(ctx, node, token, address);
 }
 
 pub fn compoundLiteral(ctx: *Context, node: u32) Error!context.Place {

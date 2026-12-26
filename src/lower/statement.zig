@@ -5,11 +5,13 @@ const types = @import("../sema/types.zig");
 const constant = @import("constant.zig");
 const expression = @import("expression.zig");
 const control = @import("control.zig");
-const variable_array = @import("variable_array.zig");
+const scope_exit = @import("scope_exit.zig");
 const local = @import("local.zig");
 
 const Context = context.Context;
 const Error = context.Error;
+
+const goto_into_scope = "goto enters the scope of a variable length array or cleanup variable";
 
 pub fn statement(ctx: *Context, node: u32) Error!void {
     try ctx.checkCancelled();
@@ -27,12 +29,12 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
             const outer = function.scope;
             function.scope = scope;
             defer function.scope = outer;
-            const depth = function.stack_marks.items.len;
+            const depth = function.exits.items.len;
             for (try ctx.children(node)) |child| {
                 try statement(ctx, child);
             }
-            try variable_array.release(ctx, node, depth);
-            function.stack_marks.shrinkRetainingCapacity(depth);
+            try scope_exit.release(ctx, node, depth);
+            function.exits.shrinkRetainingCapacity(depth);
             try ctx.leaveScope(scope);
         },
         .declaration => try local.declaration(ctx, node),
@@ -45,13 +47,13 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
         .@"while", .do_while, .@"for" => try loop(ctx, node),
         .@"break" => {
             const found = function.loop orelse return ctx.fail(node, "break outside a loop");
-            try variable_array.release(ctx, node, found.exit_depth);
+            try scope_exit.release(ctx, node, found.exit_depth);
             try control.jump(ctx, node, found.exit);
         },
         .@"continue" => {
             const found = function.loop orelse return ctx.fail(node, "continue outside a loop");
             const target = found.next orelse return ctx.fail(node, "continue outside a loop");
-            try variable_array.release(ctx, node, found.next_depth);
+            try scope_exit.release(ctx, node, found.next_depth);
             try control.jump(ctx, node, target);
         },
         .@"switch" => try switchStatement(ctx, node),
@@ -59,19 +61,19 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
         .label => {
             const id = ctx.token(node).id;
             const target = try labelBlock(ctx, node, id);
-            const stack_marks = try ctx.arena.dupe(*c.ig_value, function.stack_marks.items);
-            if ((try function.defined_labels.fetchPut(ctx.arena, id, .{ .stack_marks = stack_marks })) != null) {
+            const exits = try ctx.arena.dupe(scope_exit.Exit, function.exits.items);
+            if ((try function.defined_labels.fetchPut(ctx.arena, id, .{ .exits = exits })) != null) {
                 return ctx.fail(node, "duplicate label");
             }
             const previous = function.current.?;
             const was_terminated = function.terminated;
             if (function.pending_gotos.fetchRemove(id)) |pending| {
                 for (pending.value.items) |jump| {
-                    if (!hasStackPrefix(stack_marks, jump.stack_marks)) {
-                        return ctx.fail(node, "goto enters the scope of a variable length array");
+                    if (!scope_exit.isPrefix(exits, jump.exits)) {
+                        return ctx.fail(node, goto_into_scope);
                     }
                     control.at(ctx, jump.block);
-                    try variable_array.releaseMarks(ctx, node, jump.stack_marks, stack_marks.len);
+                    try scope_exit.releaseFrom(ctx, node, jump.exits, exits.len);
                     try control.jump(ctx, node, target);
                 }
             }
@@ -86,12 +88,12 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
         .computed_goto => try computedGoto(ctx, node),
         .goto => {
             const id = ctx.token((try ctx.children(node))[0]).id;
-            const stack_marks = function.stack_marks.items;
+            const exits = function.exits.items;
             if (function.defined_labels.get(id)) |label| {
-                if (!hasStackPrefix(label.stack_marks, stack_marks)) {
-                    return ctx.fail(node, "goto enters the scope of a variable length array");
+                if (!scope_exit.isPrefix(label.exits, exits)) {
+                    return ctx.fail(node, goto_into_scope);
                 }
-                try variable_array.release(ctx, node, label.stack_marks.len);
+                try scope_exit.release(ctx, node, label.exits.len);
                 try control.jump(ctx, node, try labelBlock(ctx, node, id));
             } else {
                 const block = try control.newBlock(ctx, node);
@@ -99,7 +101,7 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
                 if (!entry.found_existing) entry.value_ptr.* = .empty;
                 try entry.value_ptr.append(ctx.arena, .{
                     .block = block,
-                    .stack_marks = try ctx.arena.dupe(*c.ig_value, stack_marks),
+                    .exits = try ctx.arena.dupe(scope_exit.Exit, exits),
                 });
                 try control.jump(ctx, node, block);
             }
@@ -117,6 +119,7 @@ pub fn blockValue(ctx: *Context, node: u32) Error!context.Value {
     defer function.scope = outer;
 
     var result = context.Value{ .type = types.void_type };
+    const depth = function.exits.items.len;
     const children = try ctx.children(node);
     for (children, 0..) |child, index| {
         if (index + 1 == children.len and ctx.tag(child) == .expression_statement) {
@@ -126,6 +129,11 @@ pub fn blockValue(ctx: *Context, node: u32) Error!context.Value {
             try statement(ctx, child);
         }
     }
+    if (scope_exit.hasCleanups(function.exits.items, depth)) {
+        result = try scope_exit.preserve(ctx, node, result);
+    }
+    try scope_exit.release(ctx, node, depth);
+    function.exits.shrinkRetainingCapacity(depth);
     try ctx.leaveScope(scope);
     return result;
 }
@@ -175,18 +183,10 @@ fn labelBlock(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id
     return entry.value_ptr.*;
 }
 
-fn hasStackPrefix(prefix: []*c.ig_value, stack: []*c.ig_value) bool {
-    if (prefix.len > stack.len) return false;
-    for (prefix, stack[0..prefix.len]) |expected, found| {
-        if (expected != found) return false;
-    }
-    return true;
-}
-
 fn computedGoto(ctx: *Context, node: u32) Error!void {
     const function = ctx.function.?;
-    if (function.stack_marks.items.len != 0) {
-        return ctx.fail(node, "computed goto with an active variable length array is unsupported");
+    if (function.exits.items.len != 0) {
+        return ctx.fail(node, "computed goto with an active variable length array or cleanup is unsupported");
     }
     const target = try expression.rvalue(ctx, (try ctx.children(node))[0]);
     const selector = try expression.convert(ctx, node, target, types.unsigned_long);
@@ -210,8 +210,8 @@ pub fn finishDispatch(ctx: *Context, node: u32) Error!void {
     const blocks = try ctx.arena.alloc(*c.ig_block, labels.len);
     for (labels, values, blocks, 1..) |id, *number, *block, position| {
         if (function.defined_labels.get(id)) |label| {
-            if (label.stack_marks.len != 0) {
-                return ctx.fail(node, "computed goto to a label in a variable length array scope is unsupported");
+            if (label.exits.len != 0) {
+                return ctx.fail(node, "computed goto into a variable length array or cleanup scope is unsupported");
             }
         }
         number.* = position;
@@ -238,6 +238,9 @@ fn returnStatement(ctx: *Context, node: u32) Error!void {
     const note = try ctx.note(node);
     var value: ?*c.ig_value = null;
     if (note.tail) {
+        if (scope_exit.hasCleanups(function.exits.items, 0)) {
+            return ctx.fail(node, "musttail cannot skip a cleanup function");
+        }
         if (parts.len != 1 or ctx.tag(parts[0]) != .call) {
             return ctx.fail(node, "musttail applies only to returning a function call");
         }
@@ -251,11 +254,16 @@ fn returnStatement(ctx: *Context, node: u32) Error!void {
     } else if (parts.len > 0) {
         const found = try expression.rvalue(ctx, parts[0]);
         if (function.result != types.void_type) {
-            value = (try expression.convert(ctx, node, found, function.result)).value;
+            var converted = try expression.convert(ctx, node, found, function.result);
+            if (scope_exit.hasCleanups(function.exits.items, 0)) {
+                converted = try scope_exit.preserve(ctx, node, converted);
+            }
+            value = converted.value;
         }
     } else if (function.result != types.void_type) {
         return ctx.fail(node, "return without a value");
     }
+    try scope_exit.returnCleanups(ctx, node);
     try ctx.succeed(node, c.ig_builder_ret(function.builder, value));
     function.terminated = true;
 }
@@ -283,6 +291,7 @@ fn loop(ctx: *Context, node: u32) Error!void {
     const parts = try ctx.children(node);
     const kind = ctx.tag(node);
     const scope = ctx.enterScope();
+    const outer_depth = function.exits.items.len;
 
     var test_node: ?u32 = null;
     var step: ?u32 = null;
@@ -320,7 +329,7 @@ fn loop(ctx: *Context, node: u32) Error!void {
     }
 
     const outer = function.loop;
-    const depth = function.stack_marks.items.len;
+    const depth = function.exits.items.len;
     function.loop = .{ .exit = exit, .next = next, .exit_depth = depth, .next_depth = depth };
     control.at(ctx, inside);
     try statement(ctx, body);
@@ -335,6 +344,8 @@ fn loop(ctx: *Context, node: u32) Error!void {
     try control.jump(ctx, node, header);
 
     control.at(ctx, exit);
+    try scope_exit.release(ctx, node, outer_depth);
+    function.exits.shrinkRetainingCapacity(outer_depth);
     try ctx.leaveScope(scope);
 }
 
@@ -350,14 +361,14 @@ fn switchStatement(ctx: *Context, node: u32) Error!void {
     const exit = try control.newBlock(ctx, node);
     try control.jump(ctx, node, dispatch);
 
-    var cases = context.Switch{ .selector = selector.type };
+    var cases = context.Switch{ .selector = selector.type, .depth = function.exits.items.len };
     const outer_switch = function.switching;
     const outer_loop = function.loop;
     function.switching = &cases;
     function.loop = .{
         .exit = exit,
         .next = if (outer_loop) |found| found.next else null,
-        .exit_depth = function.stack_marks.items.len,
+        .exit_depth = function.exits.items.len,
         .next_depth = if (outer_loop) |found| found.next_depth else 0,
     };
     const body_start = try control.newBlock(ctx, node);
@@ -397,6 +408,9 @@ fn caseLabel(ctx: *Context, node: u32) Error!void {
     const function = ctx.function.?;
     const cases = function.switching orelse return ctx.fail(node, "case outside a switch");
     const parts = try ctx.children(node);
+    if (function.exits.items.len != cases.depth) {
+        return ctx.fail(node, "switch jumps into the scope of a variable length array or cleanup variable");
+    }
     const block = try control.newBlock(ctx, node);
     if (function.current.? == cases.body_start.?) {
         try ctx.succeed(node, c.ig_builder_unreachable(function.builder));

@@ -8,6 +8,7 @@ const capsule = @import("../parse/capsule.zig");
 const types = @import("../sema/types.zig");
 const conventions_mod = @import("callconv.zig");
 const gc_mod = @import("gc.zig");
+const scope_exit = @import("scope_exit.zig");
 const cancel_mod = @import("../cancel.zig");
 
 pub const Error = error{ CompileFailed, OutOfMemory, Cancelled };
@@ -72,7 +73,7 @@ pub const Place = struct {
 };
 
 pub const Loop = struct {
-    // NOTE: how many stack marks are held outside what `break` and `continue` leave.
+    // NOTE: how many scope exits are pending outside what `break` and `continue` leave.
     exit_depth: usize = 0,
     next_depth: usize = 0,
     exit: *c.ig_block,
@@ -94,6 +95,7 @@ pub const Switch = struct {
     blocks: std.ArrayList(*c.ig_block) = .empty,
     fallback: ?*c.ig_block = null,
     body_start: ?*c.ig_block = null,
+    depth: usize = 0,
 };
 
 pub const Dispatch = struct {
@@ -125,8 +127,8 @@ pub const Function = struct {
     pending_gotos: std.AutoHashMapUnmanaged(Id, std.ArrayList(PendingGoto)) = .empty,
     addressed: std.AutoHashMapUnmanaged(Id, void) = .empty,
     loop: ?Loop = null,
-    // NOTE: the stack as it was before each variable length array in a scope that is still open.
-    stack_marks: std.ArrayList(*c.ig_value) = .empty,
+    // NOTE: one for each variable length array or cleanup variable in a scope that is still open.
+    exits: std.ArrayList(scope_exit.Exit) = .empty,
     switching: ?*Switch = null,
     // NOTE: whether the current block already ends in a jump or return.
     terminated: bool = false,
@@ -134,12 +136,12 @@ pub const Function = struct {
 };
 
 pub const LabelState = struct {
-    stack_marks: []*c.ig_value,
+    exits: []const scope_exit.Exit,
 };
 
 pub const PendingGoto = struct {
     block: *c.ig_block,
-    stack_marks: []*c.ig_value,
+    exits: []const scope_exit.Exit,
 };
 
 pub const Context = struct {

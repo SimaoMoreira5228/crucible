@@ -46,20 +46,8 @@ pub fn size(ctx: *Context, node: u32, kind: types.Id) Error!*c.ig_value {
 pub fn allocate(ctx: *Context, node: u32, kind: types.Id, alignment: u32) Error!*c.ig_value {
     const function = ctx.function.?;
     const saved = try ctx.check(node, c.ig_stack_save(function.builder));
-    try function.stack_marks.append(ctx.arena, saved);
+    try function.exits.append(ctx.arena, .{ .stack = saved });
     const byte = try ctx.irType(node, types.char_type);
     const bytes = try size(ctx, node, kind);
     return ctx.check(node, c.ig_alloca(function.builder, byte, bytes, alignment));
-}
-
-// NOTE: frees what was allocated since `depth` marks were held, on the way out of the scopes that did so.
-pub fn release(ctx: *Context, node: u32, depth: usize) Error!void {
-    const function = ctx.function.?;
-    if (function.terminated) return;
-    try releaseMarks(ctx, node, function.stack_marks.items, depth);
-}
-
-pub fn releaseMarks(ctx: *Context, node: u32, stack_marks: []*c.ig_value, depth: usize) Error!void {
-    if (stack_marks.len <= depth) return;
-    try ctx.succeed(node, c.ig_stack_restore(ctx.function.?.builder, stack_marks[depth]));
 }
