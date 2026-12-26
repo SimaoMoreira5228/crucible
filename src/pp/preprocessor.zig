@@ -7,6 +7,11 @@ const Macro = macros_mod.Macro;
 const expand = @import("expand.zig");
 const directive = @import("directive.zig");
 const Identifiers = @import("../lex/identifiers.zig").Identifiers;
+const LexicalCache = @import("../lex/cache.zig").LexicalCache;
+const capsule = @import("capsule.zig");
+const include_search = @import("include.zig");
+
+const Sha256 = std.crypto.hash.sha2.Sha256;
 
 pub const Error = error{ PreprocessFailed, OutOfMemory, SourceTooLarge };
 
@@ -26,6 +31,10 @@ pub const Options = struct {
     predefines: []const u8 = "",
     // NOTE: seconds since 1970 behind `__DATE__` and `__TIME__`, so that output can be reproducible.
     timestamp: u64 = 0,
+    // NOTE: shared raw-token cache for included files; its lifetime must exceed every compile using it.
+    cache: ?*LexicalCache = null,
+    // NOTE: shared validated preprocessing capsules; its lifetime must exceed every compile using it.
+    preprocessor_cache: ?*capsule.Cache = null,
 };
 
 pub const Conditional = struct {
@@ -78,6 +87,8 @@ pub const Preprocessor = struct {
     file_names: std.ArrayList([]const u8) = .empty,
     // NOTE: the line of the last token read from a file.
     line: u32 = 1,
+    trace: ?*capsule.Recorder = null,
+    capsule_stop_depth: ?usize = null,
 
     pub fn init(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: std.Io, options: Options) Error!Preprocessor {
         var self = Preprocessor{
@@ -113,6 +124,7 @@ pub const Preprocessor = struct {
     pub fn next(self: *Preprocessor) Error!Token {
         while (true) {
             var token = try self.raw();
+            if (token.kind == .end) return token;
             if (try expand.enter(self, &token)) continue;
             if (token.kind == .identifier and std.mem.eql(u8, token.text, "_Pragma")) {
                 try self.pragmaOperator();
@@ -161,6 +173,9 @@ pub const Preprocessor = struct {
             if (include.next >= include.file.tokens.len) {
                 if (include.conditionals.items.len > 0) return self.fail(self.line, "unterminated conditional");
                 _ = self.includes.pop();
+                if (self.capsule_stop_depth) |depth| {
+                    if (self.includes.items.len == depth) return .{ .kind = .end };
+                }
                 continue;
             }
             const token = include.file.tokens[include.next];
@@ -180,12 +195,14 @@ pub const Preprocessor = struct {
         return .{ .kind = .end };
     }
 
-    fn fileIndex(self: *Preprocessor, name: []const u8) Error!u16 {
+    pub fn fileIndex(self: *Preprocessor, name: []const u8) Error!u16 {
         const names = self.file_names.items;
         // NOTE: the file of the last token is the usual answer.
         var index = names.len;
         while (index > 0) : (index -= 1) {
-            if (names[index - 1].ptr == name.ptr) return @intCast(index - 1);
+            if (names[index - 1].ptr == name.ptr or std.mem.eql(u8, names[index - 1], name)) {
+                return @intCast(index - 1);
+            }
         }
         if (names.len >= std.math.maxInt(u16)) return 0;
         try self.file_names.append(self.arena, name);
@@ -211,11 +228,31 @@ pub const Preprocessor = struct {
     }
 
     pub fn addFile(self: *Preprocessor, path: []const u8, bytes: []const u8, directory: ?usize) Error!*File {
+        return self.addFileMode(path, bytes, directory, false);
+    }
+
+    pub fn addCachedFile(self: *Preprocessor, path: []const u8, bytes: []const u8, directory: ?usize) Error!*File {
+        return self.addFileMode(path, bytes, directory, true);
+    }
+
+    fn addFileMode(
+        self: *Preprocessor,
+        path: []const u8,
+        bytes: []const u8,
+        directory: ?usize,
+        cacheable: bool,
+    ) Error!*File {
         const file = try self.arena.create(File);
-        const tokens = try files.tokenize(self.arena, &self.identifiers, self.gpa, bytes);
+        const tokens = if (cacheable and self.options.cache != null)
+            try self.options.cache.?.bindTokens(self.arena, &self.identifiers, self.gpa, bytes)
+        else
+            try files.tokenize(self.arena, &self.identifiers, self.gpa, bytes);
+        var content_id = std.mem.zeroes([32]u8);
+        if (self.options.preprocessor_cache != null) Sha256.hash(bytes, &content_id, .{});
         file.* = .{
             .path = path,
             .tokens = tokens,
+            .content_id = content_id,
             .directory = directory,
             .guard = files.includeGuard(tokens),
         };
@@ -225,6 +262,314 @@ pub const Preprocessor = struct {
     pub fn enterFile(self: *Preprocessor, file: *File) Error!void {
         if (self.includes.items.len >= max_include_depth) return self.fail(self.line, "includes nested too deeply");
         try self.includes.append(self.arena, .{ .file = file, .name = file.path });
+    }
+
+    pub fn enterIncludedFile(self: *Preprocessor, file: *File) Error!void {
+        if (self.options.preprocessor_cache != null and capsule.eligible(file.tokens)) {
+            return self.processCapsule(file);
+        }
+        return self.enterFile(file);
+    }
+
+    fn processCapsule(self: *Preprocessor, file: *File) Error!void {
+        const cache = self.options.preprocessor_cache.?;
+        if (try self.replayCapsule(cache, file)) return;
+
+        var recorder = capsule.Recorder{};
+        const previous_trace = self.trace;
+        const previous_stop = self.capsule_stop_depth;
+        self.trace = &recorder;
+        self.capsule_stop_depth = self.includes.items.len;
+        defer {
+            self.trace = previous_trace;
+            self.capsule_stop_depth = previous_stop;
+        }
+        try self.enterFile(file);
+        while (true) {
+            const token = try self.next();
+            if (token.kind == .end) break;
+            try recorder.events.append(self.arena, .{ .emit_token = .{
+                .kind = token.kind,
+                .punctuator = token.punctuator,
+                .flags = token.flags,
+                .text = token.text,
+                .line = token.line,
+                .file = if (token.file < self.file_names.items.len) self.file_names.items[token.file] else "",
+            } });
+        }
+        try self.queueEmitted(recorder.events.items);
+        if (!recorder.valid) {
+            cache.recordMiss();
+            return;
+        }
+        try cache.store(file.content_id, file.path, recorder.events.items);
+    }
+
+    pub fn lookupMacro(self: *Preprocessor, id: @import("../lex/identifiers.zig").Id) Error!?*Macro {
+        const found = self.macros.get(id);
+        if (self.trace) |rec| {
+            try rec.events.append(self.arena, .{ .observe_macro = .{
+                .name = self.identifiers.name(id),
+                .value = if (found) |macro| try self.snapshotMacro(macro) else null,
+            } });
+        }
+        return found;
+    }
+
+    pub fn writeMacro(self: *Preprocessor, id: @import("../lex/identifiers.zig").Id, macro: ?*Macro) Error!void {
+        try self.macros.put(self.arena, id, macro);
+        if (self.trace) |rec| {
+            try rec.events.append(self.arena, .{ .write_macro = .{
+                .name = self.identifiers.name(id),
+                .value = if (macro) |found| try self.snapshotMacro(found) else null,
+            } });
+        }
+    }
+
+    pub fn addWarning(self: *Preprocessor, path: []const u8, line: u32, message: []const u8) Error!void {
+        try self.warnings.append(self.arena, .{ .path = path, .line = line, .message = message });
+        if (self.trace) |rec| {
+            try rec.events.append(self.arena, .{ .warning = .{
+                .path = path,
+                .line = line,
+                .message = message,
+            } });
+        }
+    }
+
+    pub fn observeInclude(
+        self: *Preprocessor,
+        name: []const u8,
+        angled: bool,
+        next_search: bool,
+        found: bool,
+        from_path: []const u8,
+        from_directory: ?usize,
+        resolved: ?*File,
+    ) Error!void {
+        if (self.trace) |rec| {
+            try rec.events.append(self.arena, .{ .observe_include = .{
+                .name = name,
+                .angled = angled,
+                .next = next_search,
+                .found = found,
+                .from_path = from_path,
+                .from_directory = from_directory,
+                .resolved_path = if (resolved) |file| file.path else null,
+                .content_id = if (resolved) |file| file.content_id else null,
+            } });
+        }
+    }
+
+    fn snapshotMacro(self: *Preprocessor, macro: *const Macro) Error!capsule.MacroTemplate {
+        const body = try self.arena.alloc(capsule.TemplateToken, macro.body.len);
+        for (macro.body, body) |token, *saved| {
+            saved.* = .{
+                .kind = token.kind,
+                .punctuator = token.punctuator,
+                .flags = token.flags,
+                .text = token.text,
+                .line = token.line,
+            };
+        }
+        const parameters = try self.arena.alloc([]const u8, macro.parameters.len);
+        for (macro.parameters, parameters) |id, *name| name.* = self.identifiers.name(id);
+        return .{
+            .body = body,
+            .parameters = parameters,
+            .function_like = macro.function_like,
+            .variadic = macro.variadic,
+            .builtin = macro.builtin,
+        };
+    }
+
+    fn templateMatches(self: *const Preprocessor, macro: *const Macro, expected: *const capsule.MacroTemplate) bool {
+        if (macro.function_like != expected.function_like or
+            macro.variadic != expected.variadic or
+            macro.builtin != expected.builtin or
+            macro.parameters.len != expected.parameters.len or
+            macro.body.len != expected.body.len)
+        {
+            return false;
+        }
+        for (macro.parameters, expected.parameters) |id, name| {
+            if (!std.mem.eql(u8, self.identifiers.name(id), name)) return false;
+        }
+        for (macro.body, expected.body) |token, saved| {
+            if (token.kind != saved.kind or
+                token.punctuator != saved.punctuator or
+                !std.meta.eql(token.flags, saved.flags) or
+                token.line != saved.line or
+                !std.mem.eql(u8, token.text, saved.text))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    fn templatesEqual(a: ?capsule.MacroTemplate, b: ?capsule.MacroTemplate) bool {
+        if (a == null or b == null) return a == null and b == null;
+        const first = a.?;
+        const second = b.?;
+        if (first.function_like != second.function_like or
+            first.variadic != second.variadic or
+            first.builtin != second.builtin or
+            first.parameters.len != second.parameters.len or
+            first.body.len != second.body.len)
+        {
+            return false;
+        }
+        for (first.parameters, second.parameters) |x, y| {
+            if (!std.mem.eql(u8, x, y)) return false;
+        }
+        for (first.body, second.body) |x, y| {
+            if (x.kind != y.kind or x.punctuator != y.punctuator or
+                !std.meta.eql(x.flags, y.flags) or x.line != y.line or
+                !std.mem.eql(u8, x.text, y.text))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    fn replayCapsule(self: *Preprocessor, cache: *capsule.Cache, file: *File) Error!bool {
+        const candidates = try cache.candidates(self.arena, file.content_id);
+        for (candidates) |candidate| {
+            if (!std.mem.eql(u8, candidate.path, file.path)) continue;
+            if (!try self.validateCapsule(candidate)) continue;
+            try self.applyCapsule(candidate);
+            cache.recordHit();
+            return true;
+        }
+        return false;
+    }
+
+    fn validateCapsule(self: *Preprocessor, candidate: *const capsule.Capsule) Error!bool {
+        var overlay: std.AutoHashMapUnmanaged(@import("../lex/identifiers.zig").Id, ?capsule.MacroTemplate) = .empty;
+        defer overlay.deinit(self.arena);
+
+        for (candidate.events) |event| {
+            switch (event) {
+                .observe_macro => |observation| {
+                    const id = try self.identifiers.intern(self.gpa, observation.name);
+                    if (overlay.get(id)) |pending| {
+                        if (!templatesEqual(pending, observation.value)) return false;
+                    } else if (self.macros.get(id)) |macro| {
+                        const expected = observation.value orelse return false;
+                        if (!self.templateMatches(macro, &expected)) return false;
+                    } else if (observation.value != null) {
+                        return false;
+                    }
+                },
+                .write_macro => |write| {
+                    const id = try self.identifiers.intern(self.gpa, write.name);
+                    try overlay.put(self.arena, id, write.value);
+                },
+                .observe_include => |include| {
+                    const resolved = try include_search.resolveFrom(
+                        self,
+                        include.from_path,
+                        include.from_directory,
+                        include.name,
+                        include.angled,
+                        include.next,
+                    );
+                    if ((resolved != null) != include.found) return false;
+                    if (resolved) |file| {
+                        if (include.resolved_path == null or
+                            !std.mem.eql(u8, file.path, include.resolved_path.?) or
+                            include.content_id == null or
+                            !std.mem.eql(u8, &file.content_id, &include.content_id.?))
+                        {
+                            return false;
+                        }
+                    }
+                },
+                .emit_token, .warning => {},
+            }
+        }
+        return true;
+    }
+
+    fn queueEmitted(self: *Preprocessor, events: []const capsule.Event) Error!void {
+        var count: usize = 0;
+        for (events) |event| {
+            if (event == .emit_token) count += 1;
+        }
+        if (count == 0) return;
+
+        const emitted = try self.arena.alloc(Token, count);
+        var index: usize = 0;
+        for (events) |event| {
+            if (event != .emit_token) continue;
+            const saved = event.emit_token;
+            var flags = saved.flags;
+            flags.no_expand = true;
+            emitted[index] = .{
+                .kind = saved.kind,
+                .punctuator = saved.punctuator,
+                .flags = flags,
+                .text = saved.text,
+                .line = saved.line,
+                .file = try self.fileIndex(saved.file),
+            };
+            if (saved.kind == .identifier) {
+                emitted[index].id = try self.identifiers.intern(self.gpa, saved.text);
+            }
+            index += 1;
+        }
+        try self.contexts.append(self.arena, .{ .tokens = emitted });
+    }
+
+    fn applyCapsule(self: *Preprocessor, candidate: *const capsule.Capsule) Error!void {
+        for (candidate.events) |event| {
+            switch (event) {
+                .observe_macro, .observe_include, .emit_token => {},
+                .write_macro => |write| {
+                    const id = try self.identifiers.intern(self.gpa, write.name);
+                    if (write.value) |value| {
+                        const body = try self.arena.alloc(Token, value.body.len);
+                        for (value.body, body) |saved, *token| {
+                            token.* = .{
+                                .kind = saved.kind,
+                                .punctuator = saved.punctuator,
+                                .flags = saved.flags,
+                                .text = saved.text,
+                                .line = saved.line,
+                            };
+                            if (saved.kind == .identifier) {
+                                token.id = try self.identifiers.intern(self.gpa, saved.text);
+                            }
+                        }
+                        const parameters = try self.arena.alloc(@import("../lex/identifiers.zig").Id, value.parameters.len);
+                        for (value.parameters, parameters) |name, *parameter| {
+                            parameter.* = try self.identifiers.intern(self.gpa, name);
+                        }
+                        const macro = try self.arena.create(Macro);
+                        macro.* = .{
+                            .body = body,
+                            .parameters = parameters,
+                            .function_like = value.function_like,
+                            .variadic = value.variadic,
+                            .builtin = value.builtin,
+                        };
+                        try self.macros.put(self.arena, id, macro);
+                    } else {
+                        try self.macros.put(self.arena, id, null);
+                    }
+                },
+                .warning => |warning| {
+                    try self.warnings.append(self.arena, .{
+                        .path = warning.path,
+                        .line = warning.line,
+                        .message = warning.message,
+                    });
+                },
+            }
+        }
+        try self.queueEmitted(candidate.events);
     }
 
     pub fn builtinTokens(self: *Preprocessor, builtin: macros_mod.Builtin, name: Token) Error![]const Token {

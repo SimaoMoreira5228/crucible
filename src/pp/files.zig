@@ -8,6 +8,8 @@ const Id = @import("../lex/identifiers.zig").Id;
 pub const File = struct {
     path: []const u8,
     tokens: []const Token,
+    // NOTE: immutable content identity for preprocessing capsules.
+    content_id: [32]u8 = std.mem.zeroes([32]u8),
     // NOTE: the include directory the file was found in, where `#include_next` carries on from.
     directory: ?usize = null,
     // NOTE: the macro whose definition makes including the file again do nothing.
@@ -15,16 +17,13 @@ pub const File = struct {
     once: bool = false,
 };
 
-// NOTE: everything allocated here lives as long as the translation unit, so `arena` is never freed piecemeal.
-pub fn tokenize(
+fn scan(
     arena: std.mem.Allocator,
-    identifiers: *Identifiers,
-    gpa: std.mem.Allocator,
     bytes: []const u8,
-) ![]const Token {
+    tokens: *std.ArrayList(Token),
+) !void {
     const source = try Source.init(arena, bytes);
     var scanner = Scanner{ .text = source.text };
-    var tokens: std.ArrayList(Token) = .empty;
     try tokens.ensureTotalCapacity(arena, source.text.len / 6);
 
     var line: u32 = 1;
@@ -39,15 +38,47 @@ pub fn tokenize(
         while (splice < source.splices.len and source.splices[splice].offset <= found.offset) splice += 1;
 
         const text = source.text[found.offset..][0..found.len];
-        var token = Token{
+        const token = Token{
             .kind = found.kind,
             .punctuator = found.punctuator,
             .flags = .{ .starts_line = found.flags.starts_line, .after_space = found.flags.after_space },
             .text = text,
             .line = line + @as(u32, @intCast(splice)),
         };
-        if (found.kind == .identifier) token.id = try identifiers.intern(gpa, text);
         try tokens.append(arena, token);
+    }
+}
+
+pub fn tokenizeRaw(arena: std.mem.Allocator, bytes: []const u8) ![]const Token {
+    var tokens: std.ArrayList(Token) = .empty;
+    try scan(arena, bytes, &tokens);
+    return tokens.items;
+}
+
+pub fn bindIdentifiers(
+    arena: std.mem.Allocator,
+    identifiers: *Identifiers,
+    gpa: std.mem.Allocator,
+    raw: []const Token,
+) ![]const Token {
+    const tokens = try arena.dupe(Token, raw);
+    for (tokens) |*token| {
+        if (token.kind == .identifier) token.id = try identifiers.intern(gpa, token.text);
+    }
+    return tokens;
+}
+
+// NOTE: everything allocated here lives as long as the translation unit, so `arena` is never freed piecemeal.
+pub fn tokenize(
+    arena: std.mem.Allocator,
+    identifiers: *Identifiers,
+    gpa: std.mem.Allocator,
+    bytes: []const u8,
+) ![]const Token {
+    var tokens: std.ArrayList(Token) = .empty;
+    try scan(arena, bytes, &tokens);
+    for (tokens.items) |*token| {
+        if (token.kind == .identifier) token.id = try identifiers.intern(gpa, token.text);
     }
     return tokens.items;
 }

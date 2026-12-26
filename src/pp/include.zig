@@ -2,6 +2,7 @@ const std = @import("std");
 const Token = @import("token.zig").Token;
 const File = @import("files.zig").File;
 const expand = @import("expand.zig");
+const capsule = @import("capsule.zig");
 const preprocessor = @import("preprocessor.zig");
 
 const Preprocessor = preprocessor.Preprocessor;
@@ -37,20 +38,30 @@ fn headerName(pp: *Preprocessor, tokens: []const Token, line: u32) Error!Header 
 
 fn load(pp: *Preprocessor, path: []const u8, directory: ?usize) Error!?*File {
     if (pp.loaded.get(path)) |file| return file;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(pp.io, path, pp.arena, .limited(max_file_bytes)) catch |err| {
-        if (err == error.OutOfMemory) return error.OutOfMemory;
-        return null;
-    };
+    const cached = pp.options.cache != null;
+    const bytes = if (cached)
+        std.Io.Dir.cwd().readFileAlloc(pp.io, path, pp.gpa, .limited(max_file_bytes)) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            return null;
+        }
+    else
+        std.Io.Dir.cwd().readFileAlloc(pp.io, path, pp.arena, .limited(max_file_bytes)) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            return null;
+        };
+    defer if (cached) pp.gpa.free(bytes);
     const owned = try pp.arena.dupe(u8, path);
-    const file = try pp.addFile(owned, bytes, directory);
+    const file = if (cached)
+        try pp.addCachedFile(owned, bytes, directory)
+    else
+        try pp.addFile(owned, bytes, directory);
     try pp.loaded.put(pp.arena, owned, file);
     return file;
 }
 
-fn find(pp: *Preprocessor, header: Header, next: bool) Error!?*File {
+fn findFrom(pp: *Preprocessor, header: Header, next: bool, includer: *const File) Error!?*File {
     if (std.fs.path.isAbsolute(header.name)) return load(pp, header.name, null);
 
-    const includer = pp.includes.items[pp.includes.items.len - 1].file;
     var from: usize = 0;
     if (next) {
         if (includer.directory) |directory| from = directory + 1;
@@ -70,18 +81,65 @@ fn find(pp: *Preprocessor, header: Header, next: bool) Error!?*File {
     return null;
 }
 
+pub fn resolveFrom(
+    pp: *Preprocessor,
+    from_path: []const u8,
+    from_directory: ?usize,
+    name: []const u8,
+    angled: bool,
+    next: bool,
+) Error!?*File {
+    var includer = File{
+        .path = from_path,
+        .tokens = &.{},
+        .directory = from_directory,
+    };
+    return findFrom(pp, .{ .name = name, .angled = angled }, next, &includer);
+}
+
 pub fn exists(pp: *Preprocessor, operand: []const Token, line: u32, next: bool) Error!bool {
-    return try find(pp, try headerName(pp, operand, line), next) != null;
+    const header = try headerName(pp, operand, line);
+    const includer = pp.includes.items[pp.includes.items.len - 1].file;
+    const found = try findFrom(pp, header, next, includer);
+    try pp.observeInclude(
+        header.name,
+        header.angled,
+        next,
+        found != null,
+        includer.path,
+        includer.directory,
+        found,
+    );
+    return found != null;
 }
 
 pub fn include(pp: *Preprocessor, tokens: []const Token, line: u32, next: bool) Error!void {
     const header = try headerName(pp, tokens, line);
-    const file = try find(pp, header, next) orelse return pp.fail(line, "header not found");
-    if (file.once) return;
-    if (file.guard) |guard| {
-        if (pp.macros.get(guard) != null) return;
+    const includer = pp.includes.items[pp.includes.items.len - 1].file;
+    const file = try findFrom(pp, header, next, includer);
+    try pp.observeInclude(
+        header.name,
+        header.angled,
+        next,
+        file != null,
+        includer.path,
+        includer.directory,
+        file,
+    );
+    const found = file orelse return pp.fail(line, "header not found");
+    if (pp.trace != null) {
+        if (found.once or !capsule.eligible(found.tokens)) pp.trace.?.valid = false;
+        if (found.once) return;
+        if (found.guard) |guard| {
+            if (try pp.lookupMacro(guard) != null) return;
+        }
+        return pp.enterFile(found);
     }
-    try pp.enterFile(file);
+    if (found.once) return;
+    if (found.guard) |guard| {
+        if (try pp.lookupMacro(guard) != null) return;
+    }
+    try pp.enterIncludedFile(found);
 }
 
 const spellings = blk: {

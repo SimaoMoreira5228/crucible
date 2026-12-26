@@ -16,7 +16,7 @@ pub const Context = struct {
 // NOTE: false when `token` is no macro invocation and belongs in the output as it is.
 pub fn enter(pp: *Preprocessor, token: *Token) Error!bool {
     if (token.kind != .identifier or token.flags.no_expand) return false;
-    const macro = pp.macros.get(token.id) orelse return false;
+    const macro = (try pp.lookupMacro(token.id)) orelse return false;
     if (macro.disabled) {
         token.flags.no_expand = true;
         return false;

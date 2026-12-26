@@ -35,6 +35,12 @@ pub const Arguments = struct {
     pic: bool = false,
     debug: bool = false,
     version: bool = false,
+    verbose: bool = false,
+    help: bool = false,
+    lexical_cache: bool = true,
+    capsule_cache: bool = true,
+    capsule_cache_dir: ?[]const u8 = null,
+    jobs: ?usize = null,
     dependencies: Dependencies = .none,
     // NOTE: whether the rule names system headers, which `-MM` and `-MMD` leave out.
     system_dependencies: bool = true,
@@ -54,8 +60,16 @@ pub const Arguments = struct {
         if (std.mem.eql(u8, argument, "--emit-ir")) {
             self.emit_ir = true;
             self.compile_only = true;
-        } else if (oneOf(argument, &.{ "--version", "-v" })) {
+        } else if (oneOf(argument, &.{ "--help", "-h" })) {
+            self.help = true;
+        } else if (std.mem.eql(u8, argument, "--version")) {
             self.version = true;
+        } else if (oneOf(argument, &.{ "--verbose", "-v" })) {
+            self.verbose = true;
+        } else if (std.mem.eql(u8, argument, "--no-lexical-cache")) {
+            self.lexical_cache = false;
+        } else if (std.mem.eql(u8, argument, "--no-capsule-cache")) {
+            self.capsule_cache = false;
         } else if (oneOf(argument, &.{ "-g", "-g1", "-g2", "-g3", "-ggdb" })) {
             self.debug = true;
         } else if (std.mem.eql(u8, argument, "-g0")) {
@@ -80,13 +94,22 @@ pub const Arguments = struct {
 
     // NOTE: the options whose value may be the next argument.
     fn valued(self: *Arguments, arena: std.mem.Allocator, args: []const []const u8, index: *usize) !bool {
-        const names = [_][]const u8{ "-include", "-isystem", "-iquote", "-MF", "-MT", "-MQ", "-x", "-o", "-I", "-D", "-U", "-l", "-L" };
+        const names = [_][]const u8{
+            "-include", "--capsule-cache", "-isystem", "-iquote", "-MF", "-MT", "-MQ",
+            "--jobs",   "-j",              "-x",       "-o",      "-I",  "-D",  "-U",
+            "-l",       "-L",
+        };
         const argument = args[index.*];
         const name = for (names) |candidate| {
             if (std.mem.startsWith(u8, argument, candidate)) break candidate;
         } else return false;
 
         var value = argument[name.len..];
+        if ((std.mem.eql(u8, name, "--jobs") or std.mem.eql(u8, name, "--capsule-cache")) and
+            value.len != 0 and value[0] == '=')
+        {
+            value = value[1..];
+        }
         if (value.len == 0) {
             index.* += 1;
             if (index.* == args.len) return error.MissingValue;
@@ -104,6 +127,12 @@ pub const Arguments = struct {
             self.dependency_target = value;
         } else if (std.mem.eql(u8, name, "-o")) {
             self.output = value;
+        } else if (std.mem.eql(u8, name, "-j") or std.mem.eql(u8, name, "--jobs")) {
+            const count = std.fmt.parseInt(usize, value, 10) catch return error.InvalidValue;
+            if (count == 0) return error.InvalidValue;
+            self.jobs = count;
+        } else if (std.mem.eql(u8, name, "--capsule-cache")) {
+            self.capsule_cache_dir = value;
         } else if (std.mem.eql(u8, name, "-I")) {
             try self.include_directories.append(arena, value);
         } else if (std.mem.eql(u8, name, "-D")) {
@@ -134,6 +163,9 @@ pub const Arguments = struct {
             const takes_value = result.valued(arena, args, &index) catch |err| {
                 if (err == error.MissingValue) {
                     return .{ .failed = .{ .option = argument, .reason = .missing_value } };
+                }
+                if (err == error.InvalidValue) {
+                    return .{ .failed = .{ .option = argument, .reason = .invalid_value } };
                 }
                 return err;
             };

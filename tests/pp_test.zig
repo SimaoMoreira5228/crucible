@@ -20,6 +20,313 @@ fn expectExpansion(source: []const u8, expected: []const u8) !void {
     try std.testing.expectEqualStrings(expected, output.items);
 }
 
+const CapsuleRun = struct {
+    output: []u8,
+    warnings: usize,
+};
+
+fn runCapsule(
+    cache: ?*crucible.CapsuleCache,
+    directory: ?[]const u8,
+    predefines: []const u8,
+    source: []const u8,
+) !CapsuleRun {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var directory_buffer: [1][]const u8 = undefined;
+    if (directory) |path| directory_buffer[0] = path;
+    var pp = try crucible.Preprocessor.init(gpa, arena.allocator(), std.testing.io, .{
+        .directories = if (directory != null) directory_buffer[0..1] else &.{},
+        .predefines = predefines,
+        .preprocessor_cache = cache,
+    });
+    defer pp.deinit();
+    try pp.start("main.c", source);
+    var output: std.ArrayList(u8) = .empty;
+    errdefer output.deinit(gpa);
+    while (true) {
+        const token = try pp.next();
+        if (token.kind == .end) break;
+        if (output.items.len > 0) try output.append(gpa, ' ');
+        try output.appendSlice(gpa, token.text);
+    }
+    return .{
+        .output = try output.toOwnedSlice(gpa),
+        .warnings = pp.warnings.items.len,
+    };
+}
+
+test "preprocessing capsules replay ordered macro writes and warnings" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = "alpha.h",
+        .data =
+        \\#ifndef ALPHA_H
+        \\#define ALPHA_H
+        \\#define X 1
+        \\#if X == 1
+        \\#define ORDERED 1
+        \\#else
+        \\#define ORDERED 0
+        \\#endif
+        \\#undef X
+        \\#define X 2
+        \\#warning "capsule warning"
+        \\#endif
+        ,
+    });
+    var path_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer path_arena.deinit();
+    const root = try std.fmt.allocPrint(path_arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var cache = crucible.CapsuleCache.init(gpa, std.testing.io);
+    defer cache.deinit();
+
+    const source = "#include <alpha.h>\nX ORDERED\n";
+    const first = try runCapsule(&cache, root, "#define X 5\n", source);
+    defer gpa.free(first.output);
+    try std.testing.expectEqualStrings("2 1", first.output);
+    try std.testing.expectEqual(@as(usize, 1), first.warnings);
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 0, .misses = 1, .entries = 1 }, cache.stats());
+
+    const second = try runCapsule(&cache, root, "", source);
+    defer gpa.free(second.output);
+    try std.testing.expectEqualStrings("2 1", second.output);
+    try std.testing.expectEqual(@as(usize, 1), second.warnings);
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 1, .misses = 1, .entries = 1 }, cache.stats());
+
+    const uncached = try runCapsule(null, root, "", source);
+    defer gpa.free(uncached.output);
+    try std.testing.expectEqualStrings(second.output, uncached.output);
+    try std.testing.expectEqual(second.warnings, uncached.warnings);
+}
+
+test "preprocessing capsules validate macro observations and negative includes" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = "env.h",
+        .data = "#ifdef FLAG\n#define CHOICE 1\n#else\n#define CHOICE 0\n#endif\n",
+    });
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = "neg.h",
+        .data = "#if __has_include(\"optional.h\")\n#define HAS 1\n#else\n#define HAS 0\n#endif\n",
+    });
+    var path_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer path_arena.deinit();
+    const root = try std.fmt.allocPrint(path_arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var cache = crucible.CapsuleCache.init(gpa, std.testing.io);
+    defer cache.deinit();
+
+    const env_source = "#include <env.h>\nCHOICE\n";
+    const flagged = try runCapsule(&cache, root, "#define FLAG 1\n", env_source);
+    defer gpa.free(flagged.output);
+    try std.testing.expectEqualStrings("1", flagged.output);
+    const plain = try runCapsule(&cache, root, "", env_source);
+    defer gpa.free(plain.output);
+    try std.testing.expectEqualStrings("0", plain.output);
+    const flagged_again = try runCapsule(&cache, root, "#define FLAG 1\n", env_source);
+    defer gpa.free(flagged_again.output);
+    try std.testing.expectEqualStrings("1", flagged_again.output);
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 1, .misses = 2, .entries = 2 }, cache.stats());
+
+    const neg_source = "#include <neg.h>\nHAS\n";
+    const absent = try runCapsule(&cache, root, "", neg_source);
+    defer gpa.free(absent.output);
+    try std.testing.expectEqualStrings("0", absent.output);
+    const absent_again = try runCapsule(&cache, root, "", neg_source);
+    defer gpa.free(absent_again.output);
+    try std.testing.expectEqualStrings("0", absent_again.output);
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 2, .misses = 3, .entries = 3 }, cache.stats());
+
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "optional.h", .data = "#define OPTIONAL 1\n" });
+    const present = try runCapsule(&cache, root, "", neg_source);
+    defer gpa.free(present.output);
+    try std.testing.expectEqualStrings("1", present.output);
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 2, .misses = 4, .entries = 4 }, cache.stats());
+
+    try tmp.dir.deleteFile(std.testing.io, "optional.h");
+    const removed = try runCapsule(&cache, root, "", neg_source);
+    defer gpa.free(removed.output);
+    try std.testing.expectEqualStrings("0", removed.output);
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 3, .misses = 4, .entries = 4 }, cache.stats());
+}
+
+test "preprocessing capsules replay emitted tokens and macro observations" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = "tokens.h",
+        .data = "int value = FOO;\n#define LOCAL LOCAL\nLOCAL\n",
+    });
+    var path_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer path_arena.deinit();
+    const root = try std.fmt.allocPrint(path_arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var cache = crucible.CapsuleCache.init(gpa, std.testing.io);
+    defer cache.deinit();
+
+    const source = "#include <tokens.h>\n";
+    const first = try runCapsule(&cache, root, "#define FOO 9\n", source);
+    defer gpa.free(first.output);
+    try std.testing.expectEqualStrings("int value = 9 ; LOCAL", first.output);
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 0, .misses = 1, .entries = 1 }, cache.stats());
+
+    const hit = try runCapsule(&cache, root, "#define FOO 9\n", source);
+    defer gpa.free(hit.output);
+    try std.testing.expectEqualStrings(first.output, hit.output);
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 1, .misses = 1, .entries = 1 }, cache.stats());
+
+    const changed = try runCapsule(&cache, root, "#define FOO 8\n", source);
+    defer gpa.free(changed.output);
+    try std.testing.expectEqualStrings("int value = 8 ; LOCAL", changed.output);
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 1, .misses = 2, .entries = 2 }, cache.stats());
+
+    const uncached = try runCapsule(null, root, "#define FOO 8\n", source);
+    defer gpa.free(uncached.output);
+    try std.testing.expectEqualStrings(changed.output, uncached.output);
+}
+
+test "preprocessing capsules replay nested includes and validate their content" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = "inner.h",
+        .data = "#ifndef INNER_H\n#define INNER_H\n#define INNER 5\nint inner = INNER;\n#endif\n",
+    });
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = "outer.h",
+        .data = "#ifndef OUTER_H\n#define OUTER_H\n#include \"inner.h\"\n#define OUTER 6\nint outer = OUTER + INNER;\n#endif\n",
+    });
+    var path_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer path_arena.deinit();
+    const root = try std.fmt.allocPrint(path_arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var cache = crucible.CapsuleCache.init(gpa, std.testing.io);
+    defer cache.deinit();
+
+    const source = "#include <outer.h>\nOUTER INNER\n";
+    const first = try runCapsule(&cache, root, "", source);
+    defer gpa.free(first.output);
+    try std.testing.expectEqualStrings("int inner = 5 ; int outer = 6 + 5 ; 6 5", first.output);
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 0, .misses = 1, .entries = 1 }, cache.stats());
+
+    const hit = try runCapsule(&cache, root, "", source);
+    defer gpa.free(hit.output);
+    try std.testing.expectEqualStrings(first.output, hit.output);
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 1, .misses = 1, .entries = 1 }, cache.stats());
+
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = "inner.h",
+        .data = "#ifndef INNER_H\n#define INNER_H\n#define INNER 7\nint inner = INNER;\n#endif\n",
+    });
+    const changed = try runCapsule(&cache, root, "", source);
+    defer gpa.free(changed.output);
+    try std.testing.expectEqualStrings("int inner = 7 ; int outer = 6 + 7 ; 6 7", changed.output);
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 1, .misses = 2, .entries = 2 }, cache.stats());
+}
+
+test "capsules fall back when a nested header is not cacheable" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = "complex.h",
+        .data = "#pragma once\nint complex = 3;\n",
+    });
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = "wrapper.h",
+        .data = "#include \"complex.h\"\nint wrapper = complex;\n",
+    });
+    var path_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer path_arena.deinit();
+    const root = try std.fmt.allocPrint(path_arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var cache = crucible.CapsuleCache.init(gpa, std.testing.io);
+    defer cache.deinit();
+
+    const source = "#include <wrapper.h>\n";
+    for (0..2) |_| {
+        const result = try runCapsule(&cache, root, "", source);
+        defer gpa.free(result.output);
+        try std.testing.expectEqualStrings("int complex = 3 ; int wrapper = complex ;", result.output);
+    }
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 0, .misses = 2, .entries = 0 }, cache.stats());
+}
+
+test "preprocessing capsules persist across cache instances and reject corruption" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const header = "#ifndef STORED_H\n#define STORED_H\n#define STORED 9\n#endif\n";
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "stored.h", .data = header });
+    var path_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer path_arena.deinit();
+    const root = try std.fmt.allocPrint(path_arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const cache_dir = try std.fmt.allocPrint(path_arena.allocator(), "{s}/capsules", .{root});
+    const source = "#include <stored.h>\nSTORED\n";
+
+    {
+        var cache = try crucible.CapsuleCache.initPersistent(gpa, std.testing.io, cache_dir);
+        defer cache.deinit();
+        const first = try runCapsule(&cache, root, "", source);
+        defer gpa.free(first.output);
+        try std.testing.expectEqualStrings("9", first.output);
+        try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 0, .misses = 1, .entries = 1 }, cache.stats());
+    }
+    {
+        var cache = try crucible.CapsuleCache.initPersistent(gpa, std.testing.io, cache_dir);
+        defer cache.deinit();
+        const hit = try runCapsule(&cache, root, "", source);
+        defer gpa.free(hit.output);
+        try std.testing.expectEqualStrings("9", hit.output);
+        try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 1, .misses = 0, .entries = 1 }, cache.stats());
+    }
+
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(header, &digest, .{});
+    const hex = std.fmt.bytesToHex(digest, .lower);
+    const entry_path = try std.fmt.allocPrint(path_arena.allocator(), "{s}/{s}.igpc", .{ cache_dir, hex[0..] });
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = entry_path, .data = "corrupt capsule" });
+
+    {
+        var cache = try crucible.CapsuleCache.initPersistent(gpa, std.testing.io, cache_dir);
+        defer cache.deinit();
+        const recovered = try runCapsule(&cache, root, "", source);
+        defer gpa.free(recovered.output);
+        try std.testing.expectEqualStrings("9", recovered.output);
+        try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 0, .misses = 1, .entries = 1 }, cache.stats());
+    }
+    {
+        var cache = try crucible.CapsuleCache.initPersistent(gpa, std.testing.io, cache_dir);
+        defer cache.deinit();
+        const hit = try runCapsule(&cache, root, "", source);
+        defer gpa.free(hit.output);
+        try std.testing.expectEqualStrings("9", hit.output);
+        try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 1, .misses = 0, .entries = 1 }, cache.stats());
+    }
+}
+
+test "failed capsule headers are not stored and retain diagnostics" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "bad.h", .data = "#error capsule failure\n" });
+    var path_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer path_arena.deinit();
+    const root = try std.fmt.allocPrint(path_arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var cache = crucible.CapsuleCache.init(gpa, std.testing.io);
+    defer cache.deinit();
+
+    for (0..2) |_| {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        var pp = try crucible.Preprocessor.init(gpa, arena.allocator(), std.testing.io, .{
+            .directories = &.{root},
+            .preprocessor_cache = &cache,
+        });
+        defer pp.deinit();
+        try pp.start("main.c", "#include <bad.h>\n");
+        try std.testing.expectError(error.PreprocessFailed, pp.next());
+        try std.testing.expectEqualStrings("#error capsule failure", pp.diagnostic.message);
+    }
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 0, .misses = 0, .entries = 0 }, cache.stats());
+}
+
 test "a macro is not expanded inside its own replacement" {
     try expectExpansion(
         \\#define f(x) x f(x) g
@@ -110,6 +417,66 @@ test "a guarded header is read once and `#include_next` goes further down the pa
     for ([_][]const u8{ "outer", "inner", "end" }) |expected| {
         try std.testing.expectEqualStrings(expected, (try pp.next()).text);
     }
+}
+
+test "lexical cache reuses header tokens by content across translation units" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const header = "header.h";
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = header,
+        .data = "#ifndef HEADER\n#define HEADER\n#define VALUE 7\nint value = VALUE;\n#endif\n",
+    });
+
+    var path_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer path_arena.deinit();
+    const root = try std.fmt.allocPrint(path_arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const directory = try std.fmt.allocPrint(path_arena.allocator(), "{s}", .{root});
+    var cache = crucible.LexicalCache.init(gpa, std.testing.io);
+    defer cache.deinit();
+
+    const run = struct {
+        fn call(cache_ptr: *crucible.LexicalCache, directory_path: []const u8, expected: []const u8) !void {
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            defer arena.deinit();
+            var pp = try crucible.Preprocessor.init(gpa, arena.allocator(), std.testing.io, .{
+                .directories = &.{directory_path},
+                .cache = cache_ptr,
+            });
+            defer pp.deinit();
+            try pp.start("main.c", "#include <header.h>\n");
+
+            var output: std.ArrayList(u8) = .empty;
+            defer output.deinit(gpa);
+            while (true) {
+                const token = try pp.next();
+                if (token.kind == .end) break;
+                if (output.items.len > 0) try output.append(gpa, ' ');
+                try output.appendSlice(gpa, token.text);
+            }
+            try std.testing.expectEqualStrings(expected, output.items);
+        }
+    }.call;
+
+    try run(&cache, directory, "int value = 7 ;");
+    try std.testing.expectEqual(crucible.LexicalCache.Stats{ .hits = 0, .misses = 1, .entries = 1 }, cache.stats());
+
+    try run(&cache, directory, "int value = 7 ;");
+    try std.testing.expectEqual(crucible.LexicalCache.Stats{ .hits = 1, .misses = 1, .entries = 1 }, cache.stats());
+
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = header,
+        .data = "#ifndef HEADER\n#define HEADER\n#define VALUE 8\nint value = VALUE;\n#endif\n",
+    });
+    try run(&cache, directory, "int value = 8 ;");
+    try std.testing.expectEqual(crucible.LexicalCache.Stats{ .hits = 1, .misses = 2, .entries = 2 }, cache.stats());
+
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = header,
+        .data = "#ifndef HEADER\n#define HEADER\n#define VALUE 7\nint value = VALUE;\n#endif\n",
+    });
+    try run(&cache, directory, "int value = 7 ;");
+    try std.testing.expectEqual(crucible.LexicalCache.Stats{ .hits = 2, .misses = 2, .entries = 2 }, cache.stats());
 }
 
 test "`#line` renumbers what follows and renames the file" {

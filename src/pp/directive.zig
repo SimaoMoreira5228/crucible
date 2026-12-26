@@ -66,7 +66,7 @@ pub fn run(pp: *Preprocessor, line: u32) Error!void {
     const rest = tokens[1..];
     switch (name) {
         .define => try define(pp, rest, line),
-        .undef => try pp.macros.put(pp.arena, try macroName(pp, rest, line), null),
+        .undef => try pp.writeMacro(try macroName(pp, rest, line), null),
         .include => try include_search.include(pp, rest, line, false),
         .include_next => try include_search.include(pp, rest, line, true),
         .embed => try include_search.embed(pp, rest, line),
@@ -87,11 +87,7 @@ pub fn run(pp: *Preprocessor, line: u32) Error!void {
             }
         },
         .@"error" => return pp.fail(line, try directiveMessage(pp, "#error", rest)),
-        .warning => try pp.warnings.append(pp.arena, .{
-            .path = current(pp).name,
-            .line = line,
-            .message = try directiveMessage(pp, "#warning", rest),
-        }),
+        .warning => try pp.addWarning(current(pp).name, line, try directiveMessage(pp, "#warning", rest)),
         .line => try renumber(pp, rest, line),
         .ident => {},
     }
@@ -104,7 +100,7 @@ fn pragmaName(pp: *Preprocessor, token: Token) Error!Id {
 
 fn pushMacro(pp: *Preprocessor, token: Token) Error!void {
     const id = try pragmaName(pp, token);
-    try pp.saved_macros.append(pp.arena, .{ .id = id, .macro = pp.macros.get(id) });
+    try pp.saved_macros.append(pp.arena, .{ .id = id, .macro = try pp.lookupMacro(id) });
 }
 
 fn popMacro(pp: *Preprocessor, token: Token) Error!void {
@@ -113,7 +109,8 @@ fn popMacro(pp: *Preprocessor, token: Token) Error!void {
     while (index > 0) {
         index -= 1;
         if (pp.saved_macros.items[index].id != id) continue;
-        try pp.macros.put(pp.arena, id, pp.saved_macros.orderedRemove(index).macro);
+        const restored = pp.saved_macros.orderedRemove(index).macro;
+        try pp.writeMacro(id, restored);
         return;
     }
 }
@@ -165,7 +162,7 @@ fn define(pp: *Preprocessor, tokens: []const Token, line: u32) Error!void {
         macro.parameters = parameters.items;
     }
     macro.body = tokens[at..];
-    try pp.macros.put(pp.arena, name, macro);
+    try pp.writeMacro(name, macro);
 }
 
 // NOTE: replaces `defined` and the `__has_*` operators, which must see their operands unexpanded.
@@ -206,7 +203,7 @@ fn replaceOperators(pp: *Preprocessor, tokens: []const Token, line: u32) Error![
 // NOTE: the `__has_*` operators count as defined, which headers test before using them.
 fn namesMacro(pp: *Preprocessor, tokens: []const Token, line: u32) Error!bool {
     const id = try macroName(pp, tokens, line);
-    return pp.macros.get(id) != null or std.mem.startsWith(u8, tokens[0].text, "__has_");
+    return try pp.lookupMacro(id) != null or std.mem.startsWith(u8, tokens[0].text, "__has_");
 }
 
 fn has(pp: *Preprocessor, operator: []const u8, operand: []const Token, line: u32) Error!bool {

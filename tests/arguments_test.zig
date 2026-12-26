@@ -12,8 +12,100 @@ test "known options parse and warning options stay advisory" {
     };
 
     try std.testing.expect(arguments.compile_only);
+    try std.testing.expect(!arguments.verbose);
     try std.testing.expectEqual(@as(u8, 0), arguments.optimization);
     try std.testing.expectEqualStrings("unit.c", arguments.inputs.items[0]);
+}
+
+test "verbose and version options are distinct" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    for ([_][]const u8{ "-v", "--verbose" }) |option| {
+        const parsed = try Arguments.parse(allocator, &.{option});
+        const arguments = switch (parsed) {
+            .parsed => |value| value,
+            .failed => return error.UnexpectedParseFailure,
+        };
+        try std.testing.expect(arguments.verbose);
+        try std.testing.expect(!arguments.version);
+    }
+
+    const parsed = try Arguments.parse(allocator, &.{"--version"});
+    const arguments = switch (parsed) {
+        .parsed => |value| value,
+        .failed => return error.UnexpectedParseFailure,
+    };
+    try std.testing.expect(arguments.version);
+    try std.testing.expect(!arguments.verbose);
+}
+
+test "help options are recognized" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+
+    for ([_][]const u8{ "-h", "--help" }) |option| {
+        const parsed = try Arguments.parse(arena.allocator(), &.{option});
+        const arguments = switch (parsed) {
+            .parsed => |value| value,
+            .failed => return error.UnexpectedParseFailure,
+        };
+        try std.testing.expect(arguments.help);
+    }
+}
+
+test "job count options accept only positive integers" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    for ([_][]const u8{ "-j4", "--jobs=4", "-j", "--jobs" }) |option| {
+        const parsed = if (std.mem.eql(u8, option, "-j") or std.mem.eql(u8, option, "--jobs")) blk: {
+            const next = if (std.mem.eql(u8, option, "-j")) "-j" else "--jobs";
+            break :blk try Arguments.parse(allocator, &.{ next, "4" });
+        } else try Arguments.parse(allocator, &.{option});
+        const arguments = switch (parsed) {
+            .parsed => |value| value,
+            .failed => return error.UnexpectedParseFailure,
+        };
+        try std.testing.expectEqual(@as(?usize, 4), arguments.jobs);
+    }
+
+    for ([_][]const u8{ "-j0", "--jobs=0", "-j=2", "--jobs=bad" }) |option| {
+        const parsed = try Arguments.parse(allocator, &.{option});
+        try std.testing.expect(parsed == .failed);
+    }
+}
+
+test "cache flags default on and can be disabled" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const enabled = switch (try Arguments.parse(arena.allocator(), &.{"-c"})) {
+        .parsed => |value| value,
+        .failed => return error.UnexpectedParseFailure,
+    };
+    try std.testing.expect(enabled.lexical_cache);
+    try std.testing.expect(enabled.capsule_cache);
+
+    const disabled = switch (try Arguments.parse(arena.allocator(), &.{ "--no-lexical-cache", "--no-capsule-cache" })) {
+        .parsed => |value| value,
+        .failed => return error.UnexpectedParseFailure,
+    };
+    try std.testing.expect(!disabled.lexical_cache);
+    try std.testing.expect(!disabled.capsule_cache);
+
+    for ([_][]const u8{ "--capsule-cache=dir", "--capsule-cache" }) |option| {
+        const parsed = if (std.mem.eql(u8, option, "--capsule-cache"))
+            try Arguments.parse(arena.allocator(), &.{ "--capsule-cache", "dir" })
+        else
+            try Arguments.parse(arena.allocator(), &.{option});
+        const arguments = switch (parsed) {
+            .parsed => |value| value,
+            .failed => return error.UnexpectedParseFailure,
+        };
+        try std.testing.expectEqualStrings("dir", arguments.capsule_cache_dir.?);
+    }
 }
 
 test "unsupported semantic and target options fail" {

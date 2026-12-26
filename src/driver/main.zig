@@ -23,13 +23,29 @@ pub fn main(init: std.process.Init) !void {
             std.process.exit(1);
         },
     };
+    if (arguments.help) {
+        try std.Io.File.stdout().writeStreamingAll(
+            init.io,
+            "usage: crucible [options] file.c... [-o output]\n" ++
+                "  -c                 compile without linking\n" ++
+                "  -E                 preprocess only\n" ++
+                "  -O0..-O3           select optimization level\n" ++
+                "  -jN, --jobs=N      compile up to N translation units at once\n" ++
+                "  --capsule-cache=DIR store validated preprocessing capsules on disk\n" ++
+                "  --no-lexical-cache disable shared raw-token caching\n" ++
+                "  --no-capsule-cache disable shared preprocessing capsules\n" ++
+                "  -v, --verbose      show compiler and linker actions\n" ++
+                "  --version          show version\n",
+        );
+        return;
+    }
     if (arguments.version) {
         // NOTE: configure scripts read this from the standard output.
         try std.Io.File.stdout().writeStreamingAll(init.io, "crucible, a C compiler on INGOT\n");
         if (arguments.inputs.items.len == 0) return;
     }
     if (arguments.inputs.items.len == 0 and arguments.linker.items.len == 0) {
-        std.debug.print("usage: crucible [options] file.c... [-o output]\n", .{});
+        std.debug.print("crucible: no input files\n", .{});
         std.process.exit(1);
     }
     if (arguments.compile_only and arguments.output != null and arguments.inputs.items.len > 1) {
@@ -37,7 +53,14 @@ pub fn main(init: std.process.Init) !void {
         std.process.exit(1);
     }
 
-    const system = try toolchain.Toolchain.detect(arena, init.io);
+    const system = try toolchain.Toolchain.detect(arena, init.io, arguments.verbose);
+    var lexical_cache = crucible.LexicalCache.init(init.gpa, init.io);
+    defer lexical_cache.deinit();
+    var capsule_cache = if (arguments.capsule_cache and arguments.capsule_cache_dir != null)
+        try crucible.CapsuleCache.initPersistent(init.gpa, init.io, arguments.capsule_cache_dir.?)
+    else
+        crucible.CapsuleCache.init(init.gpa, init.io);
+    defer capsule_cache.deinit();
     const options = crucible.Options{
         .quote_directories = arguments.quote_directories.items,
         .directories = try std.mem.concat(arena, []const u8, &.{
@@ -46,48 +69,223 @@ pub fn main(init: std.process.Init) !void {
             system.directories,
         }),
         .predefines = try std.mem.concat(arena, u8, &.{ system.predefines, arguments.definitions.items }),
+        .cache = if (arguments.lexical_cache) &lexical_cache else null,
+        .preprocessor_cache = if (arguments.capsule_cache) &capsule_cache else null,
     };
+    if (arguments.verbose) {
+        for (options.quote_directories) |path| {
+            std.debug.print("crucible: quote include path: {s}\n", .{path});
+        }
+        for (options.directories) |path| {
+            std.debug.print("crucible: include path: {s}\n", .{path});
+        }
+    }
 
     if (arguments.preprocess_only or arguments.dependencies == .instead) {
         for (arguments.inputs.items) |path| {
+            if (arguments.verbose) std.debug.print("crucible: preprocessing {s}\n", .{path});
             if (!try preprocessOne(init.gpa, init.io, path, options, system, arguments)) std.process.exit(1);
         }
         return;
     }
 
-    // TODO: compile the inputs on all cores.
+    const worker_count = requestedWorkers(arguments.jobs, arguments.inputs.items.len);
+    const tasks = try arena.alloc(CompileTask, arguments.inputs.items.len);
+    for (arguments.inputs.items, tasks, 0..) |path, *task, index| {
+        task.* = .{
+            .path = path,
+            .object = try objectPath(arena, path, arguments, index, tasks[0..index]),
+        };
+        if (arguments.verbose) {
+            std.debug.print(
+                "crucible: compiling {s} -> {s} at -O{d}{s}{s}\n",
+                .{
+                    path,
+                    task.object,
+                    arguments.optimization,
+                    if (arguments.pic) " with PIC" else "",
+                    if (arguments.debug) " with debug info" else "",
+                },
+            );
+        }
+    }
+
+    var work = CompileWork{
+        .next = .init(0),
+        .tasks = tasks,
+        .gpa = init.gpa,
+        .io = init.io,
+        .options = options,
+        .system = system,
+        .arguments = arguments,
+    };
+    const threads = try arena.alloc(std.Thread, worker_count - 1);
+    var spawned: usize = 0;
+    while (spawned < threads.len) {
+        threads[spawned] = std.Thread.spawn(.{}, compileWorker, .{&work}) catch break;
+        spawned += 1;
+    }
+    if (arguments.verbose) {
+        std.debug.print(
+            "crucible: compiling {d} translation units with {d} workers\n",
+            .{ tasks.len, spawned + 1 },
+        );
+    }
+    compileWorker(&work);
+    for (threads[0..spawned]) |thread| thread.join();
+    if (arguments.verbose) {
+        const stats = lexical_cache.stats();
+        std.debug.print(
+            "crucible: lexical cache hits={d} misses={d} entries={d}\n",
+            .{ stats.hits, stats.misses, stats.entries },
+        );
+        const caps = capsule_cache.stats();
+        std.debug.print(
+            "crucible: capsule cache hits={d} misses={d} entries={d}\n",
+            .{ caps.hits, caps.misses, caps.entries },
+        );
+    }
+
     var objects: std.ArrayList([]const u8) = .empty;
     var temporaries: std.ArrayList([]const u8) = .empty;
     var failed = false;
-    for (arguments.inputs.items) |path| {
-        const object = try objectPath(arena, path, arguments);
-        if (!try compileOne(init.gpa, arena, init.io, path, object, options, system, arguments)) {
+    var first_failure: ?anyerror = null;
+    for (tasks) |task| {
+        for (task.warnings) |warning| printWarning(warning, task.path);
+        if (task.failure) |err| {
+            if (first_failure == null) first_failure = err;
             failed = true;
             continue;
         }
-        try objects.append(arena, object);
-        if (!arguments.compile_only) try temporaries.append(arena, object);
+        if (task.diagnostic) |diagnostic| {
+            printDiagnostic(diagnostic, task.path);
+            failed = true;
+            continue;
+        }
+        if (arguments.verbose) {
+            std.debug.print(
+                "crucible: emitted {d} bytes for {s}\ncrucible: wrote {s}\n",
+                .{ task.byte_count, task.path, task.object },
+            );
+        }
+        try objects.append(arena, task.object);
+        if (!arguments.compile_only) try temporaries.append(arena, task.object);
     }
 
     if (!failed and !arguments.compile_only) {
         try objects.appendSlice(arena, arguments.linker.items);
-        failed = !try toolchain.link(arena, init.io, objects.items, arguments.output orelse "a.out", &.{});
+        failed = !try toolchain.link(
+            arena,
+            init.io,
+            objects.items,
+            arguments.output orelse "a.out",
+            &.{},
+            arguments.verbose,
+        );
     }
     for (temporaries.items) |path| {
         std.Io.Dir.cwd().deleteFile(init.io, path) catch {};
     }
+    if (first_failure) |err| return err;
     if (failed) std.process.exit(1);
 }
 
-fn objectPath(arena: std.mem.Allocator, input: []const u8, arguments: Arguments) ![]const u8 {
-    const stem = std.fs.path.stem(input);
-    const extension = if (arguments.emit_ir) "ig" else "o";
-    if (arguments.compile_only) return arguments.output orelse try std.fmt.allocPrint(arena, "{s}.{s}", .{ stem, extension });
-    const output = arguments.output orelse "a.out";
-    return std.fmt.allocPrint(arena, "{s}.{s}.tmp.o", .{ output, stem });
+const OwnedDiagnostic = struct {
+    path: []const u8,
+    line: u32,
+    message: []const u8,
+};
+
+const CompileTask = struct {
+    path: []const u8,
+    object: []const u8,
+    byte_count: usize = 0,
+    diagnostic: ?OwnedDiagnostic = null,
+    warnings: []const OwnedDiagnostic = &.{},
+    failure: ?anyerror = null,
+};
+
+const CompileWork = struct {
+    next: std.atomic.Value(usize),
+    tasks: []CompileTask,
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    options: crucible.Options,
+    system: toolchain.Toolchain,
+    arguments: Arguments,
+};
+
+fn requestedWorkers(requested: ?usize, input_count: usize) usize {
+    if (input_count == 0) return 1;
+    const available = std.Thread.getCpuCount() catch 1;
+    const default = @max(1, available / 2);
+    return @min(requested orelse default, input_count);
 }
 
-// NOTE: null once a diagnostic has been reported.
+fn compileWorker(work: *CompileWork) void {
+    while (true) {
+        const index = work.next.fetchAdd(1, .monotonic);
+        if (index >= work.tasks.len) return;
+
+        const task = &work.tasks[index];
+        compileOne(
+            work.gpa,
+            work.io,
+            task,
+            work.options,
+            work.system,
+            work.arguments,
+        ) catch |err| {
+            task.failure = err;
+            continue;
+        };
+    }
+}
+
+fn printMessage(diagnostic: anytype, fallback_path: []const u8, kind: []const u8) void {
+    const path = if (diagnostic.path.len > 0) diagnostic.path else fallback_path;
+    std.debug.print("{s}:{d}: {s}: {s}\n", .{ path, diagnostic.line, kind, diagnostic.message });
+}
+
+fn printDiagnostic(diagnostic: anytype, fallback_path: []const u8) void {
+    printMessage(diagnostic, fallback_path, "error");
+}
+
+fn printWarning(diagnostic: anytype, fallback_path: []const u8) void {
+    printMessage(diagnostic, fallback_path, "warning");
+}
+
+fn objectPath(
+    arena: std.mem.Allocator,
+    input: []const u8,
+    arguments: Arguments,
+    index: usize,
+    previous: []const CompileTask,
+) ![]const u8 {
+    const stem = std.fs.path.stem(input);
+    const extension = if (arguments.emit_ir) "ig" else "o";
+    if (arguments.compile_only) {
+        if (arguments.output) |output| return output;
+        var suffix = index;
+        var candidate = try std.fmt.allocPrint(arena, "{s}.{s}", .{ stem, extension });
+        while (containsObject(previous, candidate)) {
+            candidate = try std.fmt.allocPrint(arena, "{s}.{d}.{s}", .{ stem, suffix, extension });
+            suffix += 1;
+        }
+        return candidate;
+    }
+
+    const output = arguments.output orelse "a.out";
+    return std.fmt.allocPrint(arena, "{s}.{d}.{s}.tmp.o", .{ output, index, stem });
+}
+
+fn containsObject(tasks: []const CompileTask, object: []const u8) bool {
+    for (tasks) |task| {
+        if (std.mem.eql(u8, task.object, object)) return true;
+    }
+    return false;
+}
+
 fn run(
     gpa: std.mem.Allocator,
     arena: std.mem.Allocator,
@@ -95,26 +293,24 @@ fn run(
     path: []const u8,
     options: crucible.Options,
     settings: crucible.Settings,
-) !?[]const u8 {
+) !RunResult {
     const source = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited);
-    const result = try crucible.compile(gpa, arena, io, path, source, options, settings);
-    if (settings.warnings) |warnings| {
-        for (warnings.items) |warning| printWarning(warning, path);
-    }
-    switch (result) {
-        .object => |bytes| return bytes,
-        .failed => |diagnostic| {
-            const file = if (diagnostic.path.len > 0) diagnostic.path else path;
-            std.debug.print("{s}:{d}: error: {s}\n", .{ file, diagnostic.line, diagnostic.message });
-            return null;
+    switch (try crucible.compile(gpa, arena, io, path, source, options, settings)) {
+        .object => |bytes| return .{ .object = bytes },
+        .failed => |diagnostic| return .{
+            .failed = .{
+                .path = diagnostic.path,
+                .line = diagnostic.line,
+                .message = diagnostic.message,
+            },
         },
     }
 }
 
-fn printWarning(diagnostic: anytype, fallback_path: []const u8) void {
-    const path = if (diagnostic.path.len > 0) diagnostic.path else fallback_path;
-    std.debug.print("{s}:{d}: warning: {s}\n", .{ path, diagnostic.line, diagnostic.message });
-}
+const RunResult = union(enum) {
+    object: []const u8,
+    failed: OwnedDiagnostic,
+};
 
 fn rule(
     arena: std.mem.Allocator,
@@ -152,8 +348,20 @@ fn preprocessOne(
     const arena = unit.allocator();
     var includes: std.ArrayList([]const u8) = .empty;
     var warnings: std.ArrayList(crucible.Warning) = .empty;
-    const settings = crucible.Settings{ .emit = .preprocessed, .includes = &includes, .warnings = &warnings };
-    const text = try run(gpa, arena, io, path, options, settings) orelse return false;
+    const settings = crucible.Settings{
+        .emit = .preprocessed,
+        .includes = &includes,
+        .warnings = &warnings,
+    };
+    const result = try run(gpa, arena, io, path, options, settings);
+    for (warnings.items) |warning| printWarning(warning, path);
+    const text = switch (result) {
+        .object => |bytes| bytes,
+        .failed => |diagnostic| {
+            printDiagnostic(diagnostic, path);
+            return false;
+        },
+    };
     if (arguments.dependencies != .instead) {
         try emitText(io, arguments.output, text);
         return true;
@@ -166,17 +374,17 @@ fn preprocessOne(
 
 fn compileOne(
     gpa: std.mem.Allocator,
-    arena: std.mem.Allocator,
     io: std.Io,
-    path: []const u8,
-    object: []const u8,
+    task: *CompileTask,
     options: crucible.Options,
     system: toolchain.Toolchain,
     arguments: Arguments,
-) !bool {
+) !void {
     var unit: std.heap.ArenaAllocator = .init(gpa);
     defer unit.deinit();
     const memory = unit.allocator();
+    const arena = memory;
+    const path = task.path;
     var includes: std.ArrayList([]const u8) = .empty;
     var warnings: std.ArrayList(crucible.Warning) = .empty;
     const settings = crucible.Settings{
@@ -187,16 +395,41 @@ fn compileOne(
         .includes = &includes,
         .warnings = &warnings,
     };
-    const bytes = try run(gpa, memory, io, path, options, settings) orelse return false;
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = object, .data = bytes });
-    if (arguments.dependencies != .beside) return true;
+    const result = try run(gpa, memory, io, task.path, options, settings);
+    try saveWarnings(gpa, task, warnings.items);
+    const bytes = switch (result) {
+        .object => |object| object,
+        .failed => |diagnostic| {
+            task.diagnostic = .{
+                .path = try gpa.dupe(u8, diagnostic.path),
+                .line = diagnostic.line,
+                .message = try gpa.dupe(u8, diagnostic.message),
+            };
+            return;
+        },
+    };
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = task.object, .data = bytes });
+    task.byte_count = bytes.len;
+    if (arguments.dependencies != .beside) return;
 
     // NOTE: the rule names what the build asked for, which is the program when compiling and linking at once.
-    const target = if (arguments.compile_only) object else arguments.output orelse "a.out";
+    const target = if (arguments.compile_only) task.object else arguments.output orelse "a.out";
     const file = arguments.dependency_file orelse blk: {
         const stem = if (arguments.output) |output| output[0 .. output.len - std.fs.path.extension(output).len] else std.fs.path.stem(path);
         break :blk try std.fmt.allocPrint(arena, "{s}.d", .{stem});
     };
     try emitText(io, file, try rule(memory, path, target, includes.items, system, arguments));
-    return true;
+}
+
+fn saveWarnings(gpa: std.mem.Allocator, task: *CompileTask, warnings: []const crucible.Warning) !void {
+    if (warnings.len == 0) return;
+    const saved = try gpa.alloc(OwnedDiagnostic, warnings.len);
+    for (warnings, saved) |source, *dest| {
+        dest.* = .{
+            .path = if (source.path.len > 0) try gpa.dupe(u8, source.path) else "",
+            .line = source.line,
+            .message = if (source.message.len > 0) try gpa.dupe(u8, source.message) else "",
+        };
+    }
+    task.warnings = saved;
 }

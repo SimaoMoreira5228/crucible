@@ -5,10 +5,14 @@ pub const Toolchain = struct {
     directories: []const []const u8,
     predefines: []const u8,
 
-    pub fn detect(arena: std.mem.Allocator, io: std.Io) !Toolchain {
-        const macros = try std.process.run(arena, io, .{ .argv = &.{ "cc", "-E", "-dM", "-xc", "/dev/null" } });
+    pub fn detect(arena: std.mem.Allocator, io: std.Io, verbose: bool) !Toolchain {
+        const macro_argv = &.{ "cc", "-E", "-dM", "-xc", "/dev/null" };
+        if (verbose) try printCommand(arena, "probing compiler macros", macro_argv);
+        const macros = try std.process.run(arena, io, .{ .argv = macro_argv });
         if (!macros.term.success()) return error.ToolchainFailed;
-        const search = try std.process.run(arena, io, .{ .argv = &.{ "cc", "-E", "-Wp,-v", "-xc", "/dev/null" } });
+        const search_argv = &.{ "cc", "-E", "-Wp,-v", "-xc", "/dev/null" };
+        if (verbose) try printCommand(arena, "probing include paths", search_argv);
+        const search = try std.process.run(arena, io, .{ .argv = search_argv });
         if (!search.term.success()) return error.ToolchainFailed;
 
         var directories: std.ArrayList([]const u8) = .empty;
@@ -27,14 +31,27 @@ pub const Toolchain = struct {
     }
 };
 
-pub fn link(arena: std.mem.Allocator, io: std.Io, objects: []const []const u8, output: []const u8, extra: []const []const u8) !bool {
+pub fn link(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    objects: []const []const u8,
+    output: []const u8,
+    extra: []const []const u8,
+    verbose: bool,
+) !bool {
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.append(arena, "cc");
     try argv.appendSlice(arena, objects);
     try argv.appendSlice(arena, &.{ "-o", output });
     try argv.appendSlice(arena, extra);
 
+    if (verbose) try printCommand(arena, "linking", argv.items);
     var child = try std.process.spawn(io, .{ .argv = argv.items });
     const term = try child.wait(io);
     return term.success();
+}
+
+fn printCommand(arena: std.mem.Allocator, action: []const u8, argv: []const []const u8) !void {
+    const encoded = try std.json.Stringify.valueAlloc(arena, argv, .{});
+    std.debug.print("crucible: {s} argv={s}\n", .{ action, encoded });
 }
