@@ -131,6 +131,8 @@ pub fn build(b: *std.Build) void {
         "tests/condition_test.zig",
         "tests/language_test.zig",
         "tests/project_test.zig",
+        "tests/replay_directive_test.zig",
+        "tests/replay_embed_test.zig",
     }) |path| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path(path),
