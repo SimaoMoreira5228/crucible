@@ -33,27 +33,14 @@ const Count = enum { set, leading, trailing, first };
 // NOTE: leading and trailing zeros are counted as the bits set in a mask that covers them.
 fn countBits(ctx: *Context, node: u32, operand: u32, kind: types.Id, count: Count) Error!Value {
     const b = ctx.function.?.builder;
-    var value = try argument(ctx, operand, kind);
+    const value = try argument(ctx, operand, kind);
     const ty = try ctx.irType(node, kind);
-    const bits = ctx.types.get(kind).bits;
-    const ones = try ctx.check(node, c.ig_const_int(b, ty, -1));
     const given = value;
-    switch (count) {
-        .set => {},
-        .leading => {
-            var shift: u16 = 1;
-            while (shift < bits) : (shift *= 2) {
-                const amount = try ctx.check(node, c.ig_const_int(b, ty, shift));
-                value = try ctx.check(node, c.ig_or(b, value, try ctx.check(node, c.ig_lshr(b, value, amount, 0)), 0));
-            }
-            value = try ctx.check(node, c.ig_xor(b, value, ones, 0));
-        },
-        .trailing, .first => {
-            const below = try ctx.check(node, c.ig_add(b, value, ones, 0));
-            value = try ctx.check(node, c.ig_and(b, try ctx.check(node, c.ig_xor(b, value, ones, 0)), below, 0));
-        },
-    }
-    var counted = try ctx.check(node, c.ig_popcount(b, value));
+    var counted = try ctx.check(node, switch (count) {
+        .set => c.ig_popcount(b, value),
+        .leading => c.ig_clz(b, value),
+        .trailing, .first => c.ig_ctz(b, value),
+    });
     // NOTE: `ffs` counts from one, and gives zero for zero.
     if (count == .first) {
         const zero = try ctx.check(node, c.ig_const_int(b, ty, 0));
