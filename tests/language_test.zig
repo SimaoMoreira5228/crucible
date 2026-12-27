@@ -112,6 +112,30 @@ const universal_names =
     \\
 ;
 
+const classification =
+    \\int printf(const char *format, ...);
+    \\#define SHOW(T, v) do { volatile T x = (v); \
+    \\    printf("%d%d%d%d%d%d %d%d%d%d%d%d %d\n", !!__builtin_isnan(x), __builtin_isinf_sign(x), \
+    \\        !!__builtin_isinf(x), !!__builtin_isfinite(x), !!__builtin_isnormal(x), !!__builtin_signbit(x), \
+    \\        __builtin_isgreater(x, 0), __builtin_isgreaterequal(x, 0), __builtin_isless(x, 0), \
+    \\        __builtin_islessequal(x, 0), __builtin_islessgreater(x, 0), __builtin_isunordered(x, 0), \
+    \\        __builtin_fpclassify(1, 2, 3, 4, 5, x)); } while (0)
+    \\#define ALL(T, smallest) do { \
+    \\    SHOW(T, 0); SHOW(T, -(T)0.0); SHOW(T, -2); SHOW(T, smallest); SHOW(T, (smallest) / 4); \
+    \\    SHOW(T, __builtin_inf()); SHOW(T, -__builtin_inf()); \
+    \\    SHOW(T, __builtin_nan("")); SHOW(T, -__builtin_nan("")); } while (0)
+    \\int (next)(int (x)) { return x + 1; }
+    \\int (*(chosen)(void))(int) { return next; }
+    \\int main(void) {
+    \\    ALL(float, 0x1p-126f);
+    \\    ALL(double, 0x1p-1022);
+    \\    ALL(long double, 0x1p-16382L);
+    \\    printf("%d\n", chosen()(2));
+    \\    return 0;
+    \\}
+    \\
+;
+
 fn run(arena: std.mem.Allocator, argv: []const []const u8) ![]const u8 {
     const result = try std.process.run(arena, std.testing.io, .{ .argv = argv });
     if (!result.term.success()) {
@@ -171,4 +195,8 @@ test "brace elision and designators behave as with the system compiler" {
 
 test "universal character names behave as with the system compiler" {
     try behavesAsSystem(universal_names);
+}
+
+test "floating point classification and parenthesized names behave as with the system compiler" {
+    try behavesAsSystem(classification);
 }
