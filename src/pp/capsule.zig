@@ -685,7 +685,8 @@ pub fn tokenForbidden(text: []const u8) bool {
         std.mem.eql(u8, text, "__TIME__") or
         std.mem.eql(u8, text, "__TIMESTAMP__") or
         std.mem.startsWith(u8, text, "__has_attribute") or
-        std.mem.startsWith(u8, text, "__has_builtin");
+        std.mem.startsWith(u8, text, "__has_builtin") or
+        std.mem.startsWith(u8, text, "__has_embed");
 }
 
 pub fn templateHasForbiddenBuiltin(template: MacroTemplate) bool {

@@ -5,6 +5,7 @@ const Id = @import("../lex/identifiers.zig").Id;
 const expand = @import("expand.zig");
 const condition = @import("condition.zig");
 const include_search = @import("include.zig");
+const pragma = @import("pragma.zig");
 const preprocessor = @import("preprocessor.zig");
 
 const Preprocessor = preprocessor.Preprocessor;
@@ -54,64 +55,48 @@ fn directiveMessage(pp: *Preprocessor, prefix: []const u8, tokens: []const Token
     return text.toOwnedSlice(pp.arena);
 }
 
+fn located(pp: *Preprocessor, tokens: []const Token) Error![]const Token {
+    const include = current(pp);
+    const file = try pp.fileIndex(include.name);
+    const result = try pp.arena.dupe(Token, tokens);
+    for (result) |*token| {
+        token.line = include.shownLine(token.line);
+        token.file = file;
+    }
+    return result;
+}
+
 // NOTE: the `#` has been consumed.
 pub fn run(pp: *Preprocessor, line: u32) Error!void {
-    const tokens = restOfLine(pp);
+    var tokens = restOfLine(pp);
     if (tokens.len == 0) return;
+    const shown = current(pp).shownLine(line);
     const name = std.meta.stringToEnum(Name, tokens[0].text) orelse {
         // NOTE: a line marker such as `# 33 "file"`.
         if (tokens[0].kind == .number) return;
-        return pp.fail(line, "unknown directive");
+        return pp.fail(shown, "unknown directive");
     };
+    if (current(pp).line_offset != 0 or name == .pragma or name == .embed) tokens = try located(pp, tokens);
     const rest = tokens[1..];
+    if (pp.poisoned.count() != 0 and !(name == .pragma and pragma.isPoison(rest))) {
+        for (rest) |token| try pragma.checkPoisoned(pp, token, shown);
+    }
     switch (name) {
-        .define => try define(pp, rest, line),
-        .undef => try pp.writeMacro(try macroName(pp, rest, line), null),
-        .include => try include_search.include(pp, rest, line, false),
-        .include_next => try include_search.include(pp, rest, line, true),
-        .embed => try include_search.embed(pp, rest, line),
-        .ifdef => try open(pp, try namesMacro(pp, rest, line)),
-        .ifndef => try open(pp, !try namesMacro(pp, rest, line)),
-        .@"if" => try open(pp, try holds(pp, rest, line)),
-        .elif, .elifdef, .elifndef, .@"else" => try alternative(pp, name, line),
-        .endif => _ = current(pp).conditionals.pop() orelse return pp.fail(line, "#endif without #if"),
-        .pragma => {
-            if (rest.len > 0 and std.mem.eql(u8, rest[0].text, "once")) {
-                current(pp).file.once = true;
-            } else if (rest.len == 4 and std.mem.eql(u8, rest[0].text, "push_macro")) {
-                try pushMacro(pp, rest[2]);
-            } else if (rest.len == 4 and std.mem.eql(u8, rest[0].text, "pop_macro")) {
-                try popMacro(pp, rest[2]);
-            } else {
-                try pp.addPragma(rest);
-            }
-        },
-        .@"error" => return pp.fail(line, try directiveMessage(pp, "#error", rest)),
-        .warning => try pp.addWarning(current(pp).name, line, try directiveMessage(pp, "#warning", rest)),
+        .define => try define(pp, rest, shown),
+        .undef => try pp.writeMacro(try macroName(pp, rest, shown), null),
+        .include => try include_search.include(pp, rest, shown, false),
+        .include_next => try include_search.include(pp, rest, shown, true),
+        .embed => try include_search.embed(pp, rest, shown),
+        .ifdef => try open(pp, try namesMacro(pp, rest, shown)),
+        .ifndef => try open(pp, !try namesMacro(pp, rest, shown)),
+        .@"if" => try open(pp, try holds(pp, rest, shown)),
+        .elif, .elifdef, .elifndef, .@"else" => try alternative(pp, name, shown),
+        .endif => _ = current(pp).conditionals.pop() orelse return pp.fail(shown, "#endif without #if"),
+        .pragma => try pragma.run(pp, rest),
+        .@"error" => return pp.fail(shown, try directiveMessage(pp, "#error", rest)),
+        .warning => try pp.addWarning(current(pp).name, shown, try directiveMessage(pp, "#warning", rest)),
         .line => try renumber(pp, rest, line),
         .ident => {},
-    }
-}
-
-fn pragmaName(pp: *Preprocessor, token: Token) Error!Id {
-    if (token.kind != .string or token.text.len < 3) return pp.fail(token.line, "expected a macro name in quotes");
-    return pp.identifiers.intern(pp.gpa, token.text[1 .. token.text.len - 1]);
-}
-
-fn pushMacro(pp: *Preprocessor, token: Token) Error!void {
-    const id = try pragmaName(pp, token);
-    try pp.saved_macros.append(pp.arena, .{ .id = id, .macro = try pp.lookupMacro(id) });
-}
-
-fn popMacro(pp: *Preprocessor, token: Token) Error!void {
-    const id = try pragmaName(pp, token);
-    var index = pp.saved_macros.items.len;
-    while (index > 0) {
-        index -= 1;
-        if (pp.saved_macros.items[index].id != id) continue;
-        const restored = pp.saved_macros.orderedRemove(index).macro;
-        try pp.writeMacro(id, restored);
-        return;
     }
 }
 
@@ -171,12 +156,12 @@ fn replaceOperators(pp: *Preprocessor, tokens: []const Token, line: u32) Error![
     var at: usize = 0;
     while (at < tokens.len) {
         const token = tokens[at];
-        var answer: ?bool = null;
+        var answer: ?[]const u8 = null;
         if (std.mem.eql(u8, token.text, "defined")) {
             const parenthesized = at + 1 < tokens.len and tokens[at + 1].is(.l_paren);
             const operand = at + 1 + @as(usize, @intFromBool(parenthesized));
             if (operand >= tokens.len or tokens[operand].kind != .identifier) return pp.fail(line, "bad defined");
-            answer = try namesMacro(pp, tokens[operand..], line);
+            answer = truth(try namesMacro(pp, tokens[operand..], line));
             at = operand + 1 + @as(usize, @intFromBool(parenthesized));
         } else if (std.mem.startsWith(u8, token.text, "__has_") and at + 1 < tokens.len and tokens[at + 1].is(.l_paren)) {
             var depth: usize = 0;
@@ -193,9 +178,7 @@ fn replaceOperators(pp: *Preprocessor, tokens: []const Token, line: u32) Error![
             try result.append(pp.arena, token);
             at += 1;
         }
-        if (answer) |yes| {
-            try result.append(pp.arena, .{ .kind = .number, .text = if (yes) "1" else "0", .line = line });
-        }
+        if (answer) |text| try result.append(pp.arena, .{ .kind = .number, .text = text, .line = line });
     }
     return result.items;
 }
@@ -206,23 +189,28 @@ fn namesMacro(pp: *Preprocessor, tokens: []const Token, line: u32) Error!bool {
     return try pp.lookupMacro(id) != null or std.mem.startsWith(u8, tokens[0].text, "__has_");
 }
 
-fn has(pp: *Preprocessor, operator: []const u8, operand: []const Token, line: u32) Error!bool {
-    if (std.mem.eql(u8, operator, "__has_include")) return include_search.exists(pp, operand, line, false);
-    if (std.mem.eql(u8, operator, "__has_include_next")) return include_search.exists(pp, operand, line, true);
+fn truth(value: bool) []const u8 {
+    return if (value) "1" else "0";
+}
+
+fn has(pp: *Preprocessor, operator: []const u8, operand: []const Token, line: u32) Error![]const u8 {
+    if (std.mem.eql(u8, operator, "__has_include")) return truth(try include_search.exists(pp, operand, line, false));
+    if (std.mem.eql(u8, operator, "__has_include_next")) return truth(try include_search.exists(pp, operand, line, true));
+    if (std.mem.eql(u8, operator, "__has_embed")) return include_search.hasEmbed(pp, operand, line);
 
     const list = if (std.mem.eql(u8, operator, "__has_attribute"))
         pp.options.attributes
     else if (std.mem.eql(u8, operator, "__has_builtin"))
         pp.options.builtins
     else
-        return false;
+        return "0";
     if (pp.trace != null) pp.trace.?.valid = false;
-    if (operand.len == 0) return false;
+    if (operand.len == 0) return "0";
     const wanted = std.mem.trim(u8, operand[0].text, "_");
     for (list) |name| {
-        if (std.mem.eql(u8, std.mem.trim(u8, name, "_"), wanted)) return true;
+        if (std.mem.eql(u8, std.mem.trim(u8, name, "_"), wanted)) return "1";
     }
-    return false;
+    return "0";
 }
 
 fn holds(pp: *Preprocessor, tokens: []const Token, line: u32) Error!bool {
@@ -253,9 +241,9 @@ fn skip(pp: *Preprocessor) Error!void {
         while (include.next < tokens.len and !tokens[include.next].isDirectiveStart()) include.next += 1;
         if (include.next >= tokens.len) return pp.fail(pp.line, "unterminated conditional");
 
-        const line = tokens[include.next].line;
+        const line = include.shownLine(tokens[include.next].line);
         include.next += 1;
-        const rest = restOfLine(pp);
+        var rest = restOfLine(pp);
         if (rest.len == 0) continue;
         const name = std.meta.stringToEnum(Name, rest[0].text) orelse continue;
         switch (name) {
@@ -273,6 +261,8 @@ fn skip(pp: *Preprocessor) Error!void {
                 const stack = current(pp).conditionals.items;
                 const group = &stack[stack.len - 1];
                 if (group.taken) continue;
+                // NOTE: GCC does not report poisoned names in the condition of a group it is still skipping.
+                if (name != .@"else" and current(pp).line_offset != 0) rest = try located(pp, rest);
                 const taken = switch (name) {
                     .@"else" => true,
                     .elif => try holds(pp, rest[1..], line),

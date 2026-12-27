@@ -83,13 +83,19 @@ pub fn tokenize(
     return tokens.items;
 }
 
-pub fn includeGuard(tokens: []const Token) ?Id {
+// NOTE: a `#` alone on its line is a null directive, so the name must be on the same line.
+pub fn includeGuard(all: []const Token) ?Id {
+    var first: usize = 0;
+    while (first + 1 < all.len and all[first].isDirectiveStart() and all[first + 1].flags.starts_line) first += 1;
+
+    const tokens = all[first..];
     if (tokens.len < 6 or !tokens[0].isDirectiveStart()) return null;
     if (!std.mem.eql(u8, tokens[1].text, "ifndef") or tokens[2].kind != .identifier) return null;
+    if (tokens[2].flags.starts_line) return null;
 
     var depth: usize = 0;
     for (tokens, 0..) |token, index| {
-        if (!token.isDirectiveStart() or index + 1 >= tokens.len) continue;
+        if (!token.isDirectiveStart() or index + 1 >= tokens.len or tokens[index + 1].flags.starts_line) continue;
         const name = tokens[index + 1].text;
         if (std.mem.startsWith(u8, name, "if")) {
             depth += 1;

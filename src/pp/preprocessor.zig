@@ -6,6 +6,7 @@ const macros_mod = @import("macro.zig");
 const Macro = macros_mod.Macro;
 const expand = @import("expand.zig");
 const directive = @import("directive.zig");
+const pragma_mod = @import("pragma.zig");
 const Identifiers = @import("../lex/identifiers.zig").Identifiers;
 const LexicalCache = @import("../lex/cache.zig").LexicalCache;
 const capsule = @import("capsule.zig");
@@ -67,6 +68,10 @@ pub const Include = struct {
     line_offset: i64 = 0,
     name: []const u8,
     conditionals: std.ArrayList(Conditional) = .empty,
+
+    pub fn shownLine(self: Include, line: u32) u32 {
+        return @intCast(@max(0, @as(i64, line) + self.line_offset));
+    }
 };
 
 const max_include_depth = 200;
@@ -95,6 +100,10 @@ pub const Preprocessor = struct {
     warnings: std.ArrayList(Diagnostic) = .empty,
     pragmas: std.ArrayList(Pragma) = .empty,
     probes: std.ArrayList(IncludeProbe) = .empty,
+    // NOTE: the names `#pragma GCC poison` forbids.
+    poisoned: std.AutoHashMapUnmanaged(@import("../lex/identifiers.zig").Id, void) = .empty,
+    // NOTE: the include depth whose end a macro invocation may not read past, or 0.
+    argument_floor: usize = 0,
     // NOTE: the files `#embed` has read.
     embedded: std.ArrayList([]const u8) = .empty,
     returned: u64 = 0,
@@ -171,7 +180,12 @@ pub const Preprocessor = struct {
             if (quoted[at] == '\\' and at + 1 < quoted.len) at += 1;
             try text.append(self.arena, quoted[at]);
         }
-        try self.addPragma(try files.tokenize(self.arena, &self.identifiers, self.gpa, text.items));
+        const tokens = try self.arena.dupe(Token, try files.tokenize(self.arena, &self.identifiers, self.gpa, text.items));
+        for (tokens) |*token| {
+            token.line = string.line;
+            token.file = string.file;
+        }
+        try pragma_mod.run(self, tokens);
     }
 
     pub fn addPragma(self: *Preprocessor, tokens: []const Token) Error!void {
@@ -194,6 +208,7 @@ pub const Preprocessor = struct {
             const include = &self.includes.items[self.includes.items.len - 1];
             if (include.next >= include.file.tokens.len) {
                 if (include.conditionals.items.len > 0) return self.fail(self.line, "unterminated conditional");
+                if (self.includes.items.len == self.argument_floor) return .{ .kind = .end };
                 _ = self.includes.pop();
                 if (self.capsule_stop_depth) |depth| {
                     if (self.includes.items.len == depth) return .{ .kind = .end };
@@ -209,8 +224,9 @@ pub const Preprocessor = struct {
                 continue;
             }
             var numbered = token;
-            numbered.line = @intCast(@max(0, @as(i64, token.line) + include.line_offset));
+            numbered.line = include.shownLine(token.line);
             self.line = numbered.line;
+            if (self.poisoned.count() != 0) try pragma_mod.checkPoisoned(self, token, numbered.line);
             numbered.file = try self.fileIndex(include.name);
             return numbered;
         }
@@ -239,14 +255,11 @@ pub const Preprocessor = struct {
             if (context.next < context.tokens.len) return context.tokens[context.next];
             if (context.barrier) return null;
         }
-        var level = self.includes.items.len;
-        while (level > 0) : (level -= 1) {
-            const include = self.includes.items[level - 1];
-            if (include.next >= include.file.tokens.len) continue;
-            const token = include.file.tokens[include.next];
-            return if (token.isDirectiveStart()) null else token;
-        }
-        return null;
+        if (self.includes.items.len == 0) return null;
+        const include = self.includes.items[self.includes.items.len - 1];
+        if (include.next >= include.file.tokens.len) return null;
+        const token = include.file.tokens[include.next];
+        return if (token.isDirectiveStart()) null else token;
     }
 
     pub fn addFile(self: *Preprocessor, path: []const u8, bytes: []const u8, directory: ?usize) Error!*File {
@@ -287,7 +300,8 @@ pub const Preprocessor = struct {
     }
 
     pub fn enterIncludedFile(self: *Preprocessor, file: *File) Error!void {
-        if (self.options.preprocessor_cache != null and capsule.eligible(file.tokens)) {
+        // NOTE: replayed tokens would escape the check for poisoned names.
+        if (self.options.preprocessor_cache != null and self.poisoned.count() == 0 and capsule.eligible(file.tokens)) {
             return self.processCapsule(file);
         }
         return self.enterFile(file);
@@ -683,7 +697,7 @@ pub const Preprocessor = struct {
     pub fn fail(self: *Preprocessor, line: u32, message: []const u8) Error {
         const depth = self.includes.items.len;
         self.diagnostic = .{
-            .path = if (depth > 0) self.includes.items[depth - 1].file.path else "",
+            .path = if (depth > 0) self.includes.items[depth - 1].name else "",
             .line = line,
             .message = message,
         };

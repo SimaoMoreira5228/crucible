@@ -34,6 +34,9 @@ pub fn enter(pp: *Preprocessor, token: *Token) Error!bool {
         const next = pp.peek() orelse return false;
         if (!next.is(.l_paren)) return false;
         _ = try pp.raw();
+        const floor = pp.argument_floor;
+        pp.argument_floor = pp.includes.items.len;
+        defer pp.argument_floor = floor;
         arguments = try collectArguments(pp, macro, token.*);
     }
     const replaced = try substitute(pp, macro, arguments, token.*);

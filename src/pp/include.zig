@@ -151,20 +151,31 @@ const spellings = blk: {
     break :blk table;
 };
 
-fn readResource(pp: *Preprocessor, path: []const u8) Error!?[]const u8 {
+fn depend(pp: *Preprocessor, path: []const u8) Error!void {
+    if (pp.loaded.contains(path)) return;
+    for (pp.embedded.items) |known| {
+        if (std.mem.eql(u8, known, path)) return;
+    }
+    try pp.embedded.append(pp.arena, path);
+}
+
+const Resource = struct {
+    path: []const u8,
+    bytes: []const u8,
+};
+
+fn readResource(pp: *Preprocessor, path: []const u8) Error!?Resource {
     const bytes = std.Io.Dir.cwd().readFileAlloc(pp.io, path, pp.arena, .limited(max_file_bytes)) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         return null;
     };
-    try pp.embedded.append(pp.arena, try pp.arena.dupe(u8, path));
-    return bytes;
+    return .{ .path = path, .bytes = bytes };
 }
 
-// NOTE: searched as a header of the same spelling would be.
-fn findResource(pp: *Preprocessor, header: Header) Error!?[]const u8 {
+// NOTE: searched as a header of the same spelling would be, so that a probe can be checked again the same way.
+fn searchResource(pp: *Preprocessor, header: Header, includer: *const File) Error!?Resource {
     if (std.fs.path.isAbsolute(header.name)) return readResource(pp, header.name);
     if (!header.angled) {
-        const includer = pp.includes.items[pp.includes.items.len - 1].file;
         const folder = std.fs.path.dirname(includer.path) orelse ".";
         if (try readResource(pp, try std.fs.path.join(pp.arena, &.{ folder, header.name }))) |found| return found;
         for (pp.options.quote_directories) |quoted| {
@@ -177,6 +188,22 @@ fn findResource(pp: *Preprocessor, header: Header) Error!?[]const u8 {
     return null;
 }
 
+fn findResource(pp: *Preprocessor, header: Header) Error!?Resource {
+    const includer = pp.includes.items[pp.includes.items.len - 1].file;
+    const found = try searchResource(pp, header, includer);
+    try pp.probes.append(pp.arena, .{
+        .name = header.name,
+        .angled = header.angled,
+        .next = false,
+        .found = found != null,
+        .from_path = includer.path,
+        .from_directory = includer.directory,
+        .resolved_path = if (found) |resource| resource.path else null,
+    });
+    if (found) |resource| try depend(pp, resource.path);
+    return found;
+}
+
 const Parameters = struct {
     limit: ?usize = null,
     prefix: []const Token = &.{},
@@ -184,12 +211,13 @@ const Parameters = struct {
     if_empty: []const Token = &.{},
 };
 
-fn embedParameters(pp: *Preprocessor, tokens: []const Token, line: u32) Error!Parameters {
+// NOTE: null when a parameter is not one of those supported.
+fn embedParameters(pp: *Preprocessor, tokens: []const Token, line: u32) Error!?Parameters {
     var result = Parameters{};
     var at: usize = 0;
     while (at < tokens.len) {
         const name = std.mem.trim(u8, tokens[at].text, "_");
-        if (at + 1 >= tokens.len or !tokens[at + 1].is(.l_paren)) return pp.fail(line, "bad #embed parameter");
+        if (at + 1 >= tokens.len or !tokens[at + 1].is(.l_paren)) return null;
         var depth: usize = 0;
         var end = at + 1;
         while (end < tokens.len) : (end += 1) {
@@ -211,22 +239,46 @@ fn embedParameters(pp: *Preprocessor, tokens: []const Token, line: u32) Error!Pa
             result.suffix = value;
         } else if (std.mem.eql(u8, name, "if_empty")) {
             result.if_empty = value;
-        } else return pp.fail(line, "unsupported #embed parameter");
+        } else return null;
         at = end + 1;
     }
     return result;
 }
 
-// NOTE: `#embed` stands for the bytes of a file, written as numbers between commas.
-pub fn embed(pp: *Preprocessor, tokens: []const Token, line: u32) Error!void {
+const Request = struct {
+    header: Header,
+    parameters: []const Token,
+};
+
+fn embedRequest(pp: *Preprocessor, tokens: []const Token, line: u32) Error!Request {
     if (tokens.len == 0) return pp.fail(line, "missing resource name");
     var name_end: usize = 1;
     if (tokens[0].is(.less)) {
         while (name_end < tokens.len and !tokens[name_end - 1].is(.greater)) : (name_end += 1) {}
     }
-    const header = try headerName(pp, tokens[0..name_end], line);
-    var bytes = try findResource(pp, header) orelse return pp.fail(line, "resource not found");
-    const parameters = try embedParameters(pp, tokens[name_end..], line);
+    return .{
+        .header = try headerName(pp, tokens[0..name_end], line),
+        .parameters = tokens[name_end..],
+    };
+}
+
+// NOTE: the values are `__STDC_EMBED_NOT_FOUND__`, `__STDC_EMBED_FOUND__` and `__STDC_EMBED_EMPTY__`.
+pub fn hasEmbed(pp: *Preprocessor, operand: []const Token, line: u32) Error![]const u8 {
+    const request = try embedRequest(pp, operand, line);
+    const parameters = try embedParameters(pp, request.parameters, line) orelse return "0";
+    const found = try findResource(pp, request.header) orelse return "0";
+    const empty = found.bytes.len == 0 or (parameters.limit != null and parameters.limit.? == 0);
+    return if (empty) "2" else "1";
+}
+
+// NOTE: `#embed` stands for the bytes of a file, written as numbers between commas.
+pub fn embed(pp: *Preprocessor, tokens: []const Token, line: u32) Error!void {
+    const request = try embedRequest(pp, tokens, line);
+    const found = try findResource(pp, request.header) orelse return pp.fail(line, "resource not found");
+    const parameters = try embedParameters(pp, request.parameters, line) orelse {
+        return pp.fail(line, "unsupported #embed parameter");
+    };
+    var bytes = found.bytes;
     if (parameters.limit) |limit| bytes = bytes[0..@min(limit, bytes.len)];
 
     var result: std.ArrayList(Token) = .empty;
