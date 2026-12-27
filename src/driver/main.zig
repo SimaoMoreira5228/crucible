@@ -168,6 +168,7 @@ pub fn main(init: std.process.Init) !void {
         task.* = .{
             .path = path,
             .object = try objectPath(arena, path, arguments, index, tasks[0..index]),
+            .results = .init(init.gpa),
         };
         if (arguments.verbose) {
             std.debug.print(
@@ -207,6 +208,7 @@ pub fn main(init: std.process.Init) !void {
     }
     compileWorker(&work);
     for (threads[0..spawned]) |thread| thread.join();
+    defer for (tasks) |*task| task.results.deinit();
     if (arguments.verbose) {
         const stats = lexical_cache.stats();
         std.debug.print(
@@ -278,6 +280,8 @@ const OwnedDiagnostic = struct {
 const CompileTask = struct {
     path: []const u8,
     object: []const u8,
+    // NOTE: holds the diagnostics, which outlive the unit that raised them.
+    results: std.heap.ArenaAllocator,
     byte_count: usize = 0,
     diagnostic: ?OwnedDiagnostic = null,
     warnings: []const OwnedDiagnostic = &.{},
@@ -432,6 +436,7 @@ fn preprocessOne(
     var warnings: std.ArrayList(crucible.Warning) = .empty;
     const settings = crucible.Settings{
         .emit = .preprocessed,
+        .warnings_are_errors = arguments.warnings_are_errors,
         .includes = &includes,
         .warnings = &warnings,
         .semantic_cache = semantic_cache,
@@ -480,20 +485,22 @@ fn compileOne(
         .check_overflow = arguments.check_overflow,
         .check_bounds = arguments.check_bounds,
         .check_null = arguments.check_null,
+        .visibility = arguments.visibility,
+        .warnings_are_errors = arguments.warnings_are_errors,
         .includes = &includes,
         .warnings = &warnings,
         .semantic_cache = semantic_cache,
         .verify_capsules = arguments.verify_capsules,
     };
     const result = try run(gpa, memory, io, task.path, options, settings);
-    try saveWarnings(gpa, task, warnings.items);
+    try saveWarnings(task, warnings.items);
     const bytes = switch (result) {
         .object => |object| object,
         .failed => |diagnostic| {
             task.diagnostic = .{
-                .path = try gpa.dupe(u8, diagnostic.path),
+                .path = try task.results.allocator().dupe(u8, diagnostic.path),
                 .line = diagnostic.line,
-                .message = try gpa.dupe(u8, diagnostic.message),
+                .message = try task.results.allocator().dupe(u8, diagnostic.message),
             };
             return;
         },
@@ -511,15 +518,17 @@ fn compileOne(
     try emitText(io, file, try rule(memory, path, target, includes.items, system, arguments));
 }
 
-fn saveWarnings(gpa: std.mem.Allocator, task: *CompileTask, warnings: []const crucible.Warning) !void {
-    if (warnings.len == 0) return;
-    const saved = try gpa.alloc(OwnedDiagnostic, warnings.len);
+fn saveWarnings(task: *CompileTask, warnings: []const crucible.Warning) !void {
+    const arena = task.results.allocator();
+    const saved = try arena.alloc(OwnedDiagnostic, warnings.len);
+
     for (warnings, saved) |source, *dest| {
         dest.* = .{
-            .path = if (source.path.len > 0) try gpa.dupe(u8, source.path) else "",
+            .path = try arena.dupe(u8, source.path),
             .line = source.line,
-            .message = if (source.message.len > 0) try gpa.dupe(u8, source.message) else "",
+            .message = try arena.dupe(u8, source.message),
         };
     }
+
     task.warnings = saved;
 }

@@ -22,7 +22,7 @@ pub fn declare(ctx: *Context, node: u32, id: Id, target: u32, local: bool, note:
     if (local) linkage = c.IG_LINKAGE_LOCAL;
     var visibility: c.ig_visibility = c.IG_VISIBILITY_DEFAULT;
     if (!local) {
-        visibility = switch (symbol.visibility) {
+        visibility = switch (symbol.visibility orelse ctx.default_visibility) {
             .default => c.IG_VISIBILITY_DEFAULT,
             .hidden => c.IG_VISIBILITY_HIDDEN,
             .protected => c.IG_VISIBILITY_PROTECTED,

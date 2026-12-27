@@ -203,9 +203,7 @@ test "unsupported semantic and target options fail" {
         "-fwrapv",
         "-march=native",
         "-mabi=lp64",
-        "-Werror",
-        "-Werror=unused-parameter",
-        "-Wno-error",
+        "-fvisibility-inlines-hidden",
     }) |option| {
         const parsed = try Arguments.parse(allocator, &.{option});
         switch (parsed) {
@@ -222,7 +220,7 @@ test "malformed optimization levels fail instead of selecting O2" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
-    for ([_][]const u8{ "-Ofoo", "-O4", "-O2x", "-Os" }) |option| {
+    for ([_][]const u8{ "-Ofoo", "-O4", "-O2x", "-Osize" }) |option| {
         const parsed = try Arguments.parse(allocator, &.{option});
         switch (parsed) {
             .parsed => return error.UnexpectedParseSuccess,
@@ -266,4 +264,26 @@ test "the standard is kept for the system compiler and `-pedantic` is advisory" 
         };
         try std.testing.expectEqualStrings(case[1], arguments.standard.?);
     }
+}
+
+test "size levels, warning promotion and default visibility" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const parsed = try Arguments.parse(allocator, &.{
+        "-Os",
+        "-Werror",
+        "-Werror=deprecated-declarations",
+        "-fvisibility=hidden",
+        "unit.c",
+    });
+    const arguments = switch (parsed) {
+        .parsed => |value| value,
+        .failed => return error.UnexpectedParseFailure,
+    };
+
+    try std.testing.expectEqual(2, arguments.optimization);
+    try std.testing.expect(arguments.warnings_are_errors);
+    try std.testing.expectEqual(.hidden, arguments.visibility);
 }

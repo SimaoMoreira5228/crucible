@@ -1,4 +1,5 @@
 const std = @import("std");
+const crucible = @import("crucible");
 
 pub const Dependencies = enum {
     none,
@@ -39,6 +40,8 @@ pub const Arguments = struct {
     check_overflow: bool = false,
     check_bounds: bool = false,
     check_null: bool = false,
+    visibility: crucible.Visibility = .default,
+    warnings_are_errors: bool = false,
     version: bool = false,
     verbose: bool = false,
     help: bool = false,
@@ -119,6 +122,14 @@ pub const Arguments = struct {
             self.standard = argument;
         } else if (std.mem.eql(u8, argument, "-ansi")) {
             self.standard = "-std=c90";
+        } else if (oneOf(argument, &.{ "-Werror", "-Werror=cpp" })) {
+            self.warnings_are_errors = true;
+        } else if (std.mem.eql(u8, argument, "-Wno-error") or
+            std.mem.startsWith(u8, argument, "-Werror=") or
+            std.mem.startsWith(u8, argument, "-Wno-error="))
+        {
+            // NOTE: a warning Crucible never raises needs nothing to promote or demote it.
+            if (std.mem.eql(u8, argument, "-Wno-error")) self.warnings_are_errors = false;
         } else if (std.mem.eql(u8, argument, "-dumpmachine")) {
             self.dump_machine = true;
         } else return false;
@@ -248,6 +259,8 @@ pub const Arguments = struct {
                 result.compile_only = true;
             } else if (std.mem.eql(u8, argument, "-E")) {
                 result.preprocess_only = true;
+            } else if (oneOf(argument, &.{ "-Os", "-Oz" })) {
+                result.optimization = 2;
             } else if (argument[1] == 'O') {
                 if (argument.len == 2) {
                     result.optimization = 1;
@@ -256,11 +269,18 @@ pub const Arguments = struct {
                 } else {
                     return .{ .failed = .{ .option = argument, .reason = .invalid_value } };
                 }
-            } else if (std.mem.startsWith(u8, argument, "-W") and
-                !oneOf(argument, &.{ "-Werror", "-Wfatal-errors", "-Wno-error" }) and
-                !std.mem.startsWith(u8, argument, "-Werror=") and
-                !std.mem.startsWith(u8, argument, "-Wno-error="))
-            {
+            } else if (std.mem.startsWith(u8, argument, "-fvisibility=")) {
+                const value = argument["-fvisibility=".len..];
+                if (std.mem.eql(u8, value, "default")) {
+                    result.visibility = .default;
+                } else if (oneOf(value, &.{ "hidden", "internal" })) {
+                    result.visibility = .hidden;
+                } else if (std.mem.eql(u8, value, "protected")) {
+                    result.visibility = .protected;
+                } else {
+                    return .{ .failed = .{ .option = argument, .reason = .invalid_value } };
+                }
+            } else if (std.mem.startsWith(u8, argument, "-W") and !std.mem.eql(u8, argument, "-Wfatal-errors")) {
                 continue;
             } else if (oneOf(argument, &.{ "-pipe", "-w", "-pedantic" })) {
                 continue;

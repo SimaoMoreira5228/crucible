@@ -46,7 +46,8 @@ pub const Symbol = struct {
     type: types.Id,
     storage: Storage,
     gc_strategy: ?[]const u8 = null,
-    visibility: ast.Visibility = .default,
+    // NOTE: null until a declaration names one, so that only definitions take the command line's.
+    visibility: ?ast.Visibility = null,
     inlining: c.ig_inlining = c.IG_INLINING_AUTOMATIC,
     used: bool = false,
     constructor: ?u16 = null,
@@ -169,6 +170,7 @@ pub const Context = struct {
     check_overflow: bool = false,
     check_bounds: bool = false,
     check_null: bool = false,
+    default_visibility: ast.Visibility = .default,
     cancel: ?cancel_mod.Cancellation = null,
     tail_call: bool = false,
     tree: *const ast.Ast,

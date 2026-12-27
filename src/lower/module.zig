@@ -331,7 +331,8 @@ fn definition(ctx: *Context, node: u32) Error!void {
         ));
     const local = specified.static or try isInlineOnly(ctx, node);
     if (local) try ctx.succeed(node, c.ig_func_set_linkage(emitted, c.IG_LINKAGE_LOCAL));
-    try declarations.applyFunctionVisibility(ctx, node, emitted, declared_symbol.visibility, local);
+    const visibility = declared_symbol.visibility orelse ctx.default_visibility;
+    try declarations.applyFunctionVisibility(ctx, node, emitted, visibility, local);
     try ctx.succeed(node, c.ig_func_set_inlining(emitted, declared_symbol.inlining));
     try ctx.succeed(node, c.ig_func_set_used(emitted, @intFromBool(declared_symbol.used)));
     if (declared_symbol.section) |token| {

@@ -269,6 +269,8 @@ pub fn entryKey(
         @intFromBool(settings.check_overflow),
         @intFromBool(settings.check_bounds),
         @intFromBool(settings.check_null),
+        @backingInt(settings.visibility),
+        @intFromBool(settings.warnings_are_errors),
     });
     var digest: [32]u8 = undefined;
     hasher.final(&digest);

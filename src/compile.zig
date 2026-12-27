@@ -28,6 +28,8 @@ pub const Warning = @import("pp/preprocessor.zig").Diagnostic;
 
 pub const Emit = enum { object, ir, preprocessed };
 
+pub const Visibility = ast.Visibility;
+
 pub const Settings = struct {
     optimization: u8 = 0,
     emit: Emit = .object,
@@ -38,6 +40,9 @@ pub const Settings = struct {
     check_overflow: bool = false,
     check_bounds: bool = false,
     check_null: bool = false,
+    // NOTE: the visibility of a definition that names none.
+    visibility: Visibility = .default,
+    warnings_are_errors: bool = false,
     // NOTE: given the path of every file included, in no particular order.
     includes: ?*std.ArrayList([]const u8) = null,
     probes: ?*std.ArrayList(IncludeProbe) = null,
@@ -316,6 +321,10 @@ fn prepare(
     }
     try checkpoint(settings);
     try copyWarnings(arena, settings.warnings, pp.warnings.items);
+    if (settings.warnings_are_errors and pp.warnings.items.len > 0) {
+        const first = pp.warnings.items[0];
+        return .{ .failed = try makeDiagnostic(arena, first.path, first.line, first.message) };
+    }
     try copyProbes(arena, settings.probes, pp.probes.items);
     if (settings.includes) |includes| {
         var paths = pp.loaded.keyIterator();
@@ -401,6 +410,7 @@ fn prepare(
         .check_overflow = settings.check_overflow,
         .check_bounds = settings.check_bounds,
         .check_null = settings.check_null,
+        .default_visibility = settings.visibility,
         .cancel = settings.cancel,
         .tree = &tree,
         .tokens = tokens.items,

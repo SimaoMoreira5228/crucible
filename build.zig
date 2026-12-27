@@ -79,6 +79,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    arguments_mod.addImport("crucible", crucible_mod);
     const project_mod = b.createModule(.{
         .root_source_file = b.path("src/driver/project.zig"),
         .target = target,

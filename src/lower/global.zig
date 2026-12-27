@@ -279,7 +279,7 @@ pub const Attributes = struct {
     thread_local: bool = false,
     weak: bool = false,
     local: bool = false,
-    visibility: ast.Visibility = .default,
+    visibility: ?ast.Visibility = null,
     alignment: u32 = 0,
     section: ?u32 = null,
 };
@@ -309,7 +309,8 @@ pub fn define(
             return ctx.fail(node, "a variable cannot be placed in this section");
         }
     }
-    try declaration.applyGlobalVisibility(ctx, node, handle, attributes.visibility, attributes.local);
+    const visibility = attributes.visibility orelse ctx.default_visibility;
+    try declaration.applyGlobalVisibility(ctx, node, handle, visibility, attributes.local);
 
     const alignment = @max(ctx.types.alignment(kind), attributes.alignment);
     try ctx.succeed(node, c.ig_global_set_alignment(handle, alignment));
@@ -354,7 +355,7 @@ pub fn declare(
         return ctx.fail(node, "constructor and destructor apply only to functions");
     }
     const previous = ctx.symbols.get(id);
-    const visibility = note.visibility orelse if (previous) |found| found.visibility else .default;
+    const visibility = note.visibility orelse if (previous) |found| found.visibility else null;
     const section = note.section orelse if (previous) |found| found.section else null;
     if (section != null and specified.thread_local) {
         return ctx.fail(node, "section on a thread local variable is not supported yet");
