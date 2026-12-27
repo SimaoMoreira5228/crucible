@@ -9,6 +9,7 @@ const atomic = @import("atomic.zig");
 const library = @import("library.zig");
 const classify = @import("classify.zig");
 const x86_builtin = @import("x86_builtin.zig");
+const overflow = @import("overflow.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -71,45 +72,6 @@ fn stackMemory(ctx: *Context, node: u32, arguments: []const u32) Error!Value {
     const byte = try ctx.irType(node, types.char_type);
     const address = try ctx.check(node, c.ig_alloca(function.builder, byte, size.value, 16));
     return .{ .type = try ctx.types.pointer(ctx.arena, types.void_type), .value = address };
-}
-
-const Checked = enum { add, sub, mul };
-
-fn overflow(ctx: *Context, node: u32, arguments: []const u32, operation: Checked) Error!Value {
-    const b = ctx.function.?.builder;
-    const left = try expression.rvalue(ctx, arguments[0]);
-    const right = try expression.rvalue(ctx, arguments[1]);
-    const out = try expression.rvalue(ctx, arguments[2]);
-    const pointer = ctx.types.get(out.type);
-    if (pointer.kind != .pointer or !ctx.types.isInteger(pointer.child)) return ctx.fail(node, "not a pointer to an integer");
-
-    const kind = pointer.child;
-    const target = ctx.types.get(kind);
-    // TODO: operands the result type cannot hold need the sum computed wider.
-    for ([_]Value{ left, right }, arguments[0..2]) |operand, source| {
-        const found = ctx.types.get(operand.type);
-        const narrower = found.signed == target.signed and found.bits <= target.bits;
-        const small = if (constant.evaluate(ctx, source)) |known| known.value >= 0 else |err| switch (err) {
-            error.CompileFailed => false,
-            else => return err,
-        };
-        if (!ctx.types.isInteger(operand.type) or !(narrower or small)) {
-            return ctx.fail(node, "mixed types in an overflow builtin are not supported yet");
-        }
-    }
-    const x = (try expression.convert(ctx, node, left, kind)).value;
-    const y = (try expression.convert(ctx, node, right, kind)).value;
-    const signed = target.signed;
-    const pair = switch (operation) {
-        .add => if (signed) c.ig_add_ovf_s(b, x, y) else c.ig_add_ovf_u(b, x, y),
-        .sub => if (signed) c.ig_sub_ovf_s(b, x, y) else c.ig_sub_ovf_u(b, x, y),
-        .mul => if (signed) c.ig_mul_ovf_s(b, x, y) else c.ig_mul_ovf_u(b, x, y),
-    };
-    const result = try ctx.check(node, c.ig_extract(b, try ctx.check(node, pair), 0));
-    _ = try expression.write(ctx, node, .{ .type = kind, .target = .{ .address = out.value.? } }, .{ .type = kind, .value = result });
-    const flag = try ctx.check(node, c.ig_extract(b, pair, 1));
-    const ty = try ctx.irType(node, types.bool_type);
-    return .{ .type = types.bool_type, .value = try ctx.check(node, c.ig_zext(b, flag, ty)) };
 }
 
 pub fn floatingConstant(ctx: *Context, node: u32, kind: types.Id, value: f64) Error!Value {
@@ -210,9 +172,9 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
         if (eql(u8, rest, entry[0])) return try countBits(ctx, node, arguments[0], entry[1], entry[2]);
     }
     if (arguments.len == 3) {
-        if (eql(u8, rest, "add_overflow")) return try overflow(ctx, node, arguments, .add);
-        if (eql(u8, rest, "sub_overflow")) return try overflow(ctx, node, arguments, .sub);
-        if (eql(u8, rest, "mul_overflow")) return try overflow(ctx, node, arguments, .mul);
+        if (eql(u8, rest, "add_overflow")) return try overflow.builtin(ctx, node, arguments, .add);
+        if (eql(u8, rest, "sub_overflow")) return try overflow.builtin(ctx, node, arguments, .sub);
+        if (eql(u8, rest, "mul_overflow")) return try overflow.builtin(ctx, node, arguments, .mul);
     }
     if (eql(u8, rest, "alloca") or eql(u8, rest, "alloca_with_align")) return try stackMemory(ctx, node, arguments);
     if (eql(u8, rest, "prefetch")) return try prefetch(ctx, node, arguments);
