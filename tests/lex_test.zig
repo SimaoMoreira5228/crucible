@@ -86,3 +86,23 @@ test "identifiers intern once and keywords are known by id" {
     const loop = try identifiers.intern(gpa, "while");
     try std.testing.expectEqual(crucible.Keyword.@"while", loop.keyword());
 }
+
+test "a universal character name and its UTF-8 bytes intern to one identifier" {
+    var identifiers = try crucible.Identifiers.init(gpa);
+    defer identifiers.deinit(gpa);
+    const plain = try identifiers.intern(gpa, "caf\u{e9}");
+    try std.testing.expectEqual(plain, try identifiers.intern(gpa, "caf\\u00e9"));
+    try std.testing.expectEqual(plain, try identifiers.intern(gpa, "caf\\U000000E9"));
+    try std.testing.expectEqualStrings("caf\u{e9}", identifiers.name(plain));
+
+    // NOTE: C allows neither of these to be named this way, so they stay as spelled.
+    const basic = try identifiers.intern(gpa, "\\u0061");
+    try std.testing.expectEqualStrings("\\u0061", identifiers.name(basic));
+    const surrogate = try identifiers.intern(gpa, "\\ud800");
+    try std.testing.expectEqualStrings("\\ud800", identifiers.name(surrogate));
+
+    const xs: [300]u8 = @splat('x');
+    const long = xs ++ "\\u00e9";
+    const expected = try identifiers.intern(gpa, xs ++ "\u{e9}");
+    try std.testing.expectEqual(expected, try identifiers.intern(gpa, long));
+}

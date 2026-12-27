@@ -91,6 +91,27 @@ const initializers =
     \\
 ;
 
+const universal_names =
+    \\int printf(const char *format, ...);
+    \\#define caf\u00e9 7
+    \\#ifndef café
+    \\#error one macro has two names
+    \\#endif
+    \\#define JOIN(a, b) a##b
+    \\struct s { int \u00fc; int \U0001F600; };
+    \\int \u03c0 = 3;
+    \\int na\u00efve(int \u00e9t\u00e9) { return été + 1; }
+    \\int main(void) {
+    \\    struct s v = { 1, 2 };
+    \\    int JOIN(x\u00e9, y) = 4;
+    \\    goto f\u00edn;
+    \\fín:
+    \\    printf("%d %d %d %d %d\n", π, naïve(café), v.ü, v.😀, xéy);
+    \\    return 0;
+    \\}
+    \\
+;
+
 fn run(arena: std.mem.Allocator, argv: []const []const u8) ![]const u8 {
     const result = try std.process.run(arena, std.testing.io, .{ .argv = argv });
     if (!result.term.success()) {
@@ -146,4 +167,8 @@ test "checked overflow builtins behave as with the system compiler" {
 
 test "brace elision and designators behave as with the system compiler" {
     try behavesAsSystem(initializers);
+}
+
+test "universal character names behave as with the system compiler" {
+    try behavesAsSystem(universal_names);
 }
