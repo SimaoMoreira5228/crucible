@@ -134,7 +134,8 @@ fn pointerOperator(ctx: *Context, node: u32, text: []const u8, left: Value, righ
         const y = try expression.convert(ctx, node, right, types.long_type);
         const difference = try ctx.check(node, c.ig_sub(builder, x.value, y.value, 0));
         const size = try elementSize(ctx, node, left.type);
-        return .{ .type = types.long_type, .value = try ctx.check(node, c.ig_sdiv(builder, difference, size, 0)) };
+        // NOTE: both pointers are into one array, so its elements divide the difference.
+        return .{ .type = types.long_type, .value = try ctx.check(node, c.ig_sdiv(builder, difference, size, c.IG_FLAG_EXACT)) };
     }
 
     const pointer = if (a.kind == .pointer) left else right;
