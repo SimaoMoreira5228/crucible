@@ -334,6 +334,12 @@ fn definition(ctx: *Context, node: u32) Error!void {
     try declarations.applyFunctionVisibility(ctx, node, emitted, declared_symbol.visibility, local);
     try ctx.succeed(node, c.ig_func_set_inlining(emitted, declared_symbol.inlining));
     try ctx.succeed(node, c.ig_func_set_used(emitted, @intFromBool(declared_symbol.used)));
+    if (declared_symbol.section) |token| {
+        const section = try ctx.joinedStrings(token);
+        if (c.ig_func_set_section(emitted, section.ptr) != c.IG_OK) {
+            return ctx.fail(node, "a function cannot be placed in this section");
+        }
+    }
     const function_note = try ctx.note(node);
     if (function_note.tail) return ctx.fail(node, "musttail applies only to return statements");
     const declared_weak = ctx.weak.swapRemove(header.id);

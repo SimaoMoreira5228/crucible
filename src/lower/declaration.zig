@@ -291,7 +291,7 @@ pub fn declareFunction(ctx: *Context, node: u32, id: Id, kind: types.Id, note: a
         return ctx.fail(node, "conflicting GC strategies for a function declared before");
     }
     const visibility = note.visibility orelse if (previous) |found| found.visibility else .default;
-    if (note.section != null) return ctx.fail(node, "section on a function is not supported yet");
+    const section = note.section orelse if (previous) |found| found.section else null;
     const constructor = note.constructor orelse if (previous) |found| found.constructor else null;
     const destructor = note.destructor orelse if (previous) |found| found.destructor else null;
     var inlining = if (previous) |found| found.inlining else c.IG_INLINING_AUTOMATIC;
@@ -306,6 +306,7 @@ pub fn declareFunction(ctx: *Context, node: u32, id: Id, kind: types.Id, note: a
         .visibility = visibility,
         .constructor = constructor,
         .destructor = destructor,
+        .section = section,
     });
 }
 

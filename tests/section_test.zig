@@ -21,7 +21,13 @@ const program =
     \\__attribute__((destructor(101))) static void very_last(void) { printf("~101\n"); }
     \\__attribute__((destructor)) static void early(void) { printf("~plain "); }
     \\__attribute__((destructor(200))) static void between(void) { printf("~200 "); }
+    \\__attribute__((section("moved"), noinline)) static int twice(int x) { return x * 2 + frozen; }
+    \\__attribute__((section("moved"), noinline)) int scaled(int x) { return twice(x) + (int)(x * 2.5) + later; }
+    \\__attribute__((section(".text.hot"), noinline)) int hot(int x) { return scaled(x) + 1; }
+    \\extern char __start_moved[], __stop_moved[];
     \\int main(void) {
+    \\    char *code = (char *)scaled;
+    \\    printf("%d %d ", hot(3), code >= __start_moved && code < __stop_moved);
     \\    static __attribute__((section("local_state"))) int calls = 5;
     \\    int total = 0;
     \\    for (struct entry *e = __start_table; e != __stop_table; e++) total = total * 10 + e->value;
@@ -123,7 +129,7 @@ test "the integrated linker orders constructors by priority" {
 
 test "section and priority misuse is diagnosed" {
     const cases = [_]struct { []const u8, []const u8 }{
-        .{ "__attribute__((section(\"x\"))) void f(void) {}\n", "section on a function is not supported yet" },
+        .{ "__attribute__((section(\".rodata\"))) void f(void) {}\n", "a function cannot be placed in this section" },
         .{ "void f(void) { __attribute__((section(\"x\"))) int v; }\n", "static storage" },
         .{ "__attribute__((section(\".symtab\"))) int v;\n", "cannot be placed in this section" },
         .{ "__attribute__((section(\"x\"))) _Thread_local int v;\n", "thread local" },
