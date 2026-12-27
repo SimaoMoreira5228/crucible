@@ -128,6 +128,24 @@ fn floatingConstant(ctx: *Context, node: u32, kind: types.Id, value: f64) Error!
     return .{ .type = kind, .value = try ctx.check(node, c.ig_const_float(ctx.function.?.builder, ty, value)) };
 }
 
+// NOTE: an optional constant argument of a hint, which a header may pass on from a parameter.
+fn hint(ctx: *Context, arguments: []const u32, index: usize, limit: u32, default: u32) Error!u32 {
+    if (index >= arguments.len) return default;
+    const found = constant.evaluate(ctx, arguments[index]) catch |err| switch (err) {
+        error.CompileFailed => return default,
+        else => return err,
+    };
+    return if (found.value >= 0 and found.value <= limit) @intCast(found.value) else default;
+}
+
+pub fn prefetch(ctx: *Context, node: u32, arguments: []const u32) Error!Value {
+    const address = try expression.rvalue(ctx, arguments[0]);
+    const write = try hint(ctx, arguments, 1, 1, 0);
+    const locality = try hint(ctx, arguments, 2, 3, 3);
+    try ctx.succeed(node, c.ig_prefetch(ctx.function.?.builder, address.value.?, @intCast(write), locality));
+    return .{ .type = types.void_type };
+}
+
 // NOTE: null when the name is not a builtin that is handled here.
 pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) Error!?Value {
     if (try atomic.builtin(ctx, node, name, arguments)) |result| return result;
@@ -194,10 +212,7 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
         if (eql(u8, rest, "mul_overflow")) return try overflow(ctx, node, arguments, .mul);
     }
     if (eql(u8, rest, "alloca") or eql(u8, rest, "alloca_with_align")) return try stackMemory(ctx, node, arguments);
-    if (eql(u8, rest, "prefetch")) {
-        _ = try expression.rvalue(ctx, arguments[0]);
-        return none;
-    }
+    if (eql(u8, rest, "prefetch")) return try prefetch(ctx, node, arguments);
     if (eql(u8, rest, "bswap16")) return try swapBytes(ctx, node, arguments[0], types.unsigned_short);
     if (eql(u8, rest, "bswap32")) return try swapBytes(ctx, node, arguments[0], types.unsigned_int);
     if (eql(u8, rest, "bswap64")) return try swapBytes(ctx, node, arguments[0], types.unsigned_long);

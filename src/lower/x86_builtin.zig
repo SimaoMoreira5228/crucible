@@ -44,11 +44,8 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
     if (eql(u8, name, "pmuludq128") and arguments.len == 2) return try widenMultiply(ctx, node, arguments);
     if (eql(u8, name, "pshufd") and arguments.len == 2) return try shuffle(ctx, node, arguments);
     if (eql(u8, name, "pandn128") and arguments.len == 2) return try andNot(ctx, node, arguments);
-    if (eql(u8, name, "prefetch") and arguments.len > 0) {
-        // NOTE: a hint, so only the address is evaluated.
-        _ = try expression.rvalue(ctx, arguments[0]);
-        return Value{ .type = types.void_type };
-    }
+    // NOTE: the address, whether it will be written, and the locality, as in `__builtin_prefetch`.
+    if (eql(u8, name, "prefetch") and arguments.len > 0) return try builtin.prefetch(ctx, node, arguments);
     return null;
 }
 
