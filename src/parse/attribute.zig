@@ -155,6 +155,8 @@ fn gnuAttributes(self: *Parser, from: u32) Error!void {
             note.gnu_inline = true;
         } else if (std.mem.eql(u8, name, "always_inline")) {
             note.always_inline = true;
+        } else if (std.mem.eql(u8, name, "used")) {
+            note.used = true;
         } else if (std.mem.eql(u8, name, "noinline")) {
             note.no_inline = true;
         } else if (std.mem.eql(u8, name, "visibility")) {

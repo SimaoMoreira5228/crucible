@@ -20,7 +20,7 @@ const max_prefix = capsule_mod.max_prefix;
 
 const store_header_len = 51;
 const store_magic = "IGSM";
-const store_version: u16 = 13;
+const store_version: u16 = 14;
 const StoreError = error{ CorruptStore, StoreTooLarge, OutOfMemory };
 
 // NOTE: null when the capsules of a bucket are too large to store.
@@ -91,6 +91,7 @@ fn putNote(list: *std.ArrayList(u8), gpa: std.mem.Allocator, saved: NoteSig) !vo
     if (saved.note.gnu_inline) flags2 |= 0x10;
     if (saved.note.always_inline) flags2 |= 0x20;
     if (saved.note.no_inline) flags2 |= 0x40;
+    if (saved.note.used) flags2 |= 0x80;
     try putU8(list, gpa, flags2);
     try putU32(list, gpa, saved.note.alignment);
     try putU32(list, gpa, saved.note.mode);
@@ -276,7 +277,6 @@ fn readNotes(reader: *Reader, arena: std.mem.Allocator) ![]const NoteSig {
         const flags = try reader.byte();
         if (flags & 0x80 != 0 or flags & 96 == 96) return error.CorruptStore;
         const flags2 = try reader.byte();
-        if (flags2 & 0x80 != 0) return error.CorruptStore;
         const visibility_code = (flags2 >> 2) & 3;
         var note = ast.Note{
             .packed_layout = flags & 1 != 0,
@@ -289,6 +289,7 @@ fn readNotes(reader: *Reader, arena: std.mem.Allocator) ![]const NoteSig {
             .gnu_inline = flags2 & 0x10 != 0,
             .always_inline = flags2 & 0x20 != 0,
             .no_inline = flags2 & 0x40 != 0,
+            .used = flags2 & 0x80 != 0,
             .visibility = if (visibility_code == 0) null else @fromBackingInt(@intCast(visibility_code - 1)),
             .transparent = flags & 8 != 0,
             .tail = flags & 16 != 0,

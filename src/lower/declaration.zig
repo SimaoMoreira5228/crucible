@@ -301,6 +301,7 @@ pub fn declareFunction(ctx: *Context, node: u32, id: Id, kind: types.Id, note: a
         .type = kind,
         .storage = .{ .function = name },
         .inlining = inlining,
+        .used = note.used or if (previous) |found| found.used else false,
         .gc_strategy = declared_gc orelse previous_gc,
         .visibility = visibility,
         .constructor = constructor,
