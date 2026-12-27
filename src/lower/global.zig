@@ -9,6 +9,7 @@ const real = @import("real.zig");
 const literal = @import("literal.zig");
 const address = @import("address.zig");
 const record = @import("record.zig");
+const expression = @import("expression.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -63,6 +64,8 @@ const Walk = struct {
     ctx: *Context,
     items: []const u32,
     at: usize = 0,
+    // NOTE: the designator of the item at `at` has chosen the member that is now being walked into.
+    designated: bool = false,
     result: std.ArrayList(Element) = .empty,
 
     // NOTE: takes items for the parts of `kind`. Without braces of its own it stops when it is full.
@@ -79,7 +82,11 @@ const Walk = struct {
         var index: u64 = 0;
         while (self.at < self.items.len) {
             var item = self.items[self.at];
-            if (ctx.tag(item) == .designation) {
+            if (self.designated) {
+                const pieces = try ctx.children(item);
+                item = pieces[pieces.len - 1];
+                if (index >= length) return;
+            } else if (ctx.tag(item) == .designation) {
                 if (!braced) return;
                 const pieces = try ctx.children(item);
                 if (pieces.len < 2) return ctx.fail(item, "this designator is not supported yet");
@@ -140,10 +147,13 @@ const Walk = struct {
                 bits = field.bits;
             }
             if (try self.elided(item, part)) {
+                self.designated = ctx.tag(self.items[self.at]) == .designation;
                 try self.fill(part, base + offset, false);
+                self.designated = false;
             } else {
                 try self.result.append(ctx.arena, .{ .node = item, .type = part, .offset = base + offset, .bits = bits });
                 self.at += 1;
+                self.designated = false;
             }
             index += 1;
         }
@@ -156,12 +166,19 @@ const Walk = struct {
         if (ctx.tag(item) == .initializer_list) return false;
         if (ctx.tag(item) == .string) return !try holds(ctx, part, item);
         if (found.kind == .array) return true;
-        // TODO: a constant is taken to start the members, anything else to be a whole struct.
-        _ = constant.evaluate(ctx, item) catch |err| switch (err) {
-            error.CompileFailed => return false,
-            else => return err,
+        return !try self.isWhole(item, found.record.?);
+    }
+
+    // NOTE: an expression of the struct's own type initializes all of it, anything else its first members.
+    fn isWhole(self: *Walk, item: u32, wanted: *const types.Record) Error!bool {
+        const ctx = self.ctx;
+        const kind = switch (ctx.tag(item)) {
+            .number, .character => return false,
+            // NOTE: the common case, which needs no lowering to be typed.
+            .identifier => if (ctx.symbols.get(ctx.token(item).id)) |symbol| symbol.type else try expression.typeOf(ctx, item),
+            else => try expression.typeOf(ctx, item),
         };
-        return true;
+        return ctx.types.get(kind).record == wanted;
     }
 };
 

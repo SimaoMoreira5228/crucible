@@ -144,6 +144,8 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
         const named: u32 = @intCast(if (found.unprototyped) count else found.parameters.len);
         try ctx.succeed(node, c.ig_call_set_variadic(builder, value, named));
     }
+    // NOTE: struct layouts belong to the module being compiled, not to the one that only types expressions.
+    if (ctx.function == ctx.scratch) return .{ .type = found.child, .value = value };
     for (0..count) |index| {
         const kind = if (index < found.parameters.len) found.parameters[index] else extra[index] orelse continue;
         if (!ctx.isRecord(kind)) continue;

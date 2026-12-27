@@ -482,6 +482,7 @@ fn scratch(ctx: *Context, node: u32) Error!*context.Function {
         .result = types.void_type,
     };
     function.current = try ctx.check(node, c.ig_block_new(function.builder));
+    function.entry = function.current;
     ctx.scratch = function;
     return function;
 }

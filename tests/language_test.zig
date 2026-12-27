@@ -52,6 +52,45 @@ const overflow =
     \\
 ;
 
+const initializers =
+    \\int printf(const char *format, ...);
+    \\struct In { int a, b; };
+    \\struct Out { struct In in; int c; };
+    \\struct Deep { struct Out out; int d; };
+    \\struct Named { const char *name; int n; };
+    \\struct Pointers { struct { int *p; int (*f)(void); } in; int n; };
+    \\static int target = 5;
+    \\static int one(void) { return 1; }
+    \\static struct Named named[] = { "a", 1, &"bc"[0], 2 };
+    \\static struct Pointers pointers = { &target, one, 3 };
+    \\static struct Out literal = { (struct In){ 1, 2 }, 3 };
+    \\static struct Out elided = { 1, 2, 3 };
+    \\static struct Deep designated = { .out = 1, 2, 3, 4 };
+    \\static int size = sizeof((struct In){ 1, 2 });
+    \\struct In make(void) { return (struct In){ 8, 9 }; }
+    \\static int length = sizeof(make());
+    \\static void show(struct Out o) { printf("%d %d %d\n", o.in.a, o.in.b, o.c); }
+    \\int main(void) {
+    \\    int p = 10, q = 11, r = 12, s = 13;
+    \\    const struct In in = { 20, 21 };
+    \\    struct In *to = &(struct In){ 30, 31 };
+    \\    struct Out locals[] = {
+    \\        p, q, r, in, r, *to, 1, make(), 2, p + 1, q, r, p ? in : *to, 7, (p, make()), 8, (long)p, 1, 2,
+    \\        (struct In){ 4, 5 }, 6,
+    \\    };
+    \\    for (unsigned i = 0; i < sizeof locals / sizeof *locals; i++) show(locals[i]);
+    \\    struct Deep a = { .out = p, q, r, s }, b = { .out = p, .d = s };
+    \\    struct Out indexed[] = { [1] = p, q, r, [0] = s };
+    \\    show(a.out); show(b.out); show(indexed[0]); show(indexed[1]);
+    \\    show(literal); show(elided); show(designated.out);
+    \\    printf("%d %d %d\n", a.d, b.d, designated.d);
+    \\    printf("%s%d %s%d\n", named[0].name, named[0].n, named[1].name, named[1].n);
+    \\    printf("%d %d %d %d %d\n", *pointers.in.p, pointers.in.f(), pointers.n, size, length);
+    \\    return 0;
+    \\}
+    \\
+;
+
 fn run(arena: std.mem.Allocator, argv: []const []const u8) ![]const u8 {
     const result = try std.process.run(arena, std.testing.io, .{ .argv = argv });
     if (!result.term.success()) {
@@ -103,4 +142,8 @@ fn behavesAsSystem(program: []const u8) !void {
 
 test "checked overflow builtins behave as with the system compiler" {
     try behavesAsSystem(overflow);
+}
+
+test "brace elision and designators behave as with the system compiler" {
+    try behavesAsSystem(initializers);
 }
