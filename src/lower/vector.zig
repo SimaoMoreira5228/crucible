@@ -72,6 +72,9 @@ pub fn convert(ctx: *Context, node: u32, from: Value, to: types.Id) Error!Value 
     if (from_type == to_type) return .{ .type = to, .value = value };
 
     const builder = ctx.function.?.builder;
+    if (source.kind == .vector and target.kind == .vector) {
+        return .{ .type = to, .value = try ctx.check(node, c.ig_bitcast(builder, value, to_type)) };
+    }
     const address = try control.allocate(ctx, node, size, @intCast(size));
     _ = try ctx.check(node, c.ig_store(builder, address, value, 0, 0));
     return .{ .type = to, .value = try ctx.check(node, c.ig_load(builder, to_type, address, 0, 0)) };
