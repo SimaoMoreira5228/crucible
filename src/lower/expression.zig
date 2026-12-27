@@ -38,16 +38,21 @@ pub fn integer(ctx: *Context, node: u32, kind: types.Id, value: i64) Error!Value
 
 pub fn condition(ctx: *Context, node: u32) Error!*c.ig_value {
     // NOTE: a condition that C can evaluate is emitted as its result, so that the dead arm is dropped.
-    if (!hasSideEffects(ctx, node)) {
-        if (constant.evaluate(ctx, node)) |known| {
-            const bit = c.ig_type_int(ctx.context, 1);
-            return ctx.check(node, c.ig_const_int(builder(ctx), bit, @intFromBool(known.value != 0)));
-        } else |err| switch (err) {
-            error.CompileFailed => {},
-            else => return err,
-        }
+    if (try constantCondition(ctx, node)) |known| {
+        const bit = c.ig_type_int(ctx.context, 1);
+        return ctx.check(node, c.ig_const_int(builder(ctx), bit, @intFromBool(known)));
     }
     return truth(ctx, node, try rvalue(ctx, node));
+}
+
+// NOTE: null when the condition is only known at run time, or has effects that must still happen.
+pub fn constantCondition(ctx: *Context, node: u32) Error!?bool {
+    if (hasSideEffects(ctx, node)) return null;
+    const known = constant.evaluate(ctx, node) catch |err| switch (err) {
+        error.CompileFailed => return null,
+        else => return err,
+    };
+    return known.value != 0;
 }
 
 // NOTE: evaluating a type name emits the lengths of its variable arrays, which must happen only once.

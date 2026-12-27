@@ -44,8 +44,12 @@ pub fn branch(ctx: *Context, node: u32, bit: *c.ig_value, then: *c.ig_block, oth
 }
 
 // NOTE: branches on the expression at `test_node`. `&&`, `||` and `!` become jumps of their own, so
-// that an operand that is constant leaves the code behind it unreachable.
+// that an operand that is constant leaves the code behind it unreachable. A condition that is constant
+// as a whole is one jump, however many operands it has.
 pub fn branchOn(ctx: *Context, node: u32, test_node: u32, then: *c.ig_block, otherwise: *c.ig_block) Error!void {
+    if (try expression.constantCondition(ctx, test_node)) |known| {
+        return jump(ctx, node, if (known) then else otherwise);
+    }
     const text = ctx.token(test_node).text;
     switch (ctx.tag(test_node)) {
         .binary => if (std.mem.eql(u8, text, "&&") or std.mem.eql(u8, text, "||")) {
