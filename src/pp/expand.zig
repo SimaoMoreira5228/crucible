@@ -26,6 +26,9 @@ pub fn enter(pp: *Preprocessor, token: *Token) Error!bool {
         return true;
     }
 
+    // NOTE: with no expansion left to read, nothing refers to the lists the last one made.
+    if (pp.contexts.items.len == 0) _ = pp.expansion.reset(.retain_capacity);
+
     var arguments: []const []const Token = &.{};
     if (macro.function_like) {
         const next = pp.peek() orelse return false;
@@ -47,11 +50,12 @@ pub fn expandList(pp: *Preprocessor, list: []const Token) Error![]const Token {
     const depth = pp.contexts.items.len;
     try pp.contexts.append(pp.arena, .{ .tokens = list, .barrier = true });
     var result: std.ArrayList(Token) = .empty;
+    const scratch = pp.expansion.allocator();
     while (true) {
         var token = try pp.raw();
         if (token.kind == .end) break;
         if (try enter(pp, &token)) continue;
-        try result.append(pp.arena, token);
+        try result.append(scratch, token);
     }
     std.debug.assert(pp.contexts.items.len == depth + 1);
     _ = pp.contexts.pop();
@@ -62,6 +66,7 @@ fn collectArguments(pp: *Preprocessor, macro: *const Macro, name: Token) Error![
     var arguments: std.ArrayList([]const Token) = .empty;
     var current: std.ArrayList(Token) = .empty;
     var depth: usize = 0;
+    const scratch = pp.expansion.allocator();
     while (true) {
         var token = try pp.raw();
         if (token.kind == .end) return pp.fail(name.line, "unterminated macro invocation");
@@ -73,20 +78,20 @@ fn collectArguments(pp: *Preprocessor, macro: *const Macro, name: Token) Error![
         } else if (token.is(.comma) and depth == 0) {
             const rest = macro.variadic and arguments.items.len + 1 == macro.parameters.len;
             if (!rest) {
-                try arguments.append(pp.arena, current.items);
+                try arguments.append(scratch, current.items);
                 current = .empty;
                 continue;
             }
         }
         if (token.flags.starts_line) token.flags.after_space = true;
         token.flags.starts_line = false;
-        try current.append(pp.arena, token);
+        try current.append(scratch, token);
     }
-    try arguments.append(pp.arena, current.items);
+    try arguments.append(scratch, current.items);
 
     if (macro.parameters.len == 0 and arguments.items.len == 1 and arguments.items[0].len == 0) return &.{};
     if (macro.variadic and arguments.items.len + 1 == macro.parameters.len) {
-        try arguments.append(pp.arena, &.{});
+        try arguments.append(scratch, &.{});
     }
     if (arguments.items.len != macro.parameters.len) return pp.fail(name.line, "wrong number of macro arguments");
     return arguments.items;
@@ -103,7 +108,7 @@ const Substitution = struct {
 
     fn append(self: *Substitution, tokens: []const Token, after_space: bool) Error!void {
         const start = self.result.items.len;
-        try self.result.appendSlice(self.pp.arena, tokens);
+        try self.result.appendSlice(self.pp.expansion.allocator(), tokens);
         if (tokens.len > 0) self.result.items[start].flags.after_space = after_space;
     }
 
@@ -146,7 +151,7 @@ const Substitution = struct {
                 try self.append(tokens, token.flags.after_space);
             } else {
                 self.empty_left = false;
-                try self.result.append(self.pp.arena, token);
+                try self.result.append(self.pp.expansion.allocator(), token);
             }
             at += 1;
         }
@@ -178,9 +183,9 @@ const Substitution = struct {
         const left = &self.result.items[self.result.items.len - 1];
         if (try join(self.pp, left.*, tokens[0])) |joined| {
             left.* = joined;
-            try self.result.appendSlice(self.pp.arena, tokens[1..]);
+            try self.result.appendSlice(self.pp.expansion.allocator(), tokens[1..]);
         } else {
-            try self.result.appendSlice(self.pp.arena, tokens);
+            try self.result.appendSlice(self.pp.expansion.allocator(), tokens);
         }
         return at + 1;
     }
@@ -207,7 +212,7 @@ fn substitute(
     arguments: []const []const Token,
     name: Token,
 ) Error![]const Token {
-    const expanded = try pp.arena.alloc(?[]const Token, arguments.len);
+    const expanded = try pp.expansion.allocator().alloc(?[]const Token, arguments.len);
     @memset(expanded, null);
     var substitution = Substitution{ .pp = pp, .macro = macro, .arguments = arguments, .expanded = expanded };
     try substitution.run(macro.body);

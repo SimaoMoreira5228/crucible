@@ -87,6 +87,8 @@ pub const Preprocessor = struct {
     // NOTE: what `#pragma push_macro` set aside.
     saved_macros: std.ArrayList(SavedMacro) = .empty,
     contexts: std.ArrayList(expand.Context) = .empty,
+    // NOTE: the token lists of the macro expansion being read. Text they name is in `arena`.
+    expansion: std.heap.ArenaAllocator,
     includes: std.ArrayList(Include) = .empty,
     loaded: std.StringHashMapUnmanaged(*File) = .empty,
     diagnostic: Diagnostic = .{},
@@ -110,6 +112,7 @@ pub const Preprocessor = struct {
             .io = io,
             .options = options,
             .identifiers = try Identifiers.init(gpa),
+            .expansion = .init(gpa),
         };
         errdefer self.deinit();
         const builtins = [_]struct { []const u8, macros_mod.Builtin }{
@@ -126,6 +129,7 @@ pub const Preprocessor = struct {
 
     pub fn deinit(self: *Preprocessor) void {
         self.identifiers.deinit(self.gpa);
+        self.expansion.deinit();
     }
 
     // NOTE: must be called once, before the first `next`.
