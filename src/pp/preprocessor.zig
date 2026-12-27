@@ -298,6 +298,10 @@ pub const Preprocessor = struct {
         if (try self.replayCapsule(cache, file)) return;
 
         var recorder = capsule.Recorder{};
+        defer recorder.deinit(self.gpa);
+        var emitted: std.ArrayList(Token) = .empty;
+        defer emitted.deinit(self.gpa);
+        const returned = self.returned;
         const previous_trace = self.trace;
         const previous_stop = self.capsule_stop_depth;
         self.trace = &recorder;
@@ -307,10 +311,25 @@ pub const Preprocessor = struct {
             self.capsule_stop_depth = previous_stop;
         }
         try self.enterFile(file);
-        while (true) {
-            const token = try self.next();
+        // NOTE: when recording stops early, what is left of the file is read as usual.
+        while (recorder.valid) {
+            var token = try self.next();
             if (token.kind == .end) break;
-            try recorder.events.append(self.arena, .{ .emit_token = .{
+            token.flags.no_expand = true;
+            try emitted.append(self.gpa, token);
+            if (recorder.events.items.len + emitted.items.len > capsule.max_events) recorder.valid = false;
+        }
+        // NOTE: the tokens are read again from the queue, which counts them then.
+        self.returned = returned;
+        if (emitted.items.len > 0) {
+            try self.contexts.append(self.arena, .{ .tokens = try self.arena.dupe(Token, emitted.items) });
+        }
+        if (!recorder.valid) {
+            cache.recordMiss();
+            return;
+        }
+        for (emitted.items) |token| {
+            try recorder.events.append(self.gpa, .{ .emit_token = .{
                 .kind = token.kind,
                 .punctuator = token.punctuator,
                 .flags = token.flags,
@@ -319,22 +338,18 @@ pub const Preprocessor = struct {
                 .file = if (token.file < self.file_names.items.len) self.file_names.items[token.file] else "",
             } });
         }
-        try self.queueEmitted(recorder.events.items);
-        if (!recorder.valid) {
-            cache.recordMiss();
-            return;
-        }
         try cache.store(file.content_id, file.path, recorder.events.items);
     }
 
     pub fn lookupMacro(self: *Preprocessor, id: @import("../lex/identifiers.zig").Id) Error!?*Macro {
         const found = self.macros.get(id);
         if (self.trace) |rec| {
+            if (!rec.valid or (try rec.seen.getOrPut(self.gpa, id)).found_existing) return found;
             const template: ?capsule.MacroTemplate = if (found) |macro| try self.snapshotMacro(macro) else null;
             if (template) |value| {
                 if (capsule.templateHasForbiddenBuiltin(value)) rec.valid = false;
             }
-            try rec.events.append(self.arena, .{ .observe_macro = .{
+            try rec.events.append(self.gpa, .{ .observe_macro = .{
                 .name = self.identifiers.name(id),
                 .value = template,
             } });
@@ -345,11 +360,13 @@ pub const Preprocessor = struct {
     pub fn writeMacro(self: *Preprocessor, id: @import("../lex/identifiers.zig").Id, macro: ?*Macro) Error!void {
         try self.macros.put(self.arena, id, macro);
         if (self.trace) |rec| {
+            if (!rec.valid) return;
+            try rec.seen.put(self.gpa, id, {});
             const template: ?capsule.MacroTemplate = if (macro) |found| try self.snapshotMacro(found) else null;
             if (template) |value| {
                 if (capsule.templateHasForbiddenBuiltin(value)) rec.valid = false;
             }
-            try rec.events.append(self.arena, .{ .write_macro = .{
+            try rec.events.append(self.gpa, .{ .write_macro = .{
                 .name = self.identifiers.name(id),
                 .value = template,
             } });
@@ -359,7 +376,7 @@ pub const Preprocessor = struct {
     pub fn addWarning(self: *Preprocessor, path: []const u8, line: u32, message: []const u8) Error!void {
         try self.warnings.append(self.arena, .{ .path = path, .line = line, .message = message });
         if (self.trace) |rec| {
-            try rec.events.append(self.arena, .{ .warning = .{
+            try rec.events.append(self.gpa, .{ .warning = .{
                 .path = path,
                 .line = line,
                 .message = message,
@@ -387,7 +404,7 @@ pub const Preprocessor = struct {
             .resolved_path = if (resolved) |file| file.path else null,
         });
         if (self.trace) |rec| {
-            try rec.events.append(self.arena, .{ .observe_include = .{
+            try rec.events.append(self.gpa, .{ .observe_include = .{
                 .name = name,
                 .angled = angled,
                 .next = next_search,

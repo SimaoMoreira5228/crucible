@@ -3,6 +3,7 @@ const Token = @import("token.zig").Token;
 const TokenFlags = @import("token.zig").Flags;
 const lex = @import("../lex/token.zig");
 const macro_mod = @import("macro.zig");
+const Id = @import("../lex/identifiers.zig").Id;
 
 pub const ContentId = [32]u8;
 
@@ -58,7 +59,15 @@ pub const Event = union(enum) {
 
 pub const Recorder = struct {
     events: std.ArrayList(Event) = .empty,
+    // NOTE: the macro names already observed or written. Only what was there before the include matters.
+    seen: std.AutoHashMapUnmanaged(Id, void) = .empty,
+    // NOTE: false once no capsule can come of this recording, which then stops.
     valid: bool = true,
+
+    pub fn deinit(self: *Recorder, gpa: std.mem.Allocator) void {
+        self.events.deinit(gpa);
+        self.seen.deinit(gpa);
+    }
 };
 
 pub const Capsule = struct {
@@ -391,7 +400,7 @@ const store_version: u16 = 1;
 const store_header_len = 74;
 pub const max_store_bytes = 8 * 1024 * 1024;
 const max_candidates = 64;
-const max_events = 250_000;
+pub const max_events = 250_000;
 
 const StoreError = error{ CorruptStore, StoreTooLarge, OutOfMemory };
 

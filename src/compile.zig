@@ -294,7 +294,9 @@ fn prepare(
     supported.cancel = settings.cancel;
     var pp = try Preprocessor.init(gpa, frontend, io, supported);
     defer pp.deinit();
+    // NOTE: not in `frontend`, where each size it outgrew would stay allocated.
     var tokens: std.ArrayList(Token) = .empty;
+    defer tokens.deinit(gpa);
     pp.start(path, source) catch return .{ .failed = try makeDiagnostic(arena, "", 0, "cannot read the source") };
     while (true) {
         const token = pp.next() catch |err| switch (err) {
@@ -310,7 +312,7 @@ fn prepare(
             },
         };
         if (token.kind == .end) break;
-        try tokens.append(frontend, token);
+        try tokens.append(gpa, token);
     }
     try checkpoint(settings);
     try copyWarnings(arena, settings.warnings, pp.warnings.items);
@@ -327,9 +329,10 @@ fn prepare(
         }
     }
     if (settings.emit == .preprocessed) {
-        var text: std.Io.Writer.Allocating = .init(arena);
+        var text: std.Io.Writer.Allocating = .init(gpa);
+        defer text.deinit();
         try print.write(&text.writer, &pp, tokens.items);
-        return .{ .preprocessed = text.written() };
+        return .{ .preprocessed = try arena.dupe(u8, text.written()) };
     }
     var packing: std.ArrayList(pack.Change) = .empty;
     if (try pack.changes(frontend, &pp, &packing)) |bad| {

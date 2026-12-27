@@ -572,3 +572,47 @@ test "capsule cache bounds retained candidates" {
     try std.testing.expectEqualStrings("0", retained.output);
     try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 1, .misses = 71, .entries = 64 }, cache.stats());
 }
+
+fn pragmaPositions(cache: ?*crucible.CapsuleCache, directory: []const u8, source: []const u8, positions: *[2]u64) !void {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var pp = try crucible.Preprocessor.init(gpa, arena.allocator(), std.testing.io, .{
+        .directories = &.{directory},
+        .preprocessor_cache = cache,
+    });
+    defer pp.deinit();
+    try pp.start("main.c", source);
+    while ((try pp.next()).kind != .end) {}
+    try std.testing.expectEqual(positions.len, pp.pragmas.items.len);
+    for (pp.pragmas.items, positions) |pragma, *position| position.* = pragma.position;
+}
+
+test "preprocessing capsules leave pragmas where they were written" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // NOTE: `plain.h` is recorded whole. `marked.h` stops being recorded at its `_Pragma`.
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = "plain.h",
+        .data = "#ifndef PLAIN_H\n#define PLAIN_H\nint a;\n#endif\n",
+    });
+    try tmp.dir.writeFile(std.testing.io, .{
+        .sub_path = "marked.h",
+        .data = "#ifndef MARKED_H\n#define MARKED_H\n" ++
+            "int b; MARK\n#define AFTER 4\nint c = AFTER;\n#endif\n",
+    });
+    var path_arena: std.heap.ArenaAllocator = .init(gpa);
+    defer path_arena.deinit();
+    const root = try std.fmt.allocPrint(path_arena.allocator(), ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var cache = crucible.CapsuleCache.init(gpa, std.testing.io);
+    defer cache.deinit();
+
+    const source = "#define MARK _Pragma(\"one\")\n#include <plain.h>\n#include <marked.h>\nint d = AFTER; _Pragma(\"two\")\n";
+    var uncached: [2]u64 = undefined;
+    try pragmaPositions(null, root, source, &uncached);
+    for (0..2) |_| {
+        var cached: [2]u64 = undefined;
+        try pragmaPositions(&cache, root, source, &cached);
+        try std.testing.expectEqualSlices(u64, &uncached, &cached);
+    }
+    try std.testing.expectEqual(crucible.CapsuleCache.Stats{ .hits = 1, .misses = 3, .entries = 1 }, cache.stats());
+}

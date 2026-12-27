@@ -128,6 +128,8 @@ pub fn main(init: std.process.Init) !void {
         crucible.SemanticCache.init(init.gpa, init.io);
     defer semantic_cache.deinit();
     const shared_semantic_cache: ?*crucible.SemanticCache = if (arguments.semantic_cache) &semantic_cache else null;
+    // NOTE: a capsule kept only in memory is read by a later input, so one input has no use for it.
+    const capsules_reused = loaded_image != null or arguments.capsule_cache_dir != null or arguments.inputs.items.len > 1;
     const options = crucible.Options{
         .quote_directories = arguments.quote_directories.items,
         .directories = try std.mem.concat(arena, []const u8, &.{
@@ -137,7 +139,7 @@ pub fn main(init: std.process.Init) !void {
         }),
         .predefines = try std.mem.concat(arena, u8, &.{ system.predefines, arguments.definitions.items }),
         .cache = if (arguments.lexical_cache) &lexical_cache else null,
-        .preprocessor_cache = if (arguments.capsule_cache) &capsule_cache else null,
+        .preprocessor_cache = if (arguments.capsule_cache and capsules_reused) &capsule_cache else null,
     };
     if (arguments.verbose) {
         for (options.quote_directories) |path| {
