@@ -32,6 +32,8 @@ pub const Arguments = struct {
     emit_ir: bool = false,
     optimization: u8 = 0,
     preprocess_only: bool = false,
+    standard: ?[]const u8 = null,
+    dump_machine: bool = false,
     pic: bool = false,
     debug: bool = false,
     check_overflow: bool = false,
@@ -113,6 +115,12 @@ pub const Arguments = struct {
             self.system_dependencies = argument.len == 3;
         } else if (std.mem.eql(u8, argument, "-MP")) {
             self.phony_dependencies = true;
+        } else if (std.mem.startsWith(u8, argument, "-std=")) {
+            self.standard = argument;
+        } else if (std.mem.eql(u8, argument, "-ansi")) {
+            self.standard = "-std=c90";
+        } else if (std.mem.eql(u8, argument, "-dumpmachine")) {
+            self.dump_machine = true;
         } else return false;
         return true;
     }
@@ -254,7 +262,7 @@ pub const Arguments = struct {
                 !std.mem.startsWith(u8, argument, "-Wno-error="))
             {
                 continue;
-            } else if (oneOf(argument, &.{ "-pipe", "-w" })) {
+            } else if (oneOf(argument, &.{ "-pipe", "-w", "-pedantic" })) {
                 continue;
             } else {
                 return .{ .failed = .{ .option = argument, .reason = .unsupported } };

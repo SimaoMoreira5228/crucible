@@ -70,6 +70,10 @@ pub fn main(init: std.process.Init) !void {
         try std.Io.File.stdout().writeStreamingAll(init.io, "crucible, a C compiler on INGOT\n");
         if (arguments.inputs.items.len == 0) return;
     }
+    if (arguments.dump_machine) {
+        try std.Io.File.stdout().writeStreamingAll(init.io, try toolchain.machine(arena, init.io));
+        return;
+    }
     if (arguments.inputs.items.len == 0 and arguments.linker.items.len == 0) {
         std.debug.print("crucible: no input files\n", .{});
         std.process.exit(1);
@@ -79,7 +83,7 @@ pub fn main(init: std.process.Init) !void {
         std.process.exit(1);
     }
 
-    const system = try toolchain.Toolchain.detect(arena, init.io, arguments.verbose);
+    const system = try toolchain.Toolchain.detect(arena, init.io, arguments.verbose, arguments.standard);
     var lexical_cache = crucible.LexicalCache.init(init.gpa, init.io);
     defer lexical_cache.deinit();
     const loaded_image = if (arguments.sdk_image) |image_path| blk: {

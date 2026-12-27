@@ -5,10 +5,12 @@ pub const Toolchain = struct {
     directories: []const []const u8,
     predefines: []const u8,
 
-    pub fn detect(arena: std.mem.Allocator, io: std.Io, verbose: bool) !Toolchain {
-        const macro_argv = &.{ "cc", "-E", "-dM", "-xc", "/dev/null" };
-        if (verbose) try printCommand(arena, "probing compiler macros", macro_argv);
-        const macros = try std.process.run(arena, io, .{ .argv = macro_argv });
+    pub fn detect(arena: std.mem.Allocator, io: std.Io, verbose: bool, standard: ?[]const u8) !Toolchain {
+        var macro_argv: std.ArrayList([]const u8) = .empty;
+        try macro_argv.appendSlice(arena, &.{ "cc", "-E", "-dM", "-xc", "/dev/null" });
+        if (standard) |flag| try macro_argv.append(arena, flag);
+        if (verbose) try printCommand(arena, "probing compiler macros", macro_argv.items);
+        const macros = try std.process.run(arena, io, .{ .argv = macro_argv.items });
         if (!macros.term.success()) return error.ToolchainFailed;
         const search_argv = &.{ "cc", "-E", "-Wp,-v", "-xc", "/dev/null" };
         if (verbose) try printCommand(arena, "probing include paths", search_argv);
@@ -30,6 +32,12 @@ pub const Toolchain = struct {
         return .{ .directories = directories.items, .predefines = macros.stdout };
     }
 };
+
+pub fn machine(arena: std.mem.Allocator, io: std.Io) ![]const u8 {
+    const found = try std.process.run(arena, io, .{ .argv = &.{ "cc", "-dumpmachine" } });
+    if (!found.term.success()) return error.ToolchainFailed;
+    return found.stdout;
+}
 
 pub fn link(
     arena: std.mem.Allocator,

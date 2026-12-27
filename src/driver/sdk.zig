@@ -15,7 +15,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, arena: std.mem.Allocator, args: [
         return false;
     };
     const parsed = options orelse return true;
-    const system = toolchain.Toolchain.detect(arena, io, parsed.verbose) catch |err| {
+    const system = toolchain.Toolchain.detect(arena, io, parsed.verbose, null) catch |err| {
         std.debug.print("crucible: sdk: cannot detect the system compiler: {s}\n", .{@errorName(err)});
         return false;
     };

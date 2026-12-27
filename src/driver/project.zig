@@ -47,7 +47,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, arena: std.mem.Allocator, args: [
     const commands_path = try manifest.resolvePath(arena, cwd, project.commands);
     const link_path = try manifest.resolvePath(arena, cwd, project.link_plan);
 
-    const system = toolchain.Toolchain.detect(arena, io, project.verbose) catch |err| {
+    const system = toolchain.Toolchain.detect(arena, io, project.verbose, null) catch |err| {
         manifest.report("cannot detect the system compiler: {s}", .{@errorName(err)});
         return false;
     };

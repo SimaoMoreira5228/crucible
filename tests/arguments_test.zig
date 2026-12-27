@@ -203,7 +203,6 @@ test "unsupported semantic and target options fail" {
         "-fwrapv",
         "-march=native",
         "-mabi=lp64",
-        "-std=c11",
         "-Werror",
         "-Werror=unused-parameter",
         "-Wno-error",
@@ -246,4 +245,25 @@ test "a header is a source only when preprocessing" {
 
     const compiled = try Arguments.parse(allocator, &.{ "-c", "api.h", "unit.c" });
     try std.testing.expectEqual(@as(usize, 1), compiled.parsed.inputs.items.len);
+}
+
+test "the standard is kept for the system compiler and `-pedantic` is advisory" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const cases = [_][2][]const u8{
+        .{ "-std=c99", "-std=c99" },
+        .{ "-std=gnu11", "-std=gnu11" },
+        .{ "-ansi", "-std=c90" },
+    };
+
+    for (cases) |case| {
+        const parsed = try Arguments.parse(allocator, &.{ case[0], "-pedantic", "unit.c" });
+        const arguments = switch (parsed) {
+            .parsed => |value| value,
+            .failed => return error.UnexpectedParseFailure,
+        };
+        try std.testing.expectEqualStrings(case[1], arguments.standard.?);
+    }
 }
