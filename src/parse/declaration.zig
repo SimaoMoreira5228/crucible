@@ -20,6 +20,8 @@ const Declarator = struct {
     // NOTE: the parameter names of the function declarator applied to the name itself.
     parameters: []const Id = &.{},
     function: bool = false,
+    // NOTE: nothing but the name, however many parentheses are around it.
+    bare: bool = false,
 };
 
 pub fn startsType(p: *Parser, ahead: u32) bool {
@@ -224,7 +226,9 @@ fn declarator(p: *Parser) Error!Declarator {
     const start = p.mark();
     var found = Declarator{};
     try p.skipAttributes();
+    var pointed = false;
     while (p.is(.star) or p.is(.caret)) {
+        pointed = true;
         const pointer = p.at;
         const qualifiers = p.mark();
         p.at += 1;
@@ -243,11 +247,15 @@ fn declarator(p: *Parser) Error!Declarator {
     if (p.identifier(0)) |id| {
         found.name = id;
         direct = true;
+        found.bare = !pointed;
         try p.leaf(.name);
     } else if (p.is(.l_paren) and nests(p)) {
         p.at += 1;
         found = try declarator(p);
         try p.expect(.r_paren, "expected ) in a declarator");
+        // NOTE: `int (f)(void)` defines `f` as much as `int f(void)` does.
+        direct = found.bare;
+        found.bare = found.bare and !pointed;
     }
 
     while (true) {
@@ -262,6 +270,7 @@ fn declarator(p: *Parser) Error!Declarator {
             }
         } else break;
         direct = false;
+        found.bare = false;
     }
     try p.add(.declarator, token, start);
     return found;

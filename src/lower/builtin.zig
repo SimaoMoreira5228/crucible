@@ -7,6 +7,7 @@ const expression = @import("expression.zig");
 const constant = @import("constant.zig");
 const atomic = @import("atomic.zig");
 const library = @import("library.zig");
+const classify = @import("classify.zig");
 const x86_builtin = @import("x86_builtin.zig");
 
 const Context = context.Context;
@@ -111,7 +112,7 @@ fn overflow(ctx: *Context, node: u32, arguments: []const u32, operation: Checked
     return .{ .type = types.bool_type, .value = try ctx.check(node, c.ig_zext(b, flag, ty)) };
 }
 
-fn floatingConstant(ctx: *Context, node: u32, kind: types.Id, value: f64) Error!Value {
+pub fn floatingConstant(ctx: *Context, node: u32, kind: types.Id, value: f64) Error!Value {
     const ty = try ctx.irType(node, kind);
     if (ctx.isExtended(kind)) {
         const wide = extended.Extended.fromDouble(value);
@@ -167,6 +168,7 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
     if (eql(u8, rest, "nanl")) return try floatingConstant(ctx, node, types.long_double, std.math.nan(f64));
 
     if (library.find(rest)) |found| return try library.call(ctx, node, found, arguments);
+    if (try classify.call(ctx, node, rest, arguments)) |result| return result;
     // NOTE: a hint to a processor that is waiting in a loop, which may be left out.
     if (eql(u8, rest, "ia32_pause")) return none;
     if (std.mem.startsWith(u8, rest, "ia32_")) {

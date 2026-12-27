@@ -43,6 +43,8 @@ pub const Declared = struct {
     name: ?Id = null,
     // NOTE: the parameter names, when the declarator declares a function.
     parameters: []const ?Id = &.{},
+    // NOTE: whether a parameter list was written, which `(void)` is, empty as it comes out.
+    listed: bool = false,
     // NOTE: the declarations of the parameters with a length to work out on entry to the function.
     runtime_parameters: []const ?u32 = &.{},
 };
@@ -406,6 +408,7 @@ pub fn declarator(ctx: *Context, node: u32, base: types.Id) Error!Declared {
 
     var names: []const ?Id = &.{};
     var runtime: []const ?u32 = &.{};
+    var listed = false;
     var suffix = parts.len;
     while (suffix > at) {
         suffix -= 1;
@@ -417,17 +420,19 @@ pub fn declarator(ctx: *Context, node: u32, base: types.Id) Error!Declared {
             current = found.type;
             names = found.parameters;
             runtime = found.runtime_parameters;
+            listed = true;
         }
     }
 
-    var result = Declared{ .type = current, .parameters = names, .runtime_parameters = runtime };
+    var result = Declared{ .type = current, .parameters = names, .listed = listed, .runtime_parameters = runtime };
     const found = core orelse return result;
     if (ctx.tag(found) == .name) {
         result.name = ctx.token(found).id;
         return result;
     }
     var inner = try declarator(ctx, found, current);
-    if (inner.parameters.len == 0) {
+    if (!inner.listed) {
+        inner.listed = listed;
         inner.parameters = names;
         inner.runtime_parameters = runtime;
     }
