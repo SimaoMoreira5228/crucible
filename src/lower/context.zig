@@ -259,9 +259,17 @@ pub const Context = struct {
         }
     }
 
-    // NOTE: what `#pragma pack` asks for where `node` is written.
+    // NOTE: what `#pragma pack` asks for at the closing brace of the record `node`, as GCC applies it.
     pub fn packAlignment(self: *const Context, node: u32) u32 {
-        const position = self.tree.nodes.items(.token)[node];
+        if (self.packing.len == 0) return 0;
+        var position: usize = self.tree.nodes.items(.token)[node];
+        var depth: usize = 0;
+        while (position < self.tokens.len) : (position += 1) {
+            if (self.tokens[position].is(.l_brace)) depth += 1;
+            if (!self.tokens[position].is(.r_brace)) continue;
+            if (depth <= 1) break;
+            depth -= 1;
+        }
         var alignment: u32 = 0;
         for (self.packing) |change| {
             if (change.position > position) break;
