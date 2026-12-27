@@ -62,6 +62,20 @@ pub const Arguments = struct {
         return false;
     }
 
+    // NOTE: a header is a source only when nothing is to be compiled from it.
+    fn takeHeaders(self: *Arguments, arena: std.mem.Allocator) !void {
+        var kept: usize = 0;
+        for (self.linker.items) |argument| {
+            if (argument.len > 0 and argument[0] != '-' and std.mem.endsWith(u8, argument, ".h")) {
+                try self.inputs.append(arena, argument);
+                continue;
+            }
+            self.linker.items[kept] = argument;
+            kept += 1;
+        }
+        self.linker.shrinkRetainingCapacity(kept);
+    }
+
     // NOTE: the options that are whole words. Returns false for the ones that take their letter apart.
     fn word(self: *Arguments, arena: std.mem.Allocator, argument: []const u8) !bool {
         if (std.mem.eql(u8, argument, "--emit-ir")) {
@@ -172,7 +186,8 @@ pub const Arguments = struct {
         while (index < args.len) : (index += 1) {
             const argument = args[index];
             if (argument.len < 2 or argument[0] != '-') {
-                const list = if (std.mem.endsWith(u8, argument, ".c")) &result.inputs else &result.linker;
+                const source = std.mem.endsWith(u8, argument, ".c") or std.mem.endsWith(u8, argument, ".i");
+                const list = if (source) &result.inputs else &result.linker;
                 try list.append(arena, argument);
                 continue;
             }
@@ -245,6 +260,7 @@ pub const Arguments = struct {
                 return .{ .failed = .{ .option = argument, .reason = .unsupported } };
             }
         }
+        if (result.preprocess_only or result.dependencies == .instead) try result.takeHeaders(arena);
         return .{ .parsed = result };
     }
 };

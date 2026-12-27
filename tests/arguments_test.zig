@@ -234,3 +234,16 @@ test "malformed optimization levels fail instead of selecting O2" {
         }
     }
 }
+
+test "a header is a source only when preprocessing" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    const preprocessed = try Arguments.parse(allocator, &.{ "api.h", "-E", "unit.i" });
+    try std.testing.expectEqual(@as(usize, 2), preprocessed.parsed.inputs.items.len);
+    try std.testing.expectEqual(@as(usize, 0), preprocessed.parsed.linker.items.len);
+
+    const compiled = try Arguments.parse(allocator, &.{ "-c", "api.h", "unit.c" });
+    try std.testing.expectEqual(@as(usize, 1), compiled.parsed.inputs.items.len);
+}
