@@ -492,7 +492,7 @@ fn finish(ctx: *Context, node: u32, start: *c.ig_block) Error!void {
                 try ctx.check(node, if (ctx.types.isInteger(function.result))
                     c.ig_const_int(function.builder, ty, 0)
                 else if (ctx.types.isFloating(function.result))
-                    c.ig_const_float(function.builder, ty, 0)
+                    try ctx.floatingZero(node, function.result)
                 else
                     c.ig_const_null(function.builder, ty));
         }

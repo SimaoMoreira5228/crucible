@@ -6,6 +6,8 @@ const Id = @import("../lex/identifiers.zig").Id;
 const ast = @import("../parse/ast.zig");
 const capsule = @import("../parse/capsule.zig");
 const types = @import("../sema/types.zig");
+const extended = @import("../sema/extended.zig");
+const conventions = @import("callconv.zig");
 const vector = @import("vector.zig");
 const conventions_mod = @import("callconv.zig");
 const gc_mod = @import("gc.zig");
@@ -362,10 +364,12 @@ pub const Context = struct {
         const result = switch (value.kind) {
             .void => c.ig_type_void(self.context),
             .boolean, .integer => c.ig_type_int(self.context, value.bits),
-            .floating => if (value.bits > 64)
-                return self.fail(node, "long double is not supported yet")
-            else
-                c.ig_type_float(self.context, value.bits),
+            .floating => if (value.quad)
+                return self.fail(node, "__float128 is not supported yet")
+            else if (value.bits > 64) blk: {
+                try self.requireExtended(node);
+                break :blk c.ig_type_x87(self.context);
+            } else c.ig_type_float(self.context, value.bits),
             .pointer => if (value.gc_ref) blk: {
                 if (self.function) |function| {
                     function.uses_ref = true;
@@ -377,6 +381,31 @@ pub const Context = struct {
             .vector => return vector.irType(self, node, id),
         };
         return result orelse self.fail(node, "out of types");
+    }
+
+    pub fn isExtended(self: *const Context, id: types.Id) bool {
+        const value = self.types.get(id);
+        return value.kind == .floating and value.bits > 64 and !value.quad;
+    }
+
+    // NOTE: elsewhere `long double` is the quadruple format.
+    pub fn requireExtended(self: *Context, node: u32) Error!void {
+        if (conventions.hostTarget() != .x86_64) return self.fail(node, "long double is only supported on x86-64");
+    }
+
+    pub fn extendedConstant(self: *Context, node: u32, value: extended.Extended) Error!*c.ig_value {
+        const b = self.function.?.builder;
+        const bytes = value.bytes();
+        const word = try self.check(node, c.ig_type_int(self.context, 80));
+        const bits = try self.check(node, c.ig_const_int_bytes(b, word, &bytes, bytes.len));
+        const ty = try self.check(node, c.ig_type_x87(self.context));
+        return self.check(node, c.ig_bitcast(b, bits, ty));
+    }
+
+    pub fn floatingZero(self: *Context, node: u32, id: types.Id) Error!*c.ig_value {
+        const ty = try self.irType(node, id);
+        if (self.isExtended(id)) return self.extendedConstant(node, .zero);
+        return self.check(node, c.ig_const_float(self.function.?.builder, ty, 0));
     }
 
     // NOTE: the builder returns null when it rejects an instruction, which is a bug in the lowering.

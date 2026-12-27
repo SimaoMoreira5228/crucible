@@ -154,6 +154,7 @@ fn pointee(ctx: *Context, node: u32, argument: u32) Error!Target {
     const value = try expression.rvalue(ctx, argument);
     const pointer = ctx.types.get(value.type);
     if (pointer.kind != .pointer) return ctx.fail(node, "not a pointer");
+    if (ctx.isExtended(pointer.child)) return ctx.fail(node, "an atomic long double is not supported yet");
     return .{ .address = value.value.?, .type = ctx.types.plain(pointer.child) };
 }
 

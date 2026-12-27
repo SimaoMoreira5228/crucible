@@ -77,6 +77,8 @@ pub const Type = struct {
     // NOTE: a pointer represented as an INGOT `ref` with collector stack maps.
     gc_ref: bool = false,
     variadic: bool = false,
+    // NOTE: `__float128`, the quadruple format, which is not supported.
+    quad: bool = false,
     // NOTE: a function declared with `()`, whose calls are not checked.
     unprototyped: bool = false,
     convention: CallingConvention = .c,
@@ -101,6 +103,7 @@ pub const double_type: Id = 14;
 pub const long_double: Id = 15;
 pub const int128: Id = 16;
 pub const unsigned_int128: Id = 17;
+pub const float128: Id = 18;
 
 // NOTE: the LP64 sizes, with a signed plain `char` as on x86-64.
 const basic = [_]Type{
@@ -119,10 +122,11 @@ const basic = [_]Type{
     .{ .kind = .integer, .bits = 64 },
     .{ .kind = .floating, .bits = 32, .signed = true },
     .{ .kind = .floating, .bits = 64, .signed = true },
-    // NOTE: x87 extended, which may be declared but not used.
+    // NOTE: `long double`, which on x86-64 is x87 extended in 16 bytes.
     .{ .kind = .floating, .bits = 128, .signed = true },
     .{ .kind = .integer, .bits = 128, .signed = true },
     .{ .kind = .integer, .bits = 128 },
+    .{ .kind = .floating, .bits = 128, .signed = true, .quad = true },
 };
 
 pub fn sameConvention(a: Type, b: Type) bool {
@@ -366,7 +370,13 @@ pub const Table = struct {
         if (self.isFloating(a) or self.isFloating(b)) {
             if (!self.isFloating(a)) return b;
             if (!self.isFloating(b)) return a;
-            return @max(a, b);
+            // NOTE: a qualified type has a later identity, so the ids do not give the rank.
+            const first = self.plain(a);
+            const second = self.plain(b);
+            const x = self.get(first);
+            const y = self.get(second);
+            if (x.bits != y.bits) return if (x.bits > y.bits) first else second;
+            return @max(first, second);
         }
         const left = self.promote(a);
         const right = self.promote(b);

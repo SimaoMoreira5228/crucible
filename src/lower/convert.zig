@@ -30,6 +30,10 @@ pub fn convert(ctx: *Context, node: u32, from: Value, to: types.Id) Error!Value 
     const ty = try ctx.irType(node, to);
     if (source.kind == .floating or target.kind == .floating) {
         if (source.kind == .pointer or target.kind == .pointer) return ctx.fail(node, "unsupported conversion");
+        const wide = ctx.isExtended(from.type) or ctx.isExtended(to);
+        if (wide and (source.bits > 64 and source.kind != .floating or target.bits > 64 and target.kind != .floating)) {
+            return ctx.fail(node, "a conversion between long double and __int128 is not supported yet");
+        }
         if (source.kind == .floating and target.kind == .floating) {
             if (source.bits == target.bits) return .{ .type = to, .value = value };
             const result = if (source.bits > target.bits) c.ig_fptrunc(b, value, ty) else c.ig_fpext(b, value, ty);
@@ -81,7 +85,7 @@ pub fn truth(ctx: *Context, node: u32, from: Value) Error!*c.ig_value {
     if (kind == .vector) return ctx.fail(node, "a vector cannot be used as a condition");
     if (kind == .floating) {
         // NOTE: a NaN is not zero, so the ordered equality is what gets inverted.
-        const zero = try ctx.check(node, c.ig_const_float(b, ty, 0));
+        const zero = try ctx.floatingZero(node, from.type);
         const equal = try ctx.check(node, c.ig_fcmp(b, c.IG_CMP_OEQ, value, zero));
         return invert(ctx, node, equal);
     }

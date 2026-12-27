@@ -3,6 +3,7 @@ const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const declaration = @import("declaration.zig");
 const literal = @import("literal.zig");
+const real = @import("real.zig");
 const record = @import("record.zig");
 const expression = @import("expression.zig");
 
@@ -58,6 +59,10 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Constant {
             const parts = try ctx.children(node);
             const kind = try declaration.typeName(ctx, parts[0]);
             if (!ctx.types.isInteger(kind)) return ctx.fail(node, "not an integer constant expression");
+            if (try real.isReal(ctx, parts[1])) {
+                const found = try real.convert(ctx, node, try real.evaluate(ctx, parts[1]), kind);
+                return .{ .value = found.integer, .type = kind };
+            }
             return .{ .value = fit(ctx, kind, (try evaluate(ctx, parts[1])).value), .type = kind };
         },
         .unary => {
@@ -204,44 +209,6 @@ fn offsetOf(ctx: *Context, base: types.Id, node: u32) Error!Designated {
     const holder = ctx.types.get(found.type).record orelse return ctx.fail(node, "only a struct or union has members");
     const member = record.find(ctx, holder, ctx.token(name).id) orelse return ctx.fail(node, "no such member");
     return .{ .type = member.type, .offset = found.offset + member.offset };
-}
-
-pub fn floating(ctx: *Context, node: u32) Error!f64 {
-    switch (ctx.tag(node)) {
-        .number => if (literal.isFloating(ctx.token(node).text)) return (try literal.float(ctx, node)).value,
-        .unary => {
-            const operand = (try ctx.children(node))[0];
-            const text = ctx.token(node).text;
-            if (std.mem.eql(u8, text, "-")) return -try floating(ctx, operand);
-            if (std.mem.eql(u8, text, "+")) return floating(ctx, operand);
-        },
-        .binary => {
-            const parts = try ctx.children(node);
-            const text = ctx.token(node).text;
-            if (text.len == 1 and std.mem.findScalar(u8, "+-*/", text[0]) != null) {
-                const left = try floating(ctx, parts[0]);
-                const right = try floating(ctx, parts[1]);
-                return switch (text[0]) {
-                    '+' => left + right,
-                    '-' => left - right,
-                    '*' => left * right,
-                    else => left / right,
-                };
-            }
-        },
-        .cast => {
-            const parts = try ctx.children(node);
-            const kind = try declaration.typeName(ctx, parts[0]);
-            if (ctx.types.isFloating(kind)) {
-                const value = try floating(ctx, parts[1]);
-                return if (kind == types.float_type) @as(f32, @floatCast(value)) else value;
-            }
-        },
-        else => {},
-    }
-    const found = try evaluate(ctx, node);
-    if (ctx.types.get(found.type).signed) return @floatFromInt(found.value);
-    return @floatFromInt(@as(u64, @bitCast(found.value)));
 }
 
 fn binary(ctx: *Context, node: u32) Error!Constant {

@@ -1,6 +1,7 @@
 const std = @import("std");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
+const extended = @import("../sema/extended.zig");
 const constant = @import("constant.zig");
 
 const Context = context.Context;
@@ -207,6 +208,8 @@ pub fn isFloating(text: []const u8) bool {
 pub const Float = struct {
     value: f64,
     type: types.Id,
+    // NOTE: the value of a `long double` literal, which `value` does not hold.
+    wide: extended.Extended = .zero,
 };
 
 pub fn float(ctx: *Context, node: u32) Error!Float {
@@ -218,6 +221,17 @@ pub fn float(ctx: *Context, node: u32) Error!Float {
         else => {},
     }
     if (kind != types.double_type) text = text[0 .. text.len - 1];
+    if (kind == types.long_double) {
+        var spelled: std.ArrayList(u8) = .empty;
+        for (text) |byte| {
+            if (byte != '\'') try spelled.append(ctx.arena, byte);
+        }
+        const wide = extended.parse(ctx.arena, spelled.items) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidCharacter => return ctx.fail(node, "unsupported floating constant"),
+        };
+        return .{ .value = 0, .type = kind, .wide = wide };
+    }
     const value = std.fmt.parseFloat(f64, text) catch return ctx.fail(node, "unsupported floating constant");
     return .{ .value = if (kind == types.float_type) @as(f32, @floatCast(value)) else value, .type = kind };
 }

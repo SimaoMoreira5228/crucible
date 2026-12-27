@@ -447,7 +447,7 @@ test "what is not supported yet is reported, not compiled" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const sources = [_][]const u8{
-        "long double f(long double x) { return x; }",
+        "__float128 f(__float128 x) { return x; }",
         "int f(void) { const int value = 1; value = 2; return value; }",
         "int f(const int *value) { *value = 1; return 0; }",
         "struct s { int value; }; int f(void) { const struct s value = {0}; value.value = 1; return value.value; }",

@@ -9,7 +9,8 @@ const Error = context.Error;
 const Value = context.Value;
 
 // NOTE: C library functions gcc knows without a declaration. The first letter of `signature` is the result and
-// the rest are the parameters: v void, p pointer, i int, l long, z size_t, d double, f float. A final `.` means
+// the rest are the parameters: v void, p pointer, i int, l long, z size_t, d double, f float,
+// e long double. A final `.` means
 // more arguments may follow.
 pub const Function = struct {
     name: [:0]const u8,
@@ -35,7 +36,8 @@ const functions = [_]Function{
     .{ .name = "llabs", .signature = "ll" },       .{ .name = "fabs", .signature = "dd" },
     .{ .name = "fabsf", .signature = "ff" },       .{ .name = "sqrt", .signature = "dd" },
     .{ .name = "sqrtf", .signature = "ff" },       .{ .name = "copysign", .signature = "ddd" },
-    .{ .name = "copysignf", .signature = "fff" },
+    .{ .name = "copysignf", .signature = "fff" },  .{ .name = "fabsl", .signature = "ee" },
+    .{ .name = "sqrtl", .signature = "ee" },       .{ .name = "copysignl", .signature = "eee" },
 };
 
 pub fn find(name: []const u8) ?Function {
@@ -53,6 +55,7 @@ fn typeFor(ctx: *Context, code: u8) Error!types.Id {
         'z' => types.unsigned_long,
         'd' => types.double_type,
         'f' => types.float_type,
+        'e' => types.long_double,
         else => types.void_type,
     };
 }

@@ -181,7 +181,10 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
     result.deduced = deduced or (automatic and named == null and std.meta.eql(words, Words{}));
     result.type = named orelse words.resolve();
     result.type = try ctx.types.qualified(ctx.arena, result.type, qualifiers);
-    if (qualified_atomic) result.type = try ctx.types.atomicOf(ctx.arena, result.type);
+    if (qualified_atomic) {
+        if (ctx.isExtended(result.type)) return ctx.fail(parts[0], "an atomic long double is not supported yet");
+        result.type = try ctx.types.atomicOf(ctx.arena, result.type);
+    }
     if (alignment > ctx.types.alignment(result.type)) result.type = try ctx.types.aligned(ctx.arena, result.type, alignment);
     return result;
 }
@@ -199,7 +202,7 @@ fn builtinType(ctx: *const Context, name: []const u8) ?types.Id {
     const known = [_]struct { []const u8, types.Id }{
         .{ "_Float32", types.float_type },   .{ "_Float64", types.double_type },
         .{ "_Float32x", types.double_type }, .{ "_Float64x", types.long_double },
-        .{ "_Float128", types.long_double }, .{ "__float128", types.long_double },
+        .{ "_Float128", types.float128 },    .{ "__float128", types.float128 },
         .{ "__float80", types.long_double },
     };
     if (std.mem.eql(u8, name, "__builtin_va_list")) return ctx.va_list;

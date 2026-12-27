@@ -123,6 +123,7 @@ pub fn build(b: *std.Build) void {
         "tests/section_test.zig",
         "tests/array_length_test.zig",
         "tests/alias_test.zig",
+        "tests/long_double_test.zig",
         "tests/vector_test.zig",
         "tests/intrinsics_test.zig",
         "tests/indeterminate_test.zig",

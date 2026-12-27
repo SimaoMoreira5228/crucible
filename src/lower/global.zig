@@ -5,6 +5,7 @@ const ast = @import("../parse/ast.zig");
 const types = @import("../sema/types.zig");
 const declaration = @import("declaration.zig");
 const constant = @import("constant.zig");
+const real = @import("real.zig");
 const literal = @import("literal.zig");
 const address = @import("address.zig");
 const record = @import("record.zig");
@@ -227,9 +228,17 @@ fn encode(ctx: *Context, initial: u32, kind: types.Id, image: *Image, at: usize)
     if (ctx.tag(node) == .initializer_list) value = (try ctx.children(node))[0];
     var result: u64 = 0;
     if (found.kind == .floating) {
-        const number = try constant.floating(ctx, value);
-        if (found.bits > 64) return ctx.fail(node, "long double is not supported yet");
-        result = if (found.bits == 32) @as(u32, @bitCast(@as(f32, @floatCast(number)))) else @bitCast(number);
+        _ = try ctx.irType(node, kind);
+        const number = try real.convert(ctx, node, try real.evaluate(ctx, value), kind);
+        if (ctx.isExtended(kind)) {
+            const bytes = number.wide.bytes();
+            @memcpy(image.bytes[at..][0..bytes.len], &bytes);
+            return;
+        }
+        result = if (found.bits == 32) @as(u32, @bitCast(@as(f32, @floatCast(number.narrow)))) else @bitCast(number.narrow);
+    } else if (try real.isReal(ctx, value)) {
+        const number = try real.convert(ctx, node, try real.evaluate(ctx, value), kind);
+        result = @bitCast(number.integer);
     } else if (found.kind == .boolean) {
         const constant_address = try address.evaluate(ctx, value);
         result = @intFromBool(constant_address.symbol != null or constant_address.addend != 0);

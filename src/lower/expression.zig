@@ -324,6 +324,9 @@ pub fn rvalue(ctx: *Context, node: u32) Error!Value {
             if (ctx.tag(node) == .number and literal.isFloating(ctx.token(node).text)) {
                 const found = try literal.float(ctx, node);
                 const ty = try ctx.irType(node, found.type);
+                if (ctx.isExtended(found.type)) {
+                    return .{ .type = found.type, .value = try ctx.extendedConstant(node, found.wide) };
+                }
                 return .{ .type = found.type, .value = try ctx.check(node, c.ig_const_float(b, ty, found.value)) };
             }
             const found = try literal.integer(ctx, node);
