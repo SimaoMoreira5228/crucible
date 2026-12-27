@@ -254,7 +254,21 @@ test "gcc extensions that system headers and SQLite use are accepted" {
 }
 
 test "old style C, gcc builtins and odd widths are accepted" {
-    try compiles("int add(a, b) char a; float b; { return a + b; } main() { return add(1, 2) + later(3); } later(int x) { abs(x); return x; }");
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+
+    const early = try crucible.compile(
+        gpa,
+        arena.allocator(),
+        std.testing.io,
+        "test.c",
+        "int add(a, b) char a; float b; { return a + b; } main() { return add(1, 2) + later(3); } later(int x) { abs(x); return x; }",
+        .{},
+        .{ .implicit_functions = true },
+    );
+    try std.testing.expect(early == .object);
+    try fails("int f(void) { return later(3); }", "implicit declaration of function 'later'");
+
     try compiles("#define N 2\n#pragma push_macro(\"N\")\n#undef N\n#pragma pop_macro(\"N\")\nint a[N == 2 ? 1 : -1];");
     try compiles("struct s { unsigned long long v : 40; } x; unsigned long long f(void) { return x.v << 32; }");
     try compiles("struct s { int n; int v[]; } a = {3, {1, 2, 3}}; struct t { char c; char d[]; } e = {1, \"abc\"};");

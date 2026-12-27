@@ -41,6 +41,11 @@ pub fn build(b: *std.Build) void {
         .root_module = driver_mod,
     });
     b.installArtifact(driver);
+    b.installDirectory(.{
+        .source_dir = b.path("lib/include"),
+        .install_dir = .lib,
+        .install_subdir = "crucible/include",
+    });
 
     const static_capi_mod = b.createModule(.{
         .root_source_file = b.path("src/capi.zig"),

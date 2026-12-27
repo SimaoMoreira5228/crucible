@@ -269,6 +269,7 @@ pub fn entryKey(
         @intFromBool(settings.check_overflow),
         @intFromBool(settings.check_bounds),
         @intFromBool(settings.check_null),
+        @intFromBool(settings.implicit_functions),
         @backingInt(settings.visibility),
         @intFromBool(settings.warnings_are_errors),
     });

@@ -199,6 +199,22 @@ pub const Arguments = struct {
         return true;
     }
 
+    pub fn implicitFunctions(self: *const Arguments) bool {
+        const standard = self.standard orelse return false;
+        const early = [_][]const u8{
+            "-std=c89",
+            "-std=c90",
+            "-std=gnu89",
+            "-std=gnu90",
+            "-std=iso9899:1990",
+            "-std=iso9899:199409",
+        };
+        for (early) |name| {
+            if (std.mem.eql(u8, standard, name)) return true;
+        }
+        return false;
+    }
+
     pub fn parse(arena: std.mem.Allocator, args: []const []const u8) !ParseResult {
         var result = Arguments{};
         var index: usize = 0;

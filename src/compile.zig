@@ -40,6 +40,7 @@ pub const Settings = struct {
     check_overflow: bool = false,
     check_bounds: bool = false,
     check_null: bool = false,
+    implicit_functions: bool = false,
     // NOTE: the visibility of a definition that names none.
     visibility: Visibility = .default,
     warnings_are_errors: bool = false,
@@ -410,6 +411,7 @@ fn prepare(
         .check_overflow = settings.check_overflow,
         .check_bounds = settings.check_bounds,
         .check_null = settings.check_null,
+        .implicit_functions = settings.implicit_functions,
         .default_visibility = settings.visibility,
         .cancel = settings.cancel,
         .tree = &tree,
@@ -622,6 +624,7 @@ fn validateDeferred(
         .check_overflow = input.check_overflow,
         .check_bounds = input.check_bounds,
         .check_null = input.check_null,
+        .implicit_functions = input.implicit_functions,
         .cancel = input.cancel,
         .tree = input.tree,
         .tokens = input.tokens,

@@ -54,6 +54,10 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
             if (tail) return ctx.fail(node, "musttail does not support library calls");
             return library.call(ctx, node, found, parts[1..]);
         }
+        if (!ctx.implicit_functions) {
+            const message = try std.fmt.allocPrint(ctx.arena, "implicit declaration of function '{s}'", .{name});
+            return ctx.fail(node, message);
+        }
         symbol = try declareImplicitly(ctx, node, ctx.token(callee).id);
     }
     if (symbol != null and symbol.?.storage == .function) {

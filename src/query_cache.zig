@@ -323,6 +323,7 @@ fn fingerprintOf(
         @intFromBool(settings.check_overflow),
         @intFromBool(settings.check_bounds),
         @intFromBool(settings.check_null),
+        @intFromBool(settings.implicit_functions),
     });
     var digest: [32]u8 = undefined;
     hasher.final(&digest);

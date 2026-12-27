@@ -111,7 +111,8 @@ fn validationKey(ctx: *Context, node: u32, pack: *?u64) ?capsule.ValidationKey {
     if (pack.* == null) pack.* = packHash(ctx.packing);
     const flags: u8 = @intFromBool(ctx.check_overflow) |
         (@as(u8, @intFromBool(ctx.check_bounds)) << 1) |
-        (@as(u8, @intFromBool(ctx.check_null)) << 2);
+        (@as(u8, @intFromBool(ctx.check_null)) << 2) |
+        (@as(u8, @intFromBool(ctx.implicit_functions)) << 3);
     return .{ .prefix = prefix, .pack = pack.*.?, .flags = flags };
 }
 

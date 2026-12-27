@@ -485,6 +485,7 @@ fn compileOne(
         .check_overflow = arguments.check_overflow,
         .check_bounds = arguments.check_bounds,
         .check_null = arguments.check_null,
+        .implicit_functions = arguments.implicitFunctions(),
         .visibility = arguments.visibility,
         .warnings_are_errors = arguments.warnings_are_errors,
         .includes = &includes,

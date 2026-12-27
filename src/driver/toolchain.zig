@@ -18,6 +18,7 @@ pub const Toolchain = struct {
         if (!search.term.success()) return error.ToolchainFailed;
 
         var directories: std.ArrayList([]const u8) = .empty;
+        if (try ownHeaders(arena, io)) |path| try directories.append(arena, path);
         var lines = std.mem.splitScalar(u8, search.stderr, '\n');
         var listing = false;
         while (lines.next()) |line| {
@@ -32,6 +33,16 @@ pub const Toolchain = struct {
         return .{ .directories = directories.items, .predefines = macros.stdout };
     }
 };
+
+fn ownHeaders(arena: std.mem.Allocator, io: std.Io) !?[]const u8 {
+    const binary = std.process.executableDirPathAlloc(io, arena) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    const path = try std.fs.path.resolve(arena, &.{ binary, "..", "lib", "crucible", "include" });
+    std.Io.Dir.cwd().access(io, path, .{}) catch return null;
+    return path;
+}
 
 pub fn machine(arena: std.mem.Allocator, io: std.Io) ![]const u8 {
     const found = try std.process.run(arena, io, .{ .argv = &.{ "cc", "-dumpmachine" } });
