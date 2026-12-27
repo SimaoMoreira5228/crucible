@@ -68,11 +68,14 @@ pub const Value = struct {
     // NOTE: where a vector that was read lives, which its lanes are reached through.
     object_address: ?*c.ig_value = null,
     object_qualifiers: u8 = 0,
+    // NOTE: for an array member that has just become a pointer, the bytes from it that a subscript may reach.
+    range: ?u32 = null,
 };
 
 pub const Place = struct {
     type: types.Id,
     bits: ?types.Bits = null,
+    range: ?u32 = null,
     target: union(enum) {
         variable: *c.ig_var,
         address: *c.ig_value,

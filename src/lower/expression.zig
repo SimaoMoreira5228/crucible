@@ -68,6 +68,7 @@ pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
                     .type = try ctx.types.pointer(ctx.arena, child),
                     .value = address,
                     .bound = found.count,
+                    .range = place.range,
                 };
             }
             if (found.kind == .function) return .{ .type = try ctx.types.pointer(ctx.arena, place.type), .value = address };
@@ -217,7 +218,12 @@ pub fn lvalue(ctx: *Context, node: u32) Error!Place {
                     return ctx.fail(node, "bounds check requires a statically known array bound or ingot::bounds parameter annotation");
                 try checkBounds(ctx, node, index, count);
             }
-            return dereference(ctx, node, try operator.apply(ctx, node, "+", base, index));
+            const element = try operator.apply(ctx, node, "+", base, index);
+            // NOTE: an offset of nothing gives the base back, which the bound is not about.
+            if (base.range) |range| {
+                if (element.value != base.value) try ctx.succeed(node, c.ig_value_set_inrange(element.value, range));
+            }
+            return dereference(ctx, node, element);
         },
         .string => {
             return stringPlace(ctx, node, try literal.string(ctx, node));
@@ -245,7 +251,13 @@ fn member(ctx: *Context, node: u32) Error!Place {
     const address = try offset(ctx, node, base.value.?, field.offset);
     const qualifiers = found.qualifiers & (types.const_qualifier | types.volatile_qualifier | types.secret_qualifier);
     const kind = try inheritQualifiers(ctx, field.type, qualifiers);
-    return .{ .type = kind, .bits = field.bits, .target = .{ .address = address } };
+    var range: ?u32 = null;
+    const declared = ctx.types.get(field.type);
+    if (declared.kind == .array) {
+        const size = if (field.last) null else ctx.types.size(field.type);
+        range = if (size) |some| std.math.cast(u32, some) orelse c.IG_INRANGE_END else c.IG_INRANGE_END;
+    }
+    return .{ .type = kind, .bits = field.bits, .range = range, .target = .{ .address = address } };
 }
 
 fn inheritQualifiers(ctx: *Context, id: types.Id, qualifiers: u8) Error!types.Id {

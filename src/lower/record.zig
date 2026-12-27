@@ -148,16 +148,19 @@ pub const Member = struct {
     type: types.Id,
     offset: u64,
     bits: ?types.Bits,
+    // NOTE: nothing in the record comes after it, so programs may use it to reach past its declared size.
+    last: bool,
 };
 
 pub fn find(ctx: *Context, record: *const types.Record, name: Id) ?Member {
-    for (record.fields) |field| {
+    for (record.fields, 0..) |field, index| {
+        const last = record.is_union or index + 1 == record.fields.len;
         if (field.name) |found| {
-            if (found == name) return .{ .type = field.type, .offset = field.offset, .bits = field.bits };
+            if (found == name) return .{ .type = field.type, .offset = field.offset, .bits = field.bits, .last = last };
             continue;
         }
         const inner = find(ctx, ctx.types.get(field.type).record.?, name) orelse continue;
-        return .{ .type = inner.type, .offset = field.offset + inner.offset, .bits = inner.bits };
+        return .{ .type = inner.type, .offset = field.offset + inner.offset, .bits = inner.bits, .last = last and inner.last };
     }
     return null;
 }
