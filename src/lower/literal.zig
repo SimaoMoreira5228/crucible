@@ -103,7 +103,11 @@ pub const String = struct {
 };
 
 pub fn string(ctx: *Context, node: u32) Error!String {
-    const start = ctx.tree.nodes.items(.token)[node];
+    return stringAt(ctx, node, ctx.tree.nodes.items(.token)[node]);
+}
+
+// NOTE: the literals written together from the token `start`.
+pub fn stringAt(ctx: *Context, node: u32, start: u32) Error!String {
     // NOTE: one wide literal among those written together makes the whole string wide.
     var encoding = encodingOf("\"");
     var index = start;

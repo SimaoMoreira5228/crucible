@@ -1,9 +1,10 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const crucible = @import("crucible");
 
 const gpa = std.testing.allocator;
 
-const program =
+const intrinsics =
     \\#include <emmintrin.h>
     \\int printf(const char *format, ...);
     \\
@@ -59,6 +60,56 @@ const program =
     \\
 ;
 
+const assembly =
+    \\#include <stdio.h>
+    \\#define GUARD(v) __asm__("" : "+r"(v))
+    \\static unsigned cpu(unsigned long *flags) {
+    \\    unsigned f1a = 0, f1c = 0, f1d = 0, f7b = 0, f7c = 0, n;
+    \\    __asm__("pushq %%rbx\n\t" "cpuid\n\t" "popq %%rbx\n\t" : "=a"(n) : "a"(0) : "rcx", "rdx");
+    \\    if (n >= 1) {
+    \\        __asm__("pushq %%rbx\n\t" "cpuid\n\t" "popq %%rbx\n\t" : "=a"(f1a), "=c"(f1c), "=d"(f1d) : "a"(1) :);
+    \\    }
+    \\    if (n >= 7) {
+    \\        __asm__("pushq %%rbx\n\t" "cpuid\n\t" "movq %%rbx, %%rax\n\t" "popq %%rbx"
+    \\                : "=a"(f7b), "=c"(f7c) : "a"(7), "c"(0) : "rdx");
+    \\    }
+    \\    *flags = ((unsigned long)f1c << 32) | f1d;
+    \\    return n ^ f7b ^ f7c;
+    \\}
+    \\static unsigned direct(void) {
+    \\    unsigned a, b, c, d;
+    \\    __asm__ __volatile__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "0"(0), "2"(0));
+    \\    return b ^ c ^ d;
+    \\}
+    \\__attribute__((noinline)) static long loop(const long *p, long n) {
+    \\    long s = 0, t = 1, u = 2, v = 3, w = 4, x = 5, y = 6;
+    \\    for (long i = 0; i < n; i++) {
+    \\        __asm__(".p2align 4");
+    \\        __asm__("nop");
+    \\        long e = p[i];
+    \\        GUARD(e);
+    \\        long m;
+    \\        __asm__("movq %1, %0" : "=r"(m) : "r"(e) : "cc", "memory");
+    \\        s += m; t ^= s; u += t >> 3; v += u ^ m; w += v; x ^= w + i; y += x;
+    \\    }
+    \\    __asm__ volatile("" : : "r"(s), "m"(*p) : "memory");
+    \\    return s ^ t ^ u ^ v ^ w ^ x ^ y;
+    \\}
+    \\int main(void) {
+    \\    static long data[1000];
+    \\    for (int i = 0; i < 1000; i++) data[i] = i * 2654435761L;
+    \\    unsigned long flags;
+    \\    unsigned id = cpu(&flags);
+    \\    unsigned long word = 41; unsigned small = 7; unsigned char byte = 200;
+    \\    GUARD(word); GUARD(small);
+    \\    __asm__("movl %k1, %k0" : "+r"(small) : "r"(word));
+    \\    __asm__("movl %k1, %k0" : "=r"(byte) : "r"(small));
+    \\    __asm__("mfence"); __asm__ volatile("pause; lfence"); __asm__("rep; nop");
+    \\    printf("%u %lx %u %lu %u %u %ld\n", id, flags & 0xffffff, direct(), word, small, byte, loop(data, 1000));
+    \\    return 0;
+    \\}
+;
+
 fn run(arena: std.mem.Allocator, argv: []const []const u8) ![]const u8 {
     const result = try std.process.run(arena, std.testing.io, .{ .argv = argv });
     if (!result.term.success()) {
@@ -89,7 +140,8 @@ fn systemOptions(arena: std.mem.Allocator) !crucible.Options {
     return .{ .directories = directories.items, .predefines = macros };
 }
 
-test "SSE2 intrinsics from the system headers behave as with the system compiler" {
+// NOTE: compiles and runs the program, and expects the output the system compiler's build gives.
+fn behavesAsSystem(program: []const u8) !void {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -97,10 +149,11 @@ test "SSE2 intrinsics from the system headers behave as with the system compiler
     const arena = arena_state.allocator();
     const root = try std.fs.path.join(arena, &.{ ".zig-cache/tmp", tmp.sub_path[0..] });
 
-    const source = try std.fs.path.join(arena, &.{ root, "intrinsics.c" });
+    const source = try std.fs.path.join(arena, &.{ root, "program.c" });
     const reference = try std.fs.path.join(arena, &.{ root, "reference" });
     try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = source, .data = program });
-    _ = try run(arena, &.{ "cc", "-w", source, "-o", reference });
+    // NOTE: unoptimized, gcc keeps locals below the stack pointer, where a template that pushes overwrites them.
+    _ = try run(arena, &.{ "cc", "-w", "-O2", source, "-o", reference });
     const expected = try run(arena, &.{reference});
 
     const system = try systemOptions(arena);
@@ -110,7 +163,7 @@ test "SSE2 intrinsics from the system headers behave as with the system compiler
                 gpa,
                 arena,
                 std.testing.io,
-                "intrinsics.c",
+                "program.c",
                 program,
                 system,
                 .{ .optimization = level, .pic = pic },
@@ -122,11 +175,20 @@ test "SSE2 intrinsics from the system headers behave as with the system compiler
                     return error.TestUnexpectedResult;
                 },
             };
-            const object_path = try std.fmt.allocPrint(arena, "{s}/intrinsics{d}{any}.o", .{ root, level, pic });
-            const binary = try std.fmt.allocPrint(arena, "{s}/intrinsics{d}{any}", .{ root, level, pic });
+            const object_path = try std.fmt.allocPrint(arena, "{s}/program{d}{any}.o", .{ root, level, pic });
+            const binary = try std.fmt.allocPrint(arena, "{s}/program{d}{any}", .{ root, level, pic });
             try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = object_path, .data = object });
             _ = try run(arena, &.{ "cc", object_path, "-o", binary });
             try std.testing.expectEqualStrings(expected, try run(arena, &.{binary}));
         }
     }
+}
+
+test "SSE2 intrinsics from the system headers behave as with the system compiler" {
+    try behavesAsSystem(intrinsics);
+}
+
+test "GNU inline assembly behaves as with the system compiler" {
+    if (builtin.cpu.arch != .x86_64) return error.SkipZigTest;
+    try behavesAsSystem(assembly);
 }

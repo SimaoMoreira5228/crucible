@@ -7,6 +7,7 @@ const expression = @import("expression.zig");
 const control = @import("control.zig");
 const scope_exit = @import("scope_exit.zig");
 const local = @import("local.zig");
+const inline_asm = @import("inline_asm.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -40,7 +41,7 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
         .declaration => try local.declaration(ctx, node),
         .static_assert => try constant.staticAssert(ctx, node),
         .empty_statement => {},
-        .assembly => try assembly(ctx, node),
+        .assembly => try inline_asm.statement(ctx, node),
         .expression_statement => _ = try expression.rvalue(ctx, (try ctx.children(node))[0]),
         .@"return" => try returnStatement(ctx, node),
         .@"if" => try ifStatement(ctx, node),
@@ -136,45 +137,6 @@ pub fn blockValue(ctx: *Context, node: u32) Error!context.Value {
     function.exits.shrinkRetainingCapacity(depth);
     try ctx.leaveScope(scope);
     return result;
-}
-
-// TODO: inline assembly. Only a template that emits no instruction is accepted, which leaves every operand as
-// it was, apart from the outputs tied to an input, and orders memory accesses if it says it touches memory.
-fn assembly(ctx: *Context, node: u32) Error!void {
-    var index = ctx.tree.nodes.items(.token)[node] + 1;
-    while (index < ctx.tokens.len and !ctx.tokens[index].is(.l_paren)) index += 1;
-    index += 1;
-    while (index < ctx.tokens.len and ctx.tokens[index].kind == .string) : (index += 1) {
-        const text = ctx.tokens[index].text;
-        const body = text[1 .. text.len - 1];
-        if (body.len != 0 and !std.mem.eql(u8, body, "nop") and !std.mem.startsWith(u8, body, ".p2align")) {
-            return ctx.fail(node, "inline assembly is not supported yet");
-        }
-    }
-    var clobbers_memory = false;
-    while (index < ctx.tokens.len and !ctx.tokens[index].is(.semicolon)) : (index += 1) {
-        const token = ctx.tokens[index];
-        if (token.kind == .string and std.mem.eql(u8, token.text, "\"memory\"")) clobbers_memory = true;
-    }
-
-    var outputs: std.ArrayList(u32) = .empty;
-    for (try ctx.children(node)) |operand| {
-        if (ctx.tag(operand) == .asm_output) {
-            try outputs.append(ctx.arena, operand);
-            continue;
-        }
-        const value = (try ctx.children(operand))[0];
-        const constraint = ctx.token(operand).text;
-        const tied = std.fmt.parseInt(usize, constraint[1 .. constraint.len - 1], 10) catch {
-            _ = try expression.rvalue(ctx, value);
-            continue;
-        };
-        if (tied >= outputs.items.len) return ctx.fail(operand, "no such operand");
-        const source = try expression.rvalue(ctx, value);
-        const target = try expression.lvalue(ctx, (try ctx.children(outputs.items[tied]))[0]);
-        _ = try expression.write(ctx, operand, target, source);
-    }
-    if (clobbers_memory) _ = try ctx.check(node, c.ig_fence(ctx.function.?.builder, c.IG_ORDERING_SEQ_CST));
 }
 
 fn labelBlock(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id) Error!*c.ig_block {
