@@ -374,7 +374,8 @@ pub fn declare(
         return ctx.fail(node, "constructor and destructor apply only to functions");
     }
     const previous = ctx.symbols.get(id);
-    const visibility = note.visibility orelse if (previous) |found| found.visibility else null;
+    const inherited = if (previous) |found| found.visibility else null;
+    const visibility = note.visibility orelse inherited orelse ctx.pragmaVisibility(node);
     const section = note.section orelse if (previous) |found| found.section else null;
     if (section != null and specified.thread_local) {
         return ctx.fail(node, "section on a thread local variable is not supported yet");

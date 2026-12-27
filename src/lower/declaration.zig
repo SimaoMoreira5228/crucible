@@ -295,7 +295,8 @@ pub fn declareFunction(ctx: *Context, node: u32, id: Id, kind: types.Id, note: a
     {
         return ctx.fail(node, "conflicting GC strategies for a function declared before");
     }
-    const visibility = note.visibility orelse if (previous) |found| found.visibility else null;
+    const inherited = if (previous) |found| found.visibility else null;
+    const visibility = note.visibility orelse inherited orelse ctx.pragmaVisibility(node);
     const section = note.section orelse if (previous) |found| found.section else null;
     const constructor = note.constructor orelse if (previous) |found| found.constructor else null;
     const destructor = note.destructor orelse if (previous) |found| found.destructor else null;

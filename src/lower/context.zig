@@ -189,6 +189,7 @@ pub const Context = struct {
     // NOTE: what was declared `weak`, with where, until a definition takes it off.
     weak: std.AutoArrayHashMapUnmanaged(Id, u32) = .empty,
     packing: []const @import("../pp/pack.zig").Change = &.{},
+    visibility_changes: []const @import("../pp/linkage.zig").Change = &.{},
     // NOTE: the frontend-defined calling conventions declared by `#pragma ingot callconv`.
     conventions: []const conventions_mod.Definition = &.{},
     gc_strategies: []const gc_mod.Strategy = &.{},
@@ -279,6 +280,16 @@ pub const Context = struct {
             alignment = change.alignment;
         }
         return alignment;
+    }
+
+    pub fn pragmaVisibility(self: *const Context, node: u32) ?ast.Visibility {
+        const position = self.tree.nodes.items(.token)[node];
+        var visibility: ?ast.Visibility = null;
+        for (self.visibility_changes) |change| {
+            if (change.position > position) break;
+            visibility = change.visibility;
+        }
+        return visibility;
     }
 
     // NOTE: what is built from here on is reported as coming from where `node` is written.

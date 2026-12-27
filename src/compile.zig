@@ -1,5 +1,6 @@
 const std = @import("std");
 const pack = @import("pp/pack.zig");
+const linkage_mod = @import("pp/linkage.zig");
 const print = @import("pp/print.zig");
 const support = @import("support.zig");
 const c = @import("ingot");
@@ -350,6 +351,11 @@ fn prepare(
         const name = if (bad.file < pp.file_names.items.len) pp.file_names.items[bad.file] else "";
         return .{ .failed = try makeDiagnostic(arena, name, bad.line, "unsupported #pragma pack") };
     }
+    var linkage: linkage_mod.Linkage = .{};
+    if (try linkage_mod.collect(frontend, &pp, &linkage)) |bad| {
+        const name = if (bad.file < pp.file_names.items.len) pp.file_names.items[bad.file] else "";
+        return .{ .failed = try makeDiagnostic(arena, name, bad.line, "unsupported #pragma weak or visibility") };
+    }
     var conventions: std.ArrayList(conventions_mod.Definition) = .empty;
     if (try conventions_mod.parsePragmas(frontend, pp.pragmas.items, &conventions)) |bad| {
         const name = if (bad.file < pp.file_names.items.len) pp.file_names.items[bad.file] else "";
@@ -418,6 +424,7 @@ fn prepare(
         .tree = &tree,
         .tokens = tokens.items,
         .packing = packing.items,
+        .visibility_changes = linkage.visibility.items,
         .conventions = conventions.items,
         .gc_strategies = gc_strategies.items,
         .names = &pp.identifiers,
@@ -425,6 +432,7 @@ fn prepare(
         .module = ig_module,
         .types = try types.Table.init(frontend),
     };
+    for (linkage.weak.items) |name| try lowering.weak.put(frontend, name.id, tree.root());
     const has_secret = treeHasSecret(&tree);
     // NOTE: what is checked after lowering needs to say where it found a problem.
     const needs_locations = has_secret or

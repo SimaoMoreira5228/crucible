@@ -304,6 +304,40 @@ test "a function declared only inline makes no symbol" {
     try std.testing.expect(std.mem.indexOf(u8, result.object, "@unused") == null);
 }
 
+test "linkage pragmas reach the symbols they name" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+
+    const source =
+        \\#pragma weak late
+        \\#pragma GCC visibility push(hidden)
+        \\int inside(void) { return 1; }
+        \\#pragma GCC visibility pop
+        \\int outside(void) { return 2; }
+        \\int late(void) { return 3; }
+    ;
+    const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", source, .{}, .{ .emit = .ir });
+    try std.testing.expect(result == .object);
+
+    var lines = std.mem.splitScalar(u8, result.object, '\n');
+    var checked: u32 = 0;
+    while (lines.next()) |line| {
+        if (std.mem.indexOf(u8, line, "@inside") != null) {
+            try std.testing.expect(std.mem.indexOf(u8, line, "hidden") != null);
+            checked += 1;
+        } else if (std.mem.indexOf(u8, line, "@outside") != null) {
+            try std.testing.expect(std.mem.indexOf(u8, line, "hidden") == null);
+            checked += 1;
+        } else if (std.mem.indexOf(u8, line, "@late") != null) {
+            try std.testing.expect(std.mem.indexOf(u8, line, "weak") != null);
+            checked += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(u32, 3), checked);
+
+    try fails("#pragma weak a = b\nint b(void) { return 0; }", "unsupported #pragma weak");
+}
+
 test "forward gotos restore exited variable length array scopes" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
