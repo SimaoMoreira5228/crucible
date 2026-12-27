@@ -235,7 +235,7 @@ fn ifStatement(ctx: *Context, node: u32) Error!void {
     const then = try control.newBlock(ctx, node);
     const done = try control.newBlock(ctx, node);
     const otherwise = if (parts.len > 2) try control.newBlock(ctx, node) else done;
-    try control.branch(ctx, node, try expression.condition(ctx, parts[0]), then, otherwise);
+    try control.branchOn(ctx, node, parts[0], then, otherwise);
 
     control.at(ctx, then);
     try statement(ctx, parts[1]);
@@ -285,7 +285,7 @@ fn loop(ctx: *Context, node: u32) Error!void {
     control.at(ctx, header);
     if (test_node) |found| {
         ctx.locate(found);
-        try control.branch(ctx, node, try expression.condition(ctx, found), inside, exit);
+        try control.branchOn(ctx, node, found, inside, exit);
     } else {
         try control.jump(ctx, node, inside);
     }

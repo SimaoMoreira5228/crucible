@@ -126,6 +126,7 @@ pub fn build(b: *std.Build) void {
         "tests/vector_test.zig",
         "tests/intrinsics_test.zig",
         "tests/indeterminate_test.zig",
+        "tests/condition_test.zig",
         "tests/project_test.zig",
     }) |path| {
         const test_mod = b.createModule(.{

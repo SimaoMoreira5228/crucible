@@ -37,7 +37,34 @@ pub fn integer(ctx: *Context, node: u32, kind: types.Id, value: i64) Error!Value
 }
 
 pub fn condition(ctx: *Context, node: u32) Error!*c.ig_value {
+    // NOTE: a condition that C can evaluate is emitted as its result, so that the dead arm is dropped.
+    if (!hasSideEffects(ctx, node)) {
+        if (constant.evaluate(ctx, node)) |known| {
+            const bit = c.ig_type_int(ctx.context, 1);
+            return ctx.check(node, c.ig_const_int(builder(ctx), bit, @intFromBool(known.value != 0)));
+        } else |err| switch (err) {
+            error.CompileFailed => {},
+            else => return err,
+        }
+    }
     return truth(ctx, node, try rvalue(ctx, node));
+}
+
+// NOTE: evaluating a type name emits the lengths of its variable arrays, which must happen only once.
+fn hasSideEffects(ctx: *Context, node: u32) bool {
+    const size = ctx.tree.nodes.items(.size)[node];
+    var index = node + 1 - size;
+    while (index <= node) : (index += 1) {
+        switch (ctx.tag(index)) {
+            .assign, .postfix, .call, .statement_expression => return true,
+            .unary => {
+                const text = ctx.token(index).text;
+                if (std.mem.eql(u8, text, "++") or std.mem.eql(u8, text, "--")) return true;
+            },
+            else => {},
+        }
+    }
+    return false;
 }
 
 pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {

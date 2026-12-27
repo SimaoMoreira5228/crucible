@@ -1,3 +1,4 @@
+const std = @import("std");
 const c = @import("ingot");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
@@ -42,6 +43,27 @@ pub fn branch(ctx: *Context, node: u32, bit: *c.ig_value, then: *c.ig_block, oth
     function.terminated = true;
 }
 
+// NOTE: branches on the expression at `test_node`. `&&`, `||` and `!` become jumps of their own, so
+// that an operand that is constant leaves the code behind it unreachable.
+pub fn branchOn(ctx: *Context, node: u32, test_node: u32, then: *c.ig_block, otherwise: *c.ig_block) Error!void {
+    const text = ctx.token(test_node).text;
+    switch (ctx.tag(test_node)) {
+        .binary => if (std.mem.eql(u8, text, "&&") or std.mem.eql(u8, text, "||")) {
+            const parts = try ctx.children(test_node);
+            const rest = try newBlock(ctx, node);
+            const is_and = text[0] == '&';
+            try branchOn(ctx, node, parts[0], if (is_and) rest else then, if (is_and) otherwise else rest);
+            at(ctx, rest);
+            return branchOn(ctx, node, parts[1], then, otherwise);
+        },
+        .unary => if (std.mem.eql(u8, text, "!")) {
+            return branchOn(ctx, node, (try ctx.children(test_node))[0], otherwise, then);
+        },
+        else => {},
+    }
+    try branch(ctx, node, try expression.condition(ctx, test_node), then, otherwise);
+}
+
 pub fn at(ctx: *Context, block: *c.ig_block) void {
     const function = ctx.function.?;
     c.ig_builder_at(function.builder, block);
@@ -60,8 +82,7 @@ pub fn shortCircuit(ctx: *Context, node: u32, parts: []const u32) Error!Value {
 
     const rest = try newBlock(ctx, node);
     const done = try newBlock(ctx, node);
-    const left = try expression.condition(ctx, parts[0]);
-    try branch(ctx, node, left, if (is_and) rest else done, if (is_and) done else rest);
+    try branchOn(ctx, node, parts[0], if (is_and) rest else done, if (is_and) done else rest);
 
     at(ctx, rest);
     const right = try expression.condition(ctx, parts[1]);
@@ -95,7 +116,7 @@ pub fn select(ctx: *Context, node: u32, parts: []const u32) Error!Value {
     const then = try newBlock(ctx, node);
     const otherwise = try newBlock(ctx, node);
     const done = try newBlock(ctx, node);
-    try branch(ctx, node, try expression.condition(ctx, parts[0]), then, otherwise);
+    try branchOn(ctx, node, parts[0], then, otherwise);
 
     at(ctx, then);
     const first = try expression.rvalue(ctx, parts[1]);
