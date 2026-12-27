@@ -360,7 +360,9 @@ pub fn declare(
 ) Error!void {
     var kind = declared;
     if (initial) |found| kind = try completeArray(ctx, found, kind);
-    const note = try ctx.note(node);
+    var note = try ctx.note(node);
+    // NOTE: INGOT has no common symbols; a weak definition links the same while every one has the same size.
+    if (note.common and initial == null and !specified.external) note.weak = true;
     if (specified.constant and ctx.types.isInteger(kind) and note.section == null) {
         if (initial) |found| return constantObject(ctx, id, kind, found);
     }

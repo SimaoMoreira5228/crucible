@@ -198,6 +198,17 @@ const inline_linkage =
     \\
 ;
 
+const common_variables =
+    \\int printf(const char *format, ...);
+    \\int shared __attribute__((common));
+    \\int main(void) {
+    \\    shared += 3;
+    \\    printf("%d\n", shared);
+    \\    return 0;
+    \\}
+    \\
+;
+
 test "checked overflow builtins behave as with the system compiler" {
     try behavesAsSystem(overflow);
 }
@@ -216,4 +227,8 @@ test "floating point classification and parenthesized names behave as with the s
 
 test "inline definitions make symbols as with the system compiler" {
     try behavesAsSystem(inline_linkage);
+}
+
+test "common variables behave as with the system compiler" {
+    try behavesAsSystem(common_variables);
 }

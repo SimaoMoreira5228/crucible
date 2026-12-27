@@ -83,6 +83,7 @@ fn putNote(list: *std.ArrayList(u8), gpa: std.mem.Allocator, saved: NoteSig) !vo
     if (saved.note.tail) flags |= 16;
     if (saved.note.preserve_none) flags |= 32;
     if (saved.note.preserve_most) flags |= 64;
+    if (saved.note.common) flags |= 128;
     try putU8(list, gpa, flags);
     var flags2: u8 = 0;
     if (saved.note.constructor != null) flags2 |= 1;
@@ -275,7 +276,7 @@ fn readNotes(reader: *Reader, arena: std.mem.Allocator) ![]const NoteSig {
     for (result) |*saved| {
         const node = try reader.readU32();
         const flags = try reader.byte();
-        if (flags & 0x80 != 0 or flags & 96 == 96) return error.CorruptStore;
+        if (flags & 96 == 96) return error.CorruptStore;
         const flags2 = try reader.byte();
         const visibility_code = (flags2 >> 2) & 3;
         var note = ast.Note{
@@ -286,6 +287,7 @@ fn readNotes(reader: *Reader, arena: std.mem.Allocator) ![]const NoteSig {
             .bounds = try reader.readU32(),
             .unsupported = flags & 2 != 0,
             .weak = flags & 4 != 0,
+            .common = flags & 128 != 0,
             .gnu_inline = flags2 & 0x10 != 0,
             .always_inline = flags2 & 0x20 != 0,
             .no_inline = flags2 & 0x40 != 0,

@@ -111,6 +111,7 @@ pub const Note = struct {
     symbol: ?u32 = null,
     unsupported: bool = false,
     weak: bool = false,
+    common: bool = false,
     gnu_inline: bool = false,
     always_inline: bool = false,
     no_inline: bool = false,
@@ -145,6 +146,7 @@ pub const Note = struct {
         if (other.symbol != null) self.symbol = other.symbol;
         self.unsupported = self.unsupported or other.unsupported;
         self.weak = self.weak or other.weak;
+        self.common = self.common or other.common;
         self.gnu_inline = self.gnu_inline or other.gnu_inline;
         self.always_inline = self.always_inline or other.always_inline;
         self.no_inline = self.no_inline or other.no_inline;

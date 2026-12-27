@@ -151,6 +151,8 @@ fn gnuAttributes(self: *Parser, from: u32) Error!void {
             note.transparent = true;
         } else if (std.mem.eql(u8, name, "weak")) {
             note.weak = true;
+        } else if (std.mem.eql(u8, name, "common")) {
+            note.common = true;
         } else if (std.mem.eql(u8, name, "gnu_inline")) {
             note.gnu_inline = true;
         } else if (std.mem.eql(u8, name, "always_inline")) {

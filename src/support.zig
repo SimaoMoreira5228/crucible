@@ -1,10 +1,10 @@
 // NOTE: what `__has_attribute` and `__has_builtin` answer yes to. Hints that are safe to ignore count, since a
 // program that asks only wants to know whether writing them is an error.
 pub const attributes = [_][]const u8{
-    "packed",        "aligned",     "mode",         "weak",      "unused", "used",       "noinline",
-    "always_inline", "noreturn",    "format",       "pure",      "const",  "nonnull",    "nothrow",
-    "malloc",        "cold",        "hot",          "nodiscard", "leaf",   "deprecated", "warn_unused_result",
-    "visibility",    "fallthrough", "maybe_unused",
+    "packed",        "aligned",  "mode",      "weak", "common",     "unused",             "used",       "noinline",
+    "always_inline", "noreturn", "format",    "pure", "const",      "nonnull",            "nothrow",    "malloc",
+    "cold",          "hot",      "nodiscard", "leaf", "deprecated", "warn_unused_result", "visibility", "fallthrough",
+    "maybe_unused",
 };
 
 pub const builtins = [_][]const u8{
