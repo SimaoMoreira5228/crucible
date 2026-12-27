@@ -410,7 +410,10 @@ fn prepare(
         .types = try types.Table.init(frontend),
     };
     const has_secret = treeHasSecret(&tree);
-    if (settings.debug or has_secret) {
+    // NOTE: what is checked after lowering needs to say where it found a problem.
+    const needs_locations = has_secret or
+        std.mem.indexOfScalar(ast.Tag, tree.nodes.items(.tag), .assembly) != null;
+    if (settings.debug or needs_locations) {
         lowering.debug_files = try addFiles(frontend, lowering.module, path, pp.file_names.items);
     }
     try defineVaList(&lowering);
@@ -499,6 +502,7 @@ fn compilePass(
             options.opt_level = settings.optimization;
             options.pic = @intFromBool(settings.pic);
             options.debug_info = @intFromBool(settings.debug);
+            if (try asmDiagnostic(arena, path, unit.module, target)) |diagnostic| return .{ .failed = diagnostic };
             try checkpoint(settings);
             const generated = c.ig_compile_object_mem(unit.module, target, &options, &data, &size);
             if (generated != c.IG_OK) {
@@ -555,6 +559,7 @@ pub fn compileJit(
             const target = c.ig_target_host(unit.context) orelse return .{ .failed = .{
                 .message = "unsupported host",
             } };
+            if (try asmDiagnostic(arena, path, unit.module, target)) |diagnostic| return .{ .failed = diagnostic };
             try checkpoint(settings);
             const jit = c.ig_jit_new(unit.context, target) orelse return error.OutOfMemory;
             var added = false;
@@ -650,6 +655,21 @@ fn internalDiagnostic(arena: std.mem.Allocator, what: []const u8, status: c.ig_s
     const reason = std.mem.span(c.ig_status_string(status));
     const message = try std.fmt.allocPrint(arena, "internal error: {s}: {s}", .{ what, reason });
     return .{ .message = message };
+}
+
+// NOTE: names the inline assembly the backend cannot take, which compiling would report without saying which.
+fn asmDiagnostic(arena: std.mem.Allocator, path: []const u8, unit: ?*c.ig_module, target: ?*c.ig_target) !?Diagnostic {
+    var problem = std.mem.zeroes(c.ig_asm_problem);
+    const status = c.ig_module_check_asm(unit, target, &problem);
+    if (status == c.IG_OK) return null;
+    if (status != c.IG_ERROR_UNSUPPORTED) return try internalDiagnostic(arena, "inline assembly check failed", status);
+
+    const file: []const u8 = if (problem.file != null and problem.file_len > 0)
+        problem.file[0..problem.file_len]
+    else
+        path;
+    const message = try arena.dupe(u8, std.mem.sliceTo(&problem.message, 0));
+    return try makeDiagnostic(arena, file, problem.line, message);
 }
 
 // NOTE: the x86-64 `va_list`, an array of one record so that it is passed by address.

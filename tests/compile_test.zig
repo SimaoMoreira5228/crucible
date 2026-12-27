@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const crucible = @import("crucible");
 
 const gpa = std.testing.allocator;
@@ -422,6 +423,24 @@ test "what git needs is accepted" {
     try compiles("struct s { void (*a)(void); void (*b)(void); }; void x(void); struct s v = { .b = x, .a = x }; struct s w[] = { [0].a = x, [0] = { x, 0 } };");
     try compiles("int f(int x, int y) { __asm__(\"\" : \"+r\"(x), \"+r\"(y)); __asm__ __volatile__(\"\" : \"=r\"(x) : \"0\"(y) : \"memory\"); return x; }");
     try compiles("void g(void *); void f(unsigned n) { g(__builtin_alloca(n)); g(__builtin_alloca(16)); }");
+}
+
+test "inline assembly the backend cannot take is named where it is written" {
+    if (builtin.cpu.arch != .x86_64) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const cases = [_]struct { source: []const u8, message: []const u8 }{
+        .{ .source = "int f(int x) {\n__asm__(\"imul %0, %0\" : \"+r\"(x));\nreturn x; }", .message = "instruction \"imul %0, %0\"" },
+        .{ .source = "int f(int x) {\n__asm__(\"nop\" : \"+m\"(x));\nreturn x; }", .message = "constraint \"=m\"" },
+        .{ .source = "void f(void) {\n__asm__(\"nop\" ::: \"xmm0\"); }", .message = "clobber \"xmm0\"" },
+        .{ .source = "void f(double d) {\n__asm__(\"nop\" :: \"x\"(d)); }", .message = "integers or pointers" },
+    };
+    for (cases) |case| {
+        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", case.source, .{}, .{});
+        try std.testing.expect(result == .failed);
+        try std.testing.expectEqual(@as(u32, 2), result.failed.line);
+        try std.testing.expect(std.mem.indexOf(u8, result.failed.message, case.message) != null);
+    }
 }
 
 test "what is not supported yet is reported, not compiled" {
