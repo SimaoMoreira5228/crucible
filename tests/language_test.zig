@@ -185,6 +185,19 @@ fn behavesAsSystem(program: []const u8) !void {
     }
 }
 
+const inline_linkage =
+    \\int printf(const char *format, ...);
+    \\inline int exported_later(int x) { return x + 2; }
+    \\extern inline int exported_later(int x);
+    \\int exported_first(int x);
+    \\inline int exported_first(int x) { return x + 3; }
+    \\int main(void) {
+    \\    printf("%d %d\n", exported_later(1), exported_first(1));
+    \\    return 0;
+    \\}
+    \\
+;
+
 test "checked overflow builtins behave as with the system compiler" {
     try behavesAsSystem(overflow);
 }
@@ -199,4 +212,8 @@ test "universal character names behave as with the system compiler" {
 
 test "floating point classification and parenthesized names behave as with the system compiler" {
     try behavesAsSystem(classification);
+}
+
+test "inline definitions make symbols as with the system compiler" {
+    try behavesAsSystem(inline_linkage);
 }

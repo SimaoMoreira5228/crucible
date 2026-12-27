@@ -34,7 +34,7 @@ pub fn translationUnit(ctx: *Context) Error!void {
         }
     }
 
-    // NOTE: a static inline function is compiled only when something uses it.
+    // NOTE: a static or plain inline function is compiled only when something needs it.
     var progress = true;
     while (progress) {
         progress = false;
@@ -46,7 +46,8 @@ pub fn translationUnit(ctx: *Context) Error!void {
                 symbol.storage == .function and symbol_alias.isTarget(ctx, symbol.storage.function)
             else
                 false;
-            if (!ctx.referenced.contains(id) and !aliased) continue;
+            const exported = try isPlainInline(ctx, node.*) and ctx.external_definitions.contains(id);
+            if (!ctx.referenced.contains(id) and !aliased and !exported) continue;
             try definition(ctx, node.*);
             node.* = std.math.maxInt(u32);
             progress = true;
@@ -112,7 +113,7 @@ fn validationKey(ctx: *Context, node: u32, pack: *?u64) ?capsule.ValidationKey {
     const flags: u8 = @intFromBool(ctx.check_overflow) |
         (@as(u8, @intFromBool(ctx.check_bounds)) << 1) |
         (@as(u8, @intFromBool(ctx.check_null)) << 2) |
-        (@as(u8, @intFromBool(ctx.implicit_functions)) << 3);
+        (@as(u8, @intFromBool(ctx.c89)) << 3);
     return .{ .prefix = prefix, .pack = pack.*.?, .flags = flags };
 }
 
@@ -128,33 +129,46 @@ fn packHash(packing: []const @import("../pp/pack.zig").Change) u64 {
     return snapshot.final();
 }
 
+const Specifiers = struct {
+    static: bool = false,
+    external: bool = false,
+    inlined: bool = false,
+};
+
+fn specifiersOf(ctx: *Context, node: u32) Error!Specifiers {
+    var found: Specifiers = .{};
+    for (try ctx.children(node)) |part| {
+        if (ctx.tag(part) != .specifier) continue;
+        const text = ctx.token(part).text;
+        if (std.mem.eql(u8, text, "static")) found.static = true;
+        if (std.mem.eql(u8, text, "extern")) found.external = true;
+        if (std.mem.indexOf(u8, text, "inline") != null) found.inlined = true;
+    }
+    return found;
+}
+
 // NOTE: `extern inline` under GNU rules never makes a symbol, and when it also has to be inlined the
 // body here is the one that runs, so it is compiled like a `static inline` function.
 fn isInlineOnly(ctx: *Context, node: u32) Error!bool {
     const note = try ctx.note(node);
     if (!note.gnu_inline or !note.always_inline) return false;
-    var external = false;
-    var inlined = false;
-    for (try ctx.children(node)) |part| {
-        if (ctx.tag(part) != .specifier) continue;
-        const text = ctx.token(part).text;
-        if (std.mem.eql(u8, text, "extern")) external = true;
-        if (std.mem.indexOf(u8, text, "inline") != null) inlined = true;
-    }
-    return external and inlined;
+    const found = try specifiersOf(ctx, node);
+    return found.external and found.inlined;
+}
+
+// NOTE: since C99, `inline` without `extern` or `static` makes no symbol unless another declaration asks for one.
+fn isPlainInline(ctx: *Context, node: u32) Error!bool {
+    if (ctx.c89) return false;
+    if ((try ctx.note(node)).gnu_inline) return false;
+    const found = try specifiersOf(ctx, node);
+    return found.inlined and !found.static and !found.external;
 }
 
 fn isOptional(ctx: *Context, node: u32) Error!bool {
     if (try isInlineOnly(ctx, node)) return true;
-    var static = false;
-    var inlined = false;
-    for (try ctx.children(node)) |part| {
-        if (ctx.tag(part) != .specifier) continue;
-        const text = ctx.token(part).text;
-        if (std.mem.eql(u8, text, "static")) static = true;
-        if (std.mem.indexOf(u8, text, "inline") != null) inlined = true;
-    }
-    return static and inlined;
+    if (try isPlainInline(ctx, node)) return true;
+    const found = try specifiersOf(ctx, node);
+    return found.static and found.inlined;
 }
 
 fn definedName(ctx: *Context, node: u32) Error!Id {
@@ -175,6 +189,7 @@ fn fileDeclaration(ctx: *Context, node: u32) Error!void {
     const parts = try ctx.children(node);
     const alone = parts.len > 0 and ctx.tag(parts[parts.len - 1]) != .init_declarator;
     const specified = try declarations.scopedSpecifiers(ctx, parts, 0, alone);
+    const written = try specifiersOf(ctx, node);
     for (parts[specified.count..]) |item| {
         if (ctx.tag(item) != .init_declarator) return ctx.fail(item, "unsupported declaration");
         const note = try ctx.note(item);
@@ -202,6 +217,7 @@ fn fileDeclaration(ctx: *Context, node: u32) Error!void {
             try symbol_alias.declare(ctx, item, id, target, specified.static, note);
         } else if (ctx.types.get(declared.type).kind == .function) {
             try declarations.declareFunction(ctx, item, id, declared.type, note);
+            if (!written.inlined or written.external) try ctx.external_definitions.put(ctx.arena, id, {});
         } else {
             try global.declare(ctx, item, id, declared.type, specified, if (inner.len > 1) inner[1] else null);
         }
@@ -330,7 +346,8 @@ fn definition(ctx: *Context, node: u32) Error!void {
             parameters.len,
             result,
         ));
-    const local = specified.static or try isInlineOnly(ctx, node);
+    const unexported = try isPlainInline(ctx, node) and !ctx.external_definitions.contains(header.id);
+    const local = specified.static or unexported or try isInlineOnly(ctx, node);
     if (local) try ctx.succeed(node, c.ig_func_set_linkage(emitted, c.IG_LINKAGE_LOCAL));
     const visibility = declared_symbol.visibility orelse ctx.default_visibility;
     try declarations.applyFunctionVisibility(ctx, node, emitted, visibility, local);

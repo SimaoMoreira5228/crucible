@@ -199,7 +199,7 @@ pub const Arguments = struct {
         return true;
     }
 
-    pub fn implicitFunctions(self: *const Arguments) bool {
+    pub fn c89(self: *const Arguments) bool {
         const standard = self.standard orelse return false;
         const early = [_][]const u8{
             "-std=c89",

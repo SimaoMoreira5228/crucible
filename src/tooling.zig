@@ -79,7 +79,7 @@ fn scalarSettings(settings: Settings) Settings {
         .check_overflow = settings.check_overflow,
         .check_bounds = settings.check_bounds,
         .check_null = settings.check_null,
-        .implicit_functions = settings.implicit_functions,
+        .c89 = settings.c89,
     };
 }
 
@@ -127,7 +127,7 @@ pub fn snapshotDigest(
         @intFromBool(settings.check_overflow),
         @intFromBool(settings.check_bounds),
         @intFromBool(settings.check_null),
-        @intFromBool(settings.implicit_functions),
+        @intFromBool(settings.c89),
     });
     var digest: [32]u8 = undefined;
     hasher.final(&digest);

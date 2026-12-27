@@ -190,7 +190,7 @@ fn parseCommand(
         .check_overflow = parsed.check_overflow,
         .check_bounds = parsed.check_bounds,
         .check_null = parsed.check_null,
-        .implicit_functions = parsed.implicitFunctions(),
+        .c89 = parsed.c89(),
         .visibility = parsed.visibility,
         .warnings_are_errors = parsed.warnings_are_errors,
         .semantic_cache = caches.semantic,

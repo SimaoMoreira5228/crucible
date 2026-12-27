@@ -170,7 +170,9 @@ pub const Context = struct {
     check_overflow: bool = false,
     check_bounds: bool = false,
     check_null: bool = false,
-    implicit_functions: bool = false,
+    c89: bool = false,
+    // NOTE: functions whose `inline` definition, wherever it is, has to make a symbol.
+    external_definitions: std.AutoHashMapUnmanaged(Id, void) = .empty,
     default_visibility: ast.Visibility = .default,
     cancel: ?cancel_mod.Cancellation = null,
     tail_call: bool = false,

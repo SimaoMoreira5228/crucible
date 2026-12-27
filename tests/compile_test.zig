@@ -264,7 +264,7 @@ test "old style C, gcc builtins and odd widths are accepted" {
         "test.c",
         "int add(a, b) char a; float b; { return a + b; } main() { return add(1, 2) + later(3); } later(int x) { abs(x); return x; }",
         .{},
-        .{ .implicit_functions = true },
+        .{ .c89 = true },
     );
     try std.testing.expect(early == .object);
     try fails("int f(void) { return later(3); }", "implicit declaration of function 'later'");
@@ -285,6 +285,23 @@ test "variable length arrays are sized where they are declared" {
     try compiles("int f(int n) { int a[n], g[n][n + 1]; typedef int row[n]; row r; g[0][0] = a[0] = r[0] = 1; return sizeof a + sizeof g[0] + sizeof(int[n * 2]) + (&g[1] - g); }");
     try compiles("int f(int n) { int s = 0; while (n--) { char b[n + 1]; b[n] = 1; if (n == 3) continue; if (n == 1) break; s += b[n]; } switch (s) { case 0: { int q[s + 1]; q[0] = 1; s = q[0]; break; } } return s; }");
     try compiles("void g(int n, int a[n]); void f(int n) { int a[n]; g(n, a); }");
+}
+
+test "a function declared only inline makes no symbol" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+
+    const result = try crucible.compile(
+        gpa,
+        arena.allocator(),
+        std.testing.io,
+        "test.c",
+        "inline int unused(int x) { return x; }",
+        .{},
+        .{ .emit = .ir },
+    );
+    try std.testing.expect(result == .object);
+    try std.testing.expect(std.mem.indexOf(u8, result.object, "@unused") == null);
 }
 
 test "forward gotos restore exited variable length array scopes" {
