@@ -287,3 +287,15 @@ test "size levels, warning promotion and default visibility" {
     try std.testing.expect(arguments.warnings_are_errors);
     try std.testing.expectEqual(.hidden, arguments.visibility);
 }
+
+test "the last frame pointer option wins" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+
+    const parsed = try Arguments.parse(arena.allocator(), &.{ "-fomit-frame-pointer", "-fno-omit-frame-pointer", "-fno-common", "unit.c" });
+    const arguments = switch (parsed) {
+        .parsed => |value| value,
+        .failed => return error.UnexpectedParseFailure,
+    };
+    try std.testing.expect(arguments.keep_frame_pointer);
+}

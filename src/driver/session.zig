@@ -265,6 +265,7 @@ pub fn entryKey(
     hasher.update(&.{
         settings.optimization,
         @intFromBool(settings.pic),
+        @intFromBool(settings.keep_frame_pointer),
         @intFromBool(settings.debug),
         @intFromBool(settings.check_overflow),
         @intFromBool(settings.check_bounds),

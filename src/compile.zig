@@ -35,6 +35,7 @@ pub const Settings = struct {
     emit: Emit = .object,
     // NOTE: position independent code, as a shared library needs.
     pic: bool = false,
+    keep_frame_pointer: bool = false,
     // NOTE: line numbers for debuggers.
     debug: bool = false,
     check_overflow: bool = false,
@@ -516,6 +517,7 @@ fn compilePass(
             var options = std.mem.zeroes(c.ig_options);
             options.opt_level = settings.optimization;
             options.pic = @intFromBool(settings.pic);
+            options.keep_frame_pointer = @intFromBool(settings.keep_frame_pointer);
             options.debug_info = @intFromBool(settings.debug);
             if (try asmDiagnostic(arena, path, unit.module, target)) |diagnostic| return .{ .failed = diagnostic };
             try checkpoint(settings);
@@ -582,6 +584,7 @@ pub fn compileJit(
             var options = std.mem.zeroes(c.ig_options);
             options.opt_level = settings.optimization;
             options.pic = @intFromBool(settings.pic);
+            options.keep_frame_pointer = @intFromBool(settings.keep_frame_pointer);
             options.debug_info = @intFromBool(settings.debug);
             const status = c.ig_jit_add_module(jit, unit.module, &options);
             if (status != c.IG_OK) {

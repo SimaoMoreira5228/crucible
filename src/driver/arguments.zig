@@ -36,6 +36,7 @@ pub const Arguments = struct {
     standard: ?[]const u8 = null,
     dump_machine: bool = false,
     pic: bool = false,
+    keep_frame_pointer: bool = false,
     debug: bool = false,
     check_overflow: bool = false,
     check_bounds: bool = false,
@@ -106,6 +107,10 @@ pub const Arguments = struct {
             self.debug = false;
         } else if (oneOf(argument, &.{ "-fPIC", "-fpic", "-fPIE", "-fpie" })) {
             self.pic = true;
+        } else if (std.mem.eql(u8, argument, "-fno-omit-frame-pointer")) {
+            self.keep_frame_pointer = true;
+        } else if (std.mem.eql(u8, argument, "-fomit-frame-pointer")) {
+            self.keep_frame_pointer = false;
         } else if (oneOf(argument, &.{ "-shared", "-static", "-rdynamic", "-s", "-pie", "-no-pie", "-pthread" }) or
             std.mem.startsWith(u8, argument, "-Wl,"))
         {
@@ -298,7 +303,7 @@ pub const Arguments = struct {
                 }
             } else if (std.mem.startsWith(u8, argument, "-W") and !std.mem.eql(u8, argument, "-Wfatal-errors")) {
                 continue;
-            } else if (oneOf(argument, &.{ "-pipe", "-w", "-pedantic" })) {
+            } else if (oneOf(argument, &.{ "-pipe", "-w", "-pedantic", "-fno-common" })) {
                 continue;
             } else {
                 return .{ .failed = .{ .option = argument, .reason = .unsupported } };
