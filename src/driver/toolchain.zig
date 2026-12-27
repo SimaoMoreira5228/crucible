@@ -6,20 +6,17 @@ pub const Toolchain = struct {
     predefines: []const u8,
 
     pub fn detect(arena: std.mem.Allocator, io: std.Io, verbose: bool, standard: ?[]const u8) !Toolchain {
-        var macro_argv: std.ArrayList([]const u8) = .empty;
-        try macro_argv.appendSlice(arena, &.{ "cc", "-E", "-dM", "-xc", "/dev/null" });
-        if (standard) |flag| try macro_argv.append(arena, flag);
-        if (verbose) try printCommand(arena, "probing compiler macros", macro_argv.items);
-        const macros = try std.process.run(arena, io, .{ .argv = macro_argv.items });
-        if (!macros.term.success()) return error.ToolchainFailed;
-        const search_argv = &.{ "cc", "-E", "-Wp,-v", "-xc", "/dev/null" };
-        if (verbose) try printCommand(arena, "probing include paths", search_argv);
-        const search = try std.process.run(arena, io, .{ .argv = search_argv });
-        if (!search.term.success()) return error.ToolchainFailed;
+        var argv: std.ArrayList([]const u8) = .empty;
+        try argv.appendSlice(arena, &.{ "cc", "-E", "-dM", "-Wp,-v", "-xc", "/dev/null" });
+        if (standard) |flag| try argv.append(arena, flag);
+
+        if (verbose) try printCommand(arena, "probing compiler", argv.items);
+        const probe = try std.process.run(arena, io, .{ .argv = argv.items });
+        if (!probe.term.success()) return error.ToolchainFailed;
 
         var directories: std.ArrayList([]const u8) = .empty;
         if (try ownHeaders(arena, io)) |path| try directories.append(arena, path);
-        var lines = std.mem.splitScalar(u8, search.stderr, '\n');
+        var lines = std.mem.splitScalar(u8, probe.stderr, '\n');
         var listing = false;
         while (lines.next()) |line| {
             if (std.mem.startsWith(u8, line, "#include <...>")) {
@@ -30,7 +27,7 @@ pub const Toolchain = struct {
                 try directories.append(arena, std.mem.trim(u8, line, " "));
             }
         }
-        return .{ .directories = directories.items, .predefines = macros.stdout };
+        return .{ .directories = directories.items, .predefines = probe.stdout };
     }
 };
 
