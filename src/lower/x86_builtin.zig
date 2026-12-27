@@ -127,30 +127,23 @@ fn shift(ctx: *Context, node: u32, arguments: []const u32, element: types.Id, di
     return .{ .type = kind, .value = result };
 }
 
-// NOTE: the top bit of each byte, eight at a time: the multiplication brings them together in the top byte.
-fn byteMask(ctx: *Context, node: u32, argument: u32) Error!Value {
+// NOTE: the top bit of each lane, which is what comparing below zero and casting the lanes to bits gives.
+fn signBits(ctx: *Context, node: u32, value: *c.ig_value, element: types.Id, lanes: u32) Error!Value {
     const b = ctx.function.?.builder;
-    const base = try spill(ctx, node, try operand(ctx, node, argument, types.signed_char));
-    const long = try ctx.irType(node, types.unsigned_long);
-    const tops = try number(ctx, node, types.unsigned_long, @bitCast(@as(u64, 0x8080808080808080)));
-    const gather = try number(ctx, node, types.unsigned_long, 0x0002040810204081);
-    const amount = try number(ctx, node, types.unsigned_long, 56);
-
-    var halves: [2]*c.ig_value = undefined;
-    for (&halves, 0..) |*half, index| {
-        const address = try expression.offset(ctx, node, base, index * 8);
-        const word = try ctx.check(node, c.ig_load(b, long, address, 0, 0));
-        const masked = try ctx.check(node, c.ig_and(b, word, tops, 0));
-        const gathered = try ctx.check(node, c.ig_mul(b, masked, gather, 0));
-        half.* = try ctx.check(node, c.ig_lshr(b, gathered, amount, 0));
-    }
-    const eight = try number(ctx, node, types.unsigned_long, 8);
-    const high = try ctx.check(node, c.ig_shl(b, halves[1], eight, 0));
-    const both = try ctx.check(node, c.ig_or(b, halves[0], high, 0));
-    const narrow = try ctx.irType(node, types.int_type);
-    return .{ .type = types.int_type, .value = try ctx.check(node, c.ig_trunc(b, both, narrow)) };
+    const kind = try shape(ctx, node, element);
+    const zero = try ctx.check(node, c.ig_splat(b, try number(ctx, node, element, 0), try ctx.irType(node, kind)));
+    const negative = try ctx.check(node, c.ig_icmp(b, c.IG_CMP_SLT, value, zero));
+    const bits = try ctx.irType(node, if (lanes == 16) types.unsigned_short else types.unsigned_char);
+    var result = try ctx.check(node, c.ig_bitcast(b, negative, bits));
+    result = try ctx.check(node, c.ig_zext(b, result, try ctx.irType(node, types.int_type)));
+    return .{ .type = types.int_type, .value = result };
 }
 
+fn byteMask(ctx: *Context, node: u32, argument: u32) Error!Value {
+    return signBits(ctx, node, try operand(ctx, node, argument, types.signed_char), types.signed_char, 16);
+}
+
+// NOTE: the lanes of `movmskps` and `movmskpd` are floats, whose bits are compared as integers.
 fn signMask(ctx: *Context, node: u32, argument: u32, element: types.Id) Error!Value {
     const b = ctx.function.?.builder;
     const given = try expression.rvalue(ctx, argument);

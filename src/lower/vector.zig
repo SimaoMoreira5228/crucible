@@ -122,11 +122,13 @@ pub fn binary(ctx: *Context, node: u32, text: []const u8, left: Value, right: Va
             c.ig_fcmp(builder, @intCast(predicate), x, y)
         else
             c.ig_icmp(builder, @intCast(predicate), x, y));
+        if (!floating or !eql(u8, text, "!=")) {
+            return .{ .type = mask, .value = try ctx.check(node, c.ig_sext(builder, bit, try irType(ctx, node, mask))) };
+        }
         const ones = try filled(ctx, node, mask, -1);
         const zeros = try filled(ctx, node, mask, 0);
         // NOTE: a floating `!=` is true for a NaN, so it is the ordered equality with the arms swapped.
-        const swapped = floating and eql(u8, text, "!=");
-        const picked = try ctx.check(node, c.ig_select(builder, bit, if (swapped) zeros else ones, if (swapped) ones else zeros));
+        const picked = try ctx.check(node, c.ig_select(builder, bit, zeros, ones));
         bit = picked;
         return .{ .type = mask, .value = bit };
     }
