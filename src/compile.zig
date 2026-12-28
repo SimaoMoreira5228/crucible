@@ -38,7 +38,6 @@ pub const Settings = struct {
     // NOTE: position independent code, as a shared library needs.
     pic: bool = false,
     keep_frame_pointer: bool = false,
-    // NOTE: AVX2 code and its calling convention for 256-bit vectors.
     avx2: bool = false,
     // NOTE: line numbers for debuggers.
     debug: bool = false,

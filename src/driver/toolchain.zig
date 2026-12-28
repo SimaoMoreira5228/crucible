@@ -51,7 +51,6 @@ pub const avx2_predefines =
     \\
 ;
 
-// NOTE: whether to generate AVX2 code. The system compiler says which processors `-march` names have it.
 pub fn selectsAvx2(arena: std.mem.Allocator, io: std.Io, arguments: Arguments) !bool {
     var enabled = arguments.avx2 orelse false;
     if (arguments.avx2 == null) {

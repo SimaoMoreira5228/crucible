@@ -12,7 +12,6 @@ const Value = context.Value;
 // NOTE: an index past the lanes of both vectors, which picks a lane of zeros.
 const zeroed: i16 = -1;
 
-// NOTE: the lanes of the result, numbered through the first vector and then the second.
 const Picks = struct {
     lanes: [32]i16 = undefined,
     len: usize,
@@ -147,7 +146,6 @@ fn emit(ctx: *Context, node: u32, a: *c.ig_value, b: *c.ig_value, result: types.
     var made = try ctx.check(node, c.ig_shuffle(builder, a, b, ty, &mask, count));
     if (!zeros) return .{ .type = result, .value = made };
 
-    // NOTE: a lane that is to be zero is taken again from a vector of zeros.
     const none = try vector.zero(ctx, node, result);
     var again: [32]u32 = undefined;
     for (picks.lanes[0..picks.len], again[0..picks.len], 0..) |pick, *out, index| {
@@ -157,7 +155,6 @@ fn emit(ctx: *Context, node: u32, a: *c.ig_value, b: *c.ig_value, result: types.
     return .{ .type = result, .value = made };
 }
 
-// NOTE: the picks of the forms that choose lanes by an immediate, `per` being the lanes of a 128-bit half.
 fn choose(form: Form, imm: u32, per: usize, total: usize) Picks {
     var picks = Picks{ .len = total };
     for (picks.lanes[0..total], 0..) |*out, index| {
@@ -183,7 +180,6 @@ fn choose(form: Form, imm: u32, per: usize, total: usize) Picks {
     return picks;
 }
 
-// NOTE: each half of the result is a half of the concatenated vectors shifted right by `imm` bytes.
 fn alignBytes(imm: u32, total: usize) Picks {
     var picks = Picks{ .len = total };
     for (picks.lanes[0..total], 0..) |*out, index| {
@@ -210,7 +206,6 @@ fn moveBytes(imm: u32, total: usize, left: bool) Picks {
     return picks;
 }
 
-// NOTE: of four 64-bit lanes from each vector, and each selector also has a bit that zeroes.
 fn selectHalves(imm: u32) Picks {
     var picks = Picks{ .len = 4 };
     for (0..2) |half| {

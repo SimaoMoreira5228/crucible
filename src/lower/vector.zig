@@ -207,7 +207,6 @@ fn comparison(text: []const u8, floating: bool, signed: bool) ?c_int {
     return null;
 }
 
-// NOTE: `__builtin_shufflevector`, whose indices number the lanes of the first vector and then the second.
 pub fn shuffle(ctx: *Context, node: u32, arguments: []const u32) Error!Value {
     if (arguments.len < 3) return ctx.fail(node, "wrong number of arguments");
     const first = try expression.rvalue(ctx, arguments[0]);
@@ -221,7 +220,6 @@ pub fn shuffle(ctx: *Context, node: u32, arguments: []const u32) Error!Value {
     const mask = try ctx.arena.alloc(u32, indices.len);
     for (indices, mask) |argument, *out| {
         const found = try constant.evaluate(ctx, argument);
-        // NOTE: -1 stands for a lane whose value does not matter.
         if (found.value < -1 or found.value >= 2 * source.count.?) {
             return ctx.fail(node, "a shuffle index is out of range");
         }

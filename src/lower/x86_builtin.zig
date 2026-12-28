@@ -33,7 +33,6 @@ fn operation(name: []const u8, op: c_int, element: types.Id, bytes: u16, result:
     };
 }
 
-// NOTE: an operation whose 128 and 256 bit forms take and give vectors of one width.
 fn both(comptime stem: []const u8, op: c_int, element: types.Id, result: types.Id) [2]Operation {
     return .{
         operation(stem ++ "128", op, element, 16, result, 16),
@@ -194,7 +193,6 @@ pub fn number(ctx: *Context, node: u32, kind: types.Id, value: i64) Error!*c.ig_
     return (try expression.integer(ctx, node, kind, value)).value.?;
 }
 
-// NOTE: an argument the instruction holds in itself, so it has to be known when compiling.
 pub fn immediate(ctx: *Context, node: u32, argument: u32) Error!u32 {
     const found = try constant.evaluate(ctx, argument);
     if (found.value < 0 or found.value > 255) return ctx.fail(node, "an immediate from 0 to 255 is needed");
@@ -271,7 +269,6 @@ fn compare(ctx: *Context, node: u32, element: types.Id, bytes: u16, arguments: [
     return vector.convert(ctx, node, made, try shape(ctx, node, element, bytes));
 }
 
-// NOTE: takes a lane of the second vector where the sign bit of the mask's lane is set.
 fn blendByMask(ctx: *Context, node: u32, element: types.Id, bytes: u16, arguments: []const u32) Error!Value {
     if (arguments.len != 3) return ctx.fail(node, "wrong number of arguments");
     const b = ctx.function.?.builder;
@@ -396,13 +393,10 @@ fn andNot(ctx: *Context, node: u32, arguments: []const u32) Error!Value {
     return .{ .type = kind, .value = try ctx.check(node, c.ig_and(b, inverted, sides[1], 0)) };
 }
 
-// NOTE: the x86 builtins that headers cannot write as C, named as gcc names them without `__builtin_ia32_`.
-// Null when the name is not one that is handled here.
 pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) Error!?Value {
     const eql = std.mem.eql;
     if (table.get(name)) |entry| return try run(ctx, node, entry, arguments);
 
-    // NOTE: `psllwi256` takes an `int` count, and `psllw256` a vector one.
     if (name.len >= 8) {
         const stem = name[0 .. name.len - 3];
         const bytes: ?u16 = widthSuffix(name, stem);
@@ -451,12 +445,10 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
     if (try x86_shuffle.call(ctx, node, name, arguments)) |result| return result;
     if (try laneBuiltin(ctx, node, name, arguments)) |result| return result;
     if (eql(u8, name, "pandn128") and arguments.len == 2) return try andNot(ctx, node, arguments);
-    // NOTE: the address, whether it will be written, and the locality, as in `__builtin_prefetch`.
     if (eql(u8, name, "prefetch") and arguments.len > 0) return try builtin.prefetch(ctx, node, arguments);
     return null;
 }
 
-// NOTE: reads the feature bits libgcc fills in before the constructors of a program run.
 pub fn cpuSupports(ctx: *Context, node: u32, arguments: []const u32) Error!Value {
     const features = [_]struct { []const u8, u5 }{
         .{ "cmov", 0 },    .{ "mmx", 1 },    .{ "popcnt", 2 },  .{ "sse", 3 },     .{ "sse2", 4 },

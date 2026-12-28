@@ -62,7 +62,6 @@ pub const Arguments = struct {
     sdk_image: ?[]const u8 = null,
     verify_capsules: bool = false,
     jobs: ?usize = null,
-    // NOTE: what the last of `-mavx2` and `-mno-avx2` asked for, which overrides `-march`.
     avx2: ?bool = null,
     avx: bool = false,
     march: ?[]const u8 = null,
