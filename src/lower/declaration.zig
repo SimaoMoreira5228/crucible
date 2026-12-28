@@ -49,7 +49,6 @@ pub const Declared = struct {
     listed: bool = false,
     // NOTE: the declarations of the parameters with a length to work out on entry to the function.
     runtime_parameters: []const ?u32 = &.{},
-    // NOTE: nonzero when debuggers are to see a typedef name in the type.
     written: debug.Ref = 0,
     result_written: debug.Ref = 0,
     parameter_written: []const debug.Ref = &.{},
@@ -544,7 +543,6 @@ pub fn parameter(ctx: *Context, node: u32) Error!?Declared {
     } else if (array_bound) |count| {
         kind = try ctx.types.withBounds(ctx.arena, kind, count);
     }
-    // NOTE: a type that was adjusted, as an array is to a pointer, is described from what it became.
     return .{ .type = kind, .name = declared.name, .written = if (kind == declared.type) declared.written else 0 };
 }
 

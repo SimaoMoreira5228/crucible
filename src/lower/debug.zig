@@ -12,7 +12,6 @@ pub const Ref = u32;
 
 pub const State = struct {
     types: std.AutoHashMapUnmanaged(types.Id, Ref) = .empty,
-    // NOTE: described as incomplete until the unit ends, so that members may point back.
     records: std.AutoArrayHashMapUnmanaged(*types.Record, Ref) = .empty,
     enums: std.AutoHashMapUnmanaged(types.Id, Ref) = .empty,
 };
@@ -82,7 +81,6 @@ pub fn typedef(ctx: *Context, node: u32, id: Id, ref: Ref) Error!Ref {
     return valid(ctx, node, c.ig_debug_typedef(ctx.module, (try name(ctx, id)).ptr, ref));
 }
 
-// NOTE: `written` keeps the typedef names that the C type has lost.
 pub fn resolve(ctx: *Context, node: u32, written: Ref, id: types.Id) Error!Ref {
     return if (written != 0) written else typeOf(ctx, node, id);
 }
@@ -219,7 +217,6 @@ pub const Variable = struct {
     name: Id,
     type: types.Id,
     written: Ref = 0,
-    // NOTE: counted from one, or zero for a local.
     parameter: u32 = 0,
     address: ?*c.ig_value = null,
     symbol: ?[:0]const u8 = null,
@@ -257,7 +254,6 @@ pub fn global(ctx: *Context, node: u32, id: Id, kind: types.Id, written: Ref, sy
     ));
 }
 
-// NOTE: a block that declares nothing needs no scope of its own.
 pub fn declares(ctx: *Context, parts: []const u32) bool {
     for (parts) |part| {
         if (ctx.tag(part) == .declaration) return true;
@@ -265,7 +261,6 @@ pub fn declares(ctx: *Context, parts: []const u32) bool {
     return false;
 }
 
-// NOTE: returns the scope to go back to with `leaveScope`.
 pub fn enterScope(ctx: *Context, node: u32) Error!u32 {
     const current = ctx.function.?;
     const outer = current.debug_scope;
@@ -284,7 +279,6 @@ pub fn leaveScope(ctx: *Context, node: u32, outer: u32) Error!void {
     current.debug_scope = outer;
 }
 
-// NOTE: returns what was set before. What is built meanwhile is what a breakpoint goes past.
 pub fn setPrologue(ctx: *Context, node: u32, prologue: bool) Error!bool {
     const current = ctx.function.?;
     const before = current.prologue;

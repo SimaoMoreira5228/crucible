@@ -38,7 +38,7 @@ pub const Settings = struct {
     // NOTE: position independent code, as a shared library needs.
     pic: bool = false,
     keep_frame_pointer: bool = false,
-    // NOTE: line numbers, variables and types for debuggers.
+    // NOTE: line numbers for debuggers.
     debug: bool = false,
     check_overflow: bool = false,
     check_bounds: bool = false,

@@ -35,7 +35,6 @@ pub const Field = struct {
     offset: u64,
     // NOTE: set for a bit field, which starts `shift` bits into the byte at `offset`.
     bits: ?Bits = null,
-    // NOTE: the debug type as written, when it names a typedef.
     written: u32 = 0,
 };
 

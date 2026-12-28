@@ -50,7 +50,6 @@ fn run(arena: std.mem.Allocator, argv: []const []const u8) !?[]const u8 {
     return result.stdout;
 }
 
-// NOTE: null when the tools to link and to debug are not installed.
 fn debugged(arena: std.mem.Allocator, optimization: u8, commands: []const []const u8) !?[]const u8 {
     if (builtin.os.tag != .linux or builtin.cpu.arch != .x86_64) return null;
     const result = try crucible.compile(gpa, arena, io, "debug.c", source, .{}, .{
@@ -127,7 +126,6 @@ test "a debugger reads variables and types without optimization" {
 test "a debugger is told nothing rather than something stale with optimization" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    // NOTE: `work` may be inlined away, so the only frame asked about is that of `main`.
     const output = try debugged(arena.allocator(), 2, &.{ "break main", "run", "info locals" }) orelse
         return error.SkipZigTest;
 
