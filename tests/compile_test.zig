@@ -508,6 +508,17 @@ test "inline assembly the backend cannot take is named where it is written" {
     }
 }
 
+test "complex types may be declared but their values are refused" {
+    try compiles("double _Complex cabs_like(double _Complex); float _Complex *p; int n = sizeof(double _Complex);");
+    const refused = "complex numbers are not supported yet";
+    try fails("int f(void) { double _Complex z; z = 2; return 0; }", refused);
+    try fails("double _Complex *p; double f(void) { return *p; }", refused);
+    try fails("double _Complex g(void); void f(void) { g(); }", refused);
+    try fails("void g(float _Complex); void f(void) { g(1.0f); }", refused);
+    try fails("double _Complex z = 1.0;", refused);
+    try fails("struct s { double _Complex parts[2]; };", refused);
+}
+
 test "what is not supported yet is reported, not compiled" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
@@ -525,7 +536,6 @@ test "what is not supported yet is reported, not compiled" {
         "int f(void); int f(int n) { return n; }",
         "int f(int x) { __asm__(\"incl %0\" : \"+r\"(x)); return x; }",
         "void g(void *); void f(int n) { while (n--) g(__builtin_alloca(8)); }",
-        "_Complex double z;",
         "struct s { int x; } v; int f(void) { return v.y; }",
         "int f(void) { return y; }",
         "int f(int x) { case 1: return x; }",

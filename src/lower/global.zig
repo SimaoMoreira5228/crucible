@@ -241,6 +241,7 @@ fn encode(ctx: *Context, initial: u32, kind: types.Id, image: *Image, at: usize)
         return;
     }
 
+    if (found.kind == .complex) _ = try ctx.irType(node, kind);
     forget(image, at, size);
     var value = node;
     if (ctx.tag(node) == .initializer_list) value = (try ctx.children(node))[0];

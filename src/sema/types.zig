@@ -21,6 +21,8 @@ pub const Kind = enum {
     floating,
     // NOTE: a GNU vector: `count` lanes of `child`.
     vector,
+    // NOTE: two floating parts of `bits / 2` each. Only declarations are supported.
+    complex,
 };
 
 pub const const_qualifier: u8 = 1;
@@ -106,6 +108,9 @@ pub const long_double: Id = 15;
 pub const int128: Id = 16;
 pub const unsigned_int128: Id = 17;
 pub const float128: Id = 18;
+pub const complex_float: Id = 19;
+pub const complex_double: Id = 20;
+pub const complex_long_double: Id = 21;
 
 // NOTE: the LP64 sizes, with a signed plain `char` as on x86-64.
 const basic = [_]Type{
@@ -129,6 +134,9 @@ const basic = [_]Type{
     .{ .kind = .integer, .bits = 128, .signed = true },
     .{ .kind = .integer, .bits = 128 },
     .{ .kind = .floating, .bits = 128, .signed = true, .quad = true },
+    .{ .kind = .complex, .bits = 64 },
+    .{ .kind = .complex, .bits = 128 },
+    .{ .kind = .complex, .bits = 256 },
 };
 
 pub fn sameConvention(a: Type, b: Type) bool {
@@ -220,7 +228,7 @@ pub const Table = struct {
         }
         if (x.kind != y.kind) return false;
         return switch (x.kind) {
-            .void, .boolean, .floating => self.unqualifiedId(a) == self.unqualifiedId(b),
+            .void, .boolean, .floating, .complex => self.unqualifiedId(a) == self.unqualifiedId(b),
             .integer => if (x.enum_identity != null or y.enum_identity != null)
                 x.enum_identity == y.enum_identity
             else
@@ -353,7 +361,7 @@ pub const Table = struct {
         const value = self.get(id);
         return switch (value.kind) {
             .void => 1,
-            .boolean, .integer, .pointer, .floating => value.bits / 8,
+            .boolean, .integer, .pointer, .floating, .complex => value.bits / 8,
             .array => std.math.mul(u64, value.count orelse return null, self.size(value.child) orelse return null) catch null,
             .function => null,
             .vector => value.count.? * self.size(value.child).?,
@@ -366,6 +374,7 @@ pub const Table = struct {
         if (value.over_aligned != 0) return value.over_aligned;
         if (value.kind == .array) return self.alignment(value.child);
         if (value.kind == .record) return value.record.?.alignment;
+        if (value.kind == .complex) return value.bits / 16;
         return @intCast(self.size(id) orelse 1);
     }
 
@@ -375,7 +384,20 @@ pub const Table = struct {
         return int_type;
     }
 
+    fn partBits(self: *const Table, id: Id) u16 {
+        const value = self.get(id);
+        return switch (value.kind) {
+            .complex => value.bits / 2,
+            .floating => value.bits,
+            else => 0,
+        };
+    }
+
     pub fn common(self: *const Table, a: Id, b: Id) Id {
+        if (self.get(a).kind == .complex or self.get(b).kind == .complex) {
+            const part = @max(self.partBits(a), self.partBits(b));
+            return if (part <= 32) complex_float else if (part <= 64) complex_double else complex_long_double;
+        }
         if (self.isFloating(a) or self.isFloating(b)) {
             if (!self.isFloating(a)) return b;
             if (!self.isFloating(b)) return a;

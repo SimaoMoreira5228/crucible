@@ -66,10 +66,15 @@ const Words = struct {
     long: u8 = 0,
     signed: u8 = 0,
     unsigned: u8 = 0,
+    complex: u8 = 0,
 
     fn resolve(self: Words) types.Id {
         const unsigned = self.unsigned > 0;
         if (self.void > 0) return types.void_type;
+        if (self.complex > 0) {
+            if (self.float > 0) return types.complex_float;
+            return if (self.long > 0) types.complex_long_double else types.complex_double;
+        }
         if (self.float > 0) return types.float_type;
         if (self.double > 0) return if (self.long > 0) types.long_double else types.double_type;
         if (self.boolean > 0) return types.bool_type;
@@ -165,7 +170,7 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
                 } else if (std.mem.eql(u8, text, "double")) {
                     words.double += 1;
                 } else if (std.mem.indexOf(u8, text, "omplex") != null) {
-                    return ctx.fail(node, "complex numbers are not supported yet");
+                    words.complex += 1;
                 } else if (std.mem.eql(u8, text, "__int128")) {
                     words.int128 += 1;
                 } else if (std.mem.eql(u8, text, "_Thread_local") or std.mem.eql(u8, text, "__thread") or

@@ -412,6 +412,7 @@ pub const Context = struct {
             } else c.ig_type_ptr(self.context),
             .function, .array, .record => c.ig_type_ptr(self.context),
             .vector => return vector.irType(self, node, id),
+            .complex => return self.fail(node, "complex numbers are not supported yet"),
         };
         return result orelse self.fail(node, "out of types");
     }

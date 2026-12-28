@@ -145,6 +145,10 @@ fn addMember(
     // NOTE: a flexible array member takes no room.
     const flexible = found.kind == .array and found.count == null and found.length == null;
     if (found.length != null) return ctx.fail(node, "variable length members are not supported");
+    // NOTE: passing the record by value would need to know how a complex member travels.
+    var element = kind;
+    while (ctx.types.get(element).kind == .array) element = ctx.types.get(element).child;
+    if (ctx.types.get(element).kind == .complex) _ = try ctx.irType(node, element);
     const size = if (flexible) 0 else ctx.types.size(kind) orelse return ctx.fail(node, "a member of incomplete type");
     if (width != null and ctx.types.isFloating(kind)) return ctx.fail(node, "a bit field has an integer type");
     const bits: ?types.Bits = if (width) |some| .{ .shift = 0, .width = some } else null;

@@ -102,7 +102,8 @@ fn describe(ctx: *Context, node: u32, id: types.Id) Error!Ref {
         }
     }
     switch (value.kind) {
-        .void => return 0,
+        // NOTE: described as `void` until a complex value can exist.
+        .void, .complex => return 0,
         .boolean => return base(ctx, node, "_Bool", 1, c.IG_DEBUG_BOOLEAN),
         .integer => {
             if (value.enum_identity) |identity| {
