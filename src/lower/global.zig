@@ -327,6 +327,9 @@ pub fn define(
             return ctx.fail(node, "a variable cannot be placed in this section");
         }
     }
+    if (attributes.section == null and ctx.types.isReadOnly(kind)) {
+        try ctx.succeed(node, c.ig_global_set_const(handle, 1));
+    }
     const visibility = attributes.visibility orelse ctx.default_visibility;
     try declaration.applyGlobalVisibility(ctx, node, handle, visibility, attributes.local);
 

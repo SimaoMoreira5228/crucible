@@ -151,6 +151,15 @@ fn initializeVector(ctx: *Context, node: u32, kind: types.Id, address: *c.ig_val
     _ = try expression.initializeWrite(ctx, node, place, .{ .type = kind, .value = value });
 }
 
+fn coversAll(ctx: *Context, elements: []const global.Element, size: u64) bool {
+    var end: u64 = 0;
+    for (elements) |element| {
+        if (element.bits != null or element.offset != end) return false;
+        end += ctx.types.size(element.type) orelse return false;
+    }
+    return end == size;
+}
+
 fn initialize(ctx: *Context, initial: u32, kind: types.Id, address: *c.ig_value) Error!void {
     const node = try global.unbraced(ctx, initial, kind);
     const found = ctx.types.get(kind);
@@ -169,9 +178,13 @@ fn initialize(ctx: *Context, initial: u32, kind: types.Id, address: *c.ig_value)
     // NOTE: a vector stored whole can stay in a register, and one stored a lane at a time cannot.
     if (found.kind == .vector and listed) return initializeVector(ctx, node, kind, address);
 
+    const size = ctx.types.size(kind).?;
+    const listed_elements: []const global.Element = if (text) &.{} else try global.elements(ctx, node, kind);
     // NOTE: what the initializer leaves out is zero.
-    const zero = try expression.integer(ctx, node, types.int_type, 0);
-    try expression.memory(ctx, node, "memset", address, zero.value.?, ctx.types.size(kind).?);
+    if (text or !coversAll(ctx, listed_elements, size)) {
+        const zero = try expression.integer(ctx, node, types.int_type, 0);
+        try expression.memory(ctx, node, "memset", address, zero.value.?, size);
+    }
     if (text) {
         const string = try literal.string(ctx, node);
         for (0..@min(string.count(), found.count.?)) |index| {
@@ -181,7 +194,7 @@ fn initialize(ctx: *Context, initial: u32, kind: types.Id, address: *c.ig_value)
         }
         return;
     }
-    for (try global.elements(ctx, node, kind)) |element| {
+    for (listed_elements) |element| {
         const target = try expression.offset(ctx, element.node, address, element.offset);
         if (element.bits) |bits| {
             var value = element.node;

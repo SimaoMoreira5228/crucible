@@ -168,6 +168,13 @@ pub const Table = struct {
         return false;
     }
 
+    // NOTE: an array is as constant as its elements are.
+    pub fn isReadOnly(self: *const Table, id: Id) bool {
+        var value = self.get(id);
+        while (value.kind == .array) value = self.get(value.child);
+        return value.qualifiers & (const_qualifier | volatile_qualifier) == const_qualifier;
+    }
+
     pub fn add(self: *Table, arena: std.mem.Allocator, value: Type) !Id {
         try self.entries.append(arena, value);
         return @intCast(self.entries.items.len - 1);
