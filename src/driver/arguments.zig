@@ -54,6 +54,10 @@ pub const Arguments = struct {
     sdk_image: ?[]const u8 = null,
     verify_capsules: bool = false,
     jobs: ?usize = null,
+    // NOTE: what the last of `-mavx2` and `-mno-avx2` asked for, which overrides `-march`.
+    avx2: ?bool = null,
+    avx: bool = false,
+    march: ?[]const u8 = null,
     dependencies: Dependencies = .none,
     // NOTE: whether the rule names system headers, which `-MM` and `-MMD` leave out.
     system_dependencies: bool = true,
@@ -135,6 +139,19 @@ pub const Arguments = struct {
         {
             // NOTE: a warning Crucible never raises needs nothing to promote or demote it.
             if (std.mem.eql(u8, argument, "-Wno-error")) self.warnings_are_errors = false;
+        } else if (std.mem.eql(u8, argument, "-mavx2")) {
+            self.avx2 = true;
+        } else if (std.mem.eql(u8, argument, "-mavx")) {
+            self.avx = true;
+        } else if (std.mem.eql(u8, argument, "-mno-avx2")) {
+            self.avx2 = false;
+        } else if (std.mem.eql(u8, argument, "-mno-avx")) {
+            self.avx2 = false;
+            self.avx = false;
+        } else if (std.mem.startsWith(u8, argument, "-march=")) {
+            self.march = argument;
+        } else if (std.mem.startsWith(u8, argument, "-mtune=")) {
+            return true;
         } else if (std.mem.eql(u8, argument, "-dumpmachine")) {
             self.dump_machine = true;
         } else return false;

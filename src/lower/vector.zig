@@ -3,6 +3,7 @@ const c = @import("ingot");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const control = @import("control.zig");
+const constant = @import("constant.zig");
 const expression = @import("expression.zig");
 
 const Context = context.Context;
@@ -32,7 +33,9 @@ pub fn declare(ctx: *Context, node: u32, kind: types.Id, bytes: u32) Error!types
 pub fn irType(ctx: *Context, node: u32, kind: types.Id) Error!*c.ig_type {
     const found = ctx.types.get(kind);
     const size = ctx.types.size(kind).?;
-    if (size != 8 and size != 16) return ctx.fail(node, "only vectors of 8 or 16 bytes can be computed with yet");
+    if (size != 8 and size != 16 and size != 32) {
+        return ctx.fail(node, "only vectors of 8, 16 or 32 bytes can be computed with yet");
+    }
     const element = try ctx.irType(node, found.child);
     return ctx.check(node, c.ig_type_vector(ctx.context, @intCast(found.count.?), element, 0));
 }
@@ -202,6 +205,40 @@ fn comparison(text: []const u8, floating: bool, signed: bool) ?c_int {
         return if (signed) signed_of[index] else unsigned_of[index];
     }
     return null;
+}
+
+// NOTE: `__builtin_shufflevector`, whose indices number the lanes of the first vector and then the second.
+pub fn shuffle(ctx: *Context, node: u32, arguments: []const u32) Error!Value {
+    if (arguments.len < 3) return ctx.fail(node, "wrong number of arguments");
+    const first = try expression.rvalue(ctx, arguments[0]);
+    const second = try expression.rvalue(ctx, arguments[1]);
+    if (!is(ctx, first.type) or !is(ctx, second.type)) return ctx.fail(node, "only vectors can be shuffled");
+    const kind = ctx.types.plain(first.type);
+    const source = ctx.types.get(kind);
+    const right = try widen(ctx, node, second, kind);
+
+    const indices = arguments[2..];
+    const mask = try ctx.arena.alloc(u32, indices.len);
+    for (indices, mask) |argument, *out| {
+        const found = try constant.evaluate(ctx, argument);
+        // NOTE: -1 stands for a lane whose value does not matter.
+        if (found.value < -1 or found.value >= 2 * source.count.?) {
+            return ctx.fail(node, "a shuffle index is out of range");
+        }
+        out.* = @intCast(@max(found.value, 0));
+    }
+    const bytes = std.math.cast(u32, indices.len * ctx.types.size(source.child).?) orelse
+        return ctx.fail(node, "too many shuffle indices");
+    const result = try declare(ctx, node, source.child, bytes);
+    const made = c.ig_shuffle(
+        ctx.function.?.builder,
+        first.value,
+        right,
+        try irType(ctx, node, result),
+        mask.ptr,
+        mask.len,
+    );
+    return .{ .type = result, .value = try ctx.check(node, made) };
 }
 
 // NOTE: a lane is reached through memory, so a vector that is not an object is first put in one.

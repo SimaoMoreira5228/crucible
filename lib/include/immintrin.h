@@ -4,6 +4,15 @@
 
 #include <emmintrin.h>
 
+#ifdef __AVX2__
+#include <smmintrin.h>
+#include <tmmintrin.h>
+
+#include <avxintrin.h>
+
+#include <avx2intrin.h>
+#endif
+
 static __inline__ unsigned long long __rdtsc(void) {
     unsigned int low;
     unsigned int high;

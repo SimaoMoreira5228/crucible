@@ -30,7 +30,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const parsed = try Arguments.parse(arena, words[1..]);
-    const arguments = switch (parsed) {
+    var arguments = switch (parsed) {
         .parsed => |arguments| arguments,
         .failed => |failure| {
             const reason: []const u8 = switch (failure.reason) {
@@ -84,6 +84,12 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const system = try toolchain.Toolchain.detect(arena, init.io, arguments.verbose, arguments.standard);
+    const avx2 = toolchain.selectsAvx2(arena, init.io, arguments) catch |err| {
+        const message = toolchain.featureError(err) orelse return err;
+        std.debug.print("crucible: {s}\n", .{message});
+        std.process.exit(1);
+    };
+    arguments.avx2 = avx2;
     var lexical_cache = crucible.LexicalCache.init(init.gpa, init.io);
     defer lexical_cache.deinit();
     const loaded_image = if (arguments.sdk_image) |image_path| blk: {
@@ -141,7 +147,11 @@ pub fn main(init: std.process.Init) !void {
             arguments.system_directories.items,
             system.directories,
         }),
-        .predefines = try std.mem.concat(arena, u8, &.{ system.predefines, arguments.definitions.items }),
+        .predefines = try std.mem.concat(arena, u8, &.{
+            system.predefines,
+            if (avx2) toolchain.avx2_predefines else "",
+            arguments.definitions.items,
+        }),
         .cache = if (arguments.lexical_cache) &lexical_cache else null,
         .preprocessor_cache = if (arguments.capsule_cache and capsules_reused) &capsule_cache else null,
     };
@@ -479,6 +489,7 @@ fn compileOne(
     var warnings: std.ArrayList(crucible.Warning) = .empty;
     const settings = crucible.Settings{
         .optimization = arguments.optimization,
+        .avx2 = arguments.avx2 orelse false,
         .emit = if (arguments.emit_ir) .ir else .object,
         .pic = arguments.pic,
         .keep_frame_pointer = arguments.keep_frame_pointer,

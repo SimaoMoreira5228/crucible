@@ -1,4 +1,5 @@
 const std = @import("std");
+const Arguments = @import("arguments.zig").Arguments;
 
 // NOTE: the system C compiler, asked for what its headers expect and used to link.
 pub const Toolchain = struct {
@@ -39,6 +40,39 @@ fn ownHeaders(arena: std.mem.Allocator, io: std.Io) !?[]const u8 {
     const path = try std.fs.path.resolve(arena, &.{ binary, "..", "lib", "crucible", "include" });
     std.Io.Dir.cwd().access(io, path, .{}) catch return null;
     return path;
+}
+
+// NOTE: added to the baseline macros of the system compiler. Only what Crucible generates is claimed.
+pub const avx2_predefines =
+    \\#define __AVX__ 1
+    \\#define __AVX2__ 1
+    \\#undef __BIGGEST_ALIGNMENT__
+    \\#define __BIGGEST_ALIGNMENT__ 32
+    \\
+;
+
+// NOTE: whether to generate AVX2 code. The system compiler says which processors `-march` names have it.
+pub fn selectsAvx2(arena: std.mem.Allocator, io: std.Io, arguments: Arguments) !bool {
+    var enabled = arguments.avx2 orelse false;
+    if (arguments.avx2 == null) {
+        if (arguments.march) |flag| {
+            const probe = try std.process.run(arena, io, .{
+                .argv = &.{ "cc", "-E", "-dM", "-xc", "/dev/null", flag },
+            });
+            if (!probe.term.success()) return error.UnknownArchitecture;
+            enabled = std.mem.indexOf(u8, probe.stdout, "#define __AVX2__ ") != null;
+        }
+    }
+    if (arguments.avx and !enabled) return error.AvxWithoutAvx2;
+    return enabled;
+}
+
+pub fn featureError(err: anyerror) ?[]const u8 {
+    return switch (err) {
+        error.UnknownArchitecture => "the system compiler does not know the -march value",
+        error.AvxWithoutAvx2 => "-mavx without AVX2 is not supported; use -mavx2, or drop the option",
+        else => null,
+    };
 }
 
 pub fn machine(arena: std.mem.Allocator, io: std.Io) ![]const u8 {

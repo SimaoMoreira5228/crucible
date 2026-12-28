@@ -233,7 +233,7 @@ test "vector misuse and unsupported forms are diagnosed" {
         .{ prefix ++ "int f(v4si v) { if (v) return 1; return 0; }\n", "condition" },
         .{ prefix ++ "int f(v4si v) { return v; }\n", "same size" },
         .{ prefix ++ "typedef short v8hi __attribute__((vector_size(16)));\nv4si f(v4si a, v8hi b) { return a + b; }\n", "shape" },
-        .{ "typedef int w __attribute__((vector_size(32)));\nint f(w *p) { w v = *p; return v[0]; }\n", "8 or 16 bytes" },
+        .{ "typedef int w __attribute__((vector_size(64)));\nint f(w *p) { w v = *p; return v[0]; }\n", "8, 16 or 32 bytes" },
         .{ prefix ++ "struct s { v4si v; }; struct s g(void); int f(void) { return g().v[0]; }\n", "passed by value" },
     };
     for (cases) |entry| {

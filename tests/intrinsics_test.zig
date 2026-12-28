@@ -110,6 +110,10 @@ const assembly =
     \\}
 ;
 
+fn hostHasAvx2() bool {
+    return builtin.cpu.arch == .x86_64 and builtin.cpu.has(.x86, .avx2);
+}
+
 fn run(arena: std.mem.Allocator, argv: []const []const u8) ![]const u8 {
     const result = try std.process.run(arena, std.testing.io, .{ .argv = argv });
     if (!result.term.success()) {
@@ -141,7 +145,7 @@ fn systemOptions(arena: std.mem.Allocator) !crucible.Options {
 }
 
 // NOTE: compiles and runs the program, and expects the output the system compiler's build gives.
-fn behavesAsSystem(program: []const u8) !void {
+fn behavesAsSystem(program: []const u8, avx2: bool) !void {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -153,10 +157,15 @@ fn behavesAsSystem(program: []const u8) !void {
     const reference = try std.fs.path.join(arena, &.{ root, "reference" });
     try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = source, .data = program });
     // NOTE: unoptimized, gcc keeps locals below the stack pointer, where a template that pushes overwrites them.
-    _ = try run(arena, &.{ "cc", "-w", "-O2", source, "-o", reference });
+    _ = try run(arena, &.{ "cc", "-w", "-O2", if (avx2) "-mavx2" else "-msse2", source, "-o", reference });
     const expected = try run(arena, &.{reference});
 
-    const system = try systemOptions(arena);
+    var system = try systemOptions(arena);
+    if (avx2) {
+        // NOTE: what the driver adds for `-mavx2`.
+        system.predefines = try std.mem.concat(arena, u8, &.{ system.predefines, "#define __AVX__ 1\n#define __AVX2__ 1\n" });
+        system.directories = try std.mem.concat(arena, []const u8, &.{ &.{"lib/include"}, system.directories });
+    }
     for ([_]u8{ 0, 2 }) |level| {
         for ([_]bool{ false, true }) |pic| {
             const result = try crucible.compile(
@@ -166,7 +175,7 @@ fn behavesAsSystem(program: []const u8) !void {
                 "program.c",
                 program,
                 system,
-                .{ .optimization = level, .pic = pic },
+                .{ .optimization = level, .pic = pic, .avx2 = avx2 },
             );
             const object = switch (result) {
                 .object => |bytes| bytes,
@@ -185,10 +194,16 @@ fn behavesAsSystem(program: []const u8) !void {
 }
 
 test "SSE2 intrinsics from the system headers behave as with the system compiler" {
-    try behavesAsSystem(intrinsics);
+    if (builtin.cpu.arch != .x86_64) return error.SkipZigTest;
+    try behavesAsSystem(intrinsics, false);
 }
 
 test "GNU inline assembly behaves as with the system compiler" {
     if (builtin.cpu.arch != .x86_64) return error.SkipZigTest;
-    try behavesAsSystem(assembly);
+    try behavesAsSystem(assembly, false);
+}
+
+test "AVX2 intrinsics behave as with the system compiler" {
+    if (!hostHasAvx2()) return error.SkipZigTest;
+    try behavesAsSystem(@embedFile("avx2/intrinsics.c"), true);
 }

@@ -273,6 +273,7 @@ pub fn entryKey(
         @intFromBool(settings.c89),
         @backingInt(settings.visibility),
         @intFromBool(settings.warnings_are_errors),
+        @intFromBool(settings.avx2),
     });
     var digest: [32]u8 = undefined;
     hasher.final(&digest);

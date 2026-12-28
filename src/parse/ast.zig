@@ -110,6 +110,8 @@ pub const Note = struct {
     // NOTE: the token of the string that renames the symbol.
     symbol: ?u32 = null,
     unsupported: bool = false,
+    // NOTE: a `target` attribute asked for AVX2, which only `-mavx2` for the whole file can give.
+    needs_avx2: bool = false,
     weak: bool = false,
     common: bool = false,
     gnu_inline: bool = false,
@@ -145,6 +147,7 @@ pub const Note = struct {
         if (other.mode != 0) self.mode = other.mode;
         if (other.symbol != null) self.symbol = other.symbol;
         self.unsupported = self.unsupported or other.unsupported;
+        self.needs_avx2 = self.needs_avx2 or other.needs_avx2;
         self.weak = self.weak or other.weak;
         self.common = self.common or other.common;
         self.gnu_inline = self.gnu_inline or other.gnu_inline;

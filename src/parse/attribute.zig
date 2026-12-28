@@ -140,6 +140,26 @@ fn changesMeaning(name: []const u8) bool {
     return false;
 }
 
+const TargetRequest = enum { baseline, avx2, beyond_avx2 };
+
+// NOTE: other extensions only let the compiler pick other instructions, so they can be left unused.
+fn targetRequest(text: []const u8) TargetRequest {
+    const avx2 = [_][]const u8{
+        "avx",                 "avx2",                "arch=x86-64-v3",     "arch=haswell",
+        "arch=broadwell",      "arch=skylake",        "arch=znver1",        "arch=znver2",
+        "arch=znver3",         "arch=alderlake",
+    };
+    var result = TargetRequest.baseline;
+    var parts = std.mem.tokenizeAny(u8, text, "\", ");
+    while (parts.next()) |part| {
+        if (std.mem.startsWith(u8, part, "avx512") or std.mem.eql(u8, part, "arch=x86-64-v4")) return .beyond_avx2;
+        for (avx2) |name| {
+            if (std.mem.eql(u8, part, name)) result = .avx2;
+        }
+    }
+    return result;
+}
+
 fn gnuAttributes(self: *Parser, from: u32) Error!void {
     for (from..self.at) |index| {
         const token = self.tokens[index];
@@ -232,6 +252,14 @@ fn gnuAttributes(self: *Parser, from: u32) Error!void {
                 if (!std.mem.eql(u8, mode, entry[0])) continue;
                 note.mode = entry[1];
                 note.unsupported = false;
+            }
+        } else if (std.mem.eql(u8, name, "target")) {
+            for (self.tokens[index + 1 .. self.at]) |value| {
+                if (value.is(.r_paren)) break;
+                if (value.kind != .string) continue;
+                const wanted = targetRequest(value.text);
+                note.unsupported = note.unsupported or wanted == .beyond_avx2;
+                note.needs_avx2 = note.needs_avx2 or wanted == .avx2;
             }
         } else if (changesMeaning(name)) {
             note.unsupported = true;

@@ -38,6 +38,8 @@ pub const Settings = struct {
     // NOTE: position independent code, as a shared library needs.
     pic: bool = false,
     keep_frame_pointer: bool = false,
+    // NOTE: AVX2 code and its calling convention for 256-bit vectors.
+    avx2: bool = false,
     // NOTE: line numbers for debuggers.
     debug: bool = false,
     check_overflow: bool = false,
@@ -420,6 +422,7 @@ fn prepare(
         .check_bounds = settings.check_bounds,
         .check_null = settings.check_null,
         .c89 = settings.c89,
+        .avx2 = settings.avx2,
         .memory_locals = settings.optimization == 0,
         .default_visibility = settings.visibility,
         .cancel = settings.cancel,
@@ -533,6 +536,7 @@ fn compilePass(
             options.pic = @intFromBool(settings.pic);
             options.keep_frame_pointer = @intFromBool(settings.keep_frame_pointer);
             options.debug_info = @intFromBool(settings.debug);
+            options.features = if (settings.avx2) c.IG_FEATURE_AVX2 else 0;
             if (try asmDiagnostic(arena, path, unit.module, target)) |diagnostic| return .{ .failed = diagnostic };
             try checkpoint(settings);
             const generated = c.ig_compile_object_mem(unit.module, target, &options, &data, &size);
@@ -600,6 +604,7 @@ pub fn compileJit(
             options.pic = @intFromBool(settings.pic);
             options.keep_frame_pointer = @intFromBool(settings.keep_frame_pointer);
             options.debug_info = @intFromBool(settings.debug);
+            options.features = if (settings.avx2) c.IG_FEATURE_AVX2 else 0;
             const status = c.ig_jit_add_module(jit, unit.module, &options);
             if (status != c.IG_OK) {
                 return .{ .failed = try internalDiagnostic(arena, "JIT compilation failed", status) };
@@ -642,6 +647,7 @@ fn validateDeferred(
         .check_bounds = input.check_bounds,
         .check_null = input.check_null,
         .c89 = input.c89,
+        .avx2 = input.avx2,
         .memory_locals = input.memory_locals,
         .cancel = input.cancel,
         .tree = input.tree,

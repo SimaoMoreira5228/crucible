@@ -118,6 +118,7 @@ fn putNote(list: *std.ArrayList(u8), gpa: std.mem.Allocator, saved: NoteSig) !vo
         try putU8(list, gpa, 0);
     }
     try putU8(list, gpa, @intFromBool(saved.note.gc_ref));
+    try putU8(list, gpa, @intFromBool(saved.note.needs_avx2));
     if (saved.note.cleanup) |name| {
         try putU8(list, gpa, 1);
         try putU32(list, gpa, name);
@@ -303,6 +304,7 @@ fn readNotes(reader: *Reader, arena: std.mem.Allocator) ![]const NoteSig {
         note.secret = try reader.flag();
         if (try reader.flag()) note.gc = try reader.readU32();
         note.gc_ref = try reader.flag();
+        note.needs_avx2 = try reader.flag();
         if (try reader.flag()) note.cleanup = try reader.readU32();
         if (try reader.flag()) note.section = try reader.readU32();
         if (try reader.flag()) note.alias = try reader.readU32();

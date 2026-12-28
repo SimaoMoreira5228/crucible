@@ -201,7 +201,7 @@ test "unsupported semantic and target options fail" {
     const allocator = arena.allocator();
     for ([_][]const u8{
         "-fwrapv",
-        "-march=native",
+        "-mavx512f",
         "-mabi=lp64",
         "-fvisibility-inlines-hidden",
     }) |option| {
@@ -213,6 +213,22 @@ test "unsupported semantic and target options fail" {
                 try std.testing.expectEqual(.unsupported, failure.reason);
             },
         }
+    }
+}
+
+test "AVX2 is selected by the last option naming it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const Case = struct { options: []const []const u8, avx2: ?bool, avx: bool };
+    for ([_]Case{
+        .{ .options = &.{ "-mavx2", "-mno-avx2" }, .avx2 = false, .avx = false },
+        .{ .options = &.{ "-mno-avx2", "-mavx2" }, .avx2 = true, .avx = false },
+        .{ .options = &.{ "-mavx", "-mtune=native" }, .avx2 = null, .avx = true },
+        .{ .options = &.{ "-mavx", "-mno-avx" }, .avx2 = false, .avx = false },
+    }) |case| {
+        const parsed = (try Arguments.parse(arena.allocator(), case.options)).parsed;
+        try std.testing.expectEqual(case.avx2, parsed.avx2);
+        try std.testing.expectEqual(case.avx, parsed.avx);
     }
 }
 

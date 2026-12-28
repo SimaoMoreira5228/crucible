@@ -9,6 +9,7 @@ const atomic = @import("atomic.zig");
 const library = @import("library.zig");
 const classify = @import("classify.zig");
 const x86_builtin = @import("x86_builtin.zig");
+const vector = @import("vector.zig");
 const overflow = @import("overflow.zig");
 
 const Context = context.Context;
@@ -133,6 +134,10 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
     if (try classify.call(ctx, node, rest, arguments)) |result| return result;
     // NOTE: a hint to a processor that is waiting in a loop, which may be left out.
     if (eql(u8, rest, "ia32_pause")) return none;
+    // NOTE: the features are already known by the time anything can ask.
+    if (eql(u8, rest, "cpu_init")) return none;
+    if (eql(u8, rest, "cpu_supports")) return try x86_builtin.cpuSupports(ctx, node, arguments);
+    if (eql(u8, rest, "shufflevector")) return try vector.shuffle(ctx, node, arguments);
     if (std.mem.startsWith(u8, rest, "ia32_")) {
         if (try x86_builtin.call(ctx, node, rest["ia32_".len..], arguments)) |result| return result;
     }

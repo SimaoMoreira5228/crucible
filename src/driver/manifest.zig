@@ -59,7 +59,7 @@ pub fn parse(
     const tasks = try arena.alloc(TaskSpec, root.array.items.len);
     var outputs: std.StringHashMapUnmanaged(void) = .empty;
     for (root.array.items, tasks, 0..) |entry, *task, index| {
-        const spec = try parseCommand(arena, index, entry, cwd, system, caches, verify_capsules) orelse return null;
+        const spec = try parseCommand(arena, io, index, entry, cwd, system, caches, verify_capsules) orelse return null;
         if (outputs.contains(spec.object)) {
             report("compile_commands entry {d} repeats output {s}", .{ index, spec.object });
             return null;
@@ -72,6 +72,7 @@ pub fn parse(
 
 fn parseCommand(
     arena: std.mem.Allocator,
+    io: std.Io,
     index: usize,
     value: std.json.Value,
     cwd: []const u8,
@@ -174,7 +175,16 @@ fn parseCommand(
         system_directories,
         system.directories,
     });
-    const predefines = try std.mem.concat(arena, u8, &.{ system.predefines, parsed.definitions.items });
+    const avx2 = toolchain.selectsAvx2(arena, io, parsed) catch |err| {
+        const message = toolchain.featureError(err) orelse return err;
+        report("compile_commands entry {d}: {s}", .{ index, message });
+        return null;
+    };
+    const predefines = try std.mem.concat(arena, u8, &.{
+        system.predefines,
+        if (avx2) toolchain.avx2_predefines else "",
+        parsed.definitions.items,
+    });
     const options = crucible.Options{
         .quote_directories = quote_directories,
         .directories = directories,
@@ -184,6 +194,7 @@ fn parseCommand(
     };
     const settings = crucible.Settings{
         .optimization = parsed.optimization,
+        .avx2 = avx2,
         .emit = .object,
         .pic = parsed.pic,
         .keep_frame_pointer = parsed.keep_frame_pointer,
