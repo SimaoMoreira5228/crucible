@@ -42,7 +42,27 @@ pub fn builtin(ctx: *Context, node: u32, arguments: []const u32, operation: Oper
     else
         try split(ctx, node, left, right, kind, operation);
 
-    const place = context.Place{ .type = pointer.child, .target = .{ .address = out.value.? } };
+    return store(ctx, node, out, pointer.child, result);
+}
+
+// NOTE: the builtins named for a type convert both operands to it first.
+pub fn typed(ctx: *Context, node: u32, arguments: []const u32, operation: Operation, kind: types.Id) Error!Value {
+    const left = Operand{ .value = try fixed(ctx, node, arguments[0], kind), .need = 0, .negative = false };
+    const right = Operand{ .value = try fixed(ctx, node, arguments[1], kind), .need = 0, .negative = false };
+    const out = try expression.rvalue(ctx, arguments[2]);
+    const pointer = ctx.types.get(out.type);
+    if (pointer.kind != .pointer or ctx.types.plain(pointer.child) != kind) {
+        return ctx.fail(node, "not a pointer to the type of the overflow builtin");
+    }
+    return store(ctx, node, out, pointer.child, try native(ctx, node, left, right, kind, operation));
+}
+
+fn fixed(ctx: *Context, node: u32, source: u32, kind: types.Id) Error!Value {
+    return expression.convert(ctx, node, try expression.rvalue(ctx, source), kind);
+}
+
+fn store(ctx: *Context, node: u32, out: Value, to: types.Id, result: Result) Error!Value {
+    const place = context.Place{ .type = to, .target = .{ .address = out.value.? } };
     _ = try expression.write(ctx, node, place, result.value);
     const ty = try ctx.irType(node, types.bool_type);
     const flag = try ctx.check(node, c.ig_zext(ctx.function.?.builder, result.flag, ty));

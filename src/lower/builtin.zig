@@ -27,6 +27,27 @@ pub fn argument(ctx: *Context, node: u32, kind: types.Id) Error!*c.ig_value {
     return value.value.?;
 }
 
+const typed_overflows = [_]struct { []const u8, overflow.Operation, types.Id }{
+    .{ "sadd_overflow", .add, types.int_type },
+    .{ "saddl_overflow", .add, types.long_type },
+    .{ "saddll_overflow", .add, types.long_long },
+    .{ "ssub_overflow", .sub, types.int_type },
+    .{ "ssubl_overflow", .sub, types.long_type },
+    .{ "ssubll_overflow", .sub, types.long_long },
+    .{ "smul_overflow", .mul, types.int_type },
+    .{ "smull_overflow", .mul, types.long_type },
+    .{ "smulll_overflow", .mul, types.long_long },
+    .{ "uadd_overflow", .add, types.unsigned_int },
+    .{ "uaddl_overflow", .add, types.unsigned_long },
+    .{ "uaddll_overflow", .add, types.unsigned_long_long },
+    .{ "usub_overflow", .sub, types.unsigned_int },
+    .{ "usubl_overflow", .sub, types.unsigned_long },
+    .{ "usubll_overflow", .sub, types.unsigned_long_long },
+    .{ "umul_overflow", .mul, types.unsigned_int },
+    .{ "umull_overflow", .mul, types.unsigned_long },
+    .{ "umulll_overflow", .mul, types.unsigned_long_long },
+};
+
 fn swapBytes(ctx: *Context, node: u32, operand: u32, kind: types.Id) Error!Value {
     const value = try argument(ctx, operand, kind);
     return .{ .type = kind, .value = try ctx.check(node, c.ig_byteswap(ctx.function.?.builder, value)) };
@@ -179,6 +200,9 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
         if (eql(u8, rest, "add_overflow")) return try overflow.builtin(ctx, node, arguments, .add);
         if (eql(u8, rest, "sub_overflow")) return try overflow.builtin(ctx, node, arguments, .sub);
         if (eql(u8, rest, "mul_overflow")) return try overflow.builtin(ctx, node, arguments, .mul);
+        for (typed_overflows) |entry| {
+            if (eql(u8, rest, entry[0])) return try overflow.typed(ctx, node, arguments, entry[1], entry[2]);
+        }
     }
     if (eql(u8, rest, "alloca") or eql(u8, rest, "alloca_with_align")) return try stackMemory(ctx, node, arguments);
     if (eql(u8, rest, "prefetch")) return try prefetch(ctx, node, arguments);

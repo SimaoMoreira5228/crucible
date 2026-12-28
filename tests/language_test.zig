@@ -40,13 +40,29 @@ const overflow =
     \\PAIR(quads, i128, i128)
     \\PAIR(crossed, i128, u128)
     \\PAIR(unsigned_quads, u128, u128)
+    \\#define TYPED(R, add, sub, mul) do { R r; int f; \
+    \\    f = __builtin_##add##_overflow(edges[i], edges[j], &r); mix(r, f); \
+    \\    f = __builtin_##sub##_overflow(edges[i], edges[j], &r); mix(r, f); \
+    \\    f = __builtin_##mul##_overflow(edges[i], edges[j], &r); mix(r, f); } while (0)
+    \\static void typed(void) {
+    \\    hash = 0;
+    \\    for (int i = 0; i < 12; i++) for (int j = 0; j < 12; j++) {
+    \\        TYPED(int, sadd, ssub, smul);
+    \\        TYPED(long, saddl, ssubl, smull);
+    \\        TYPED(long long, saddll, ssubll, smulll);
+    \\        TYPED(unsigned, uadd, usub, umul);
+    \\        TYPED(unsigned long, uaddl, usubl, umull);
+    \\        TYPED(unsigned long long, uaddll, usubll, umulll);
+    \\    }
+    \\    printf("typed %llx\n", hash);
+    \\}
     \\int main(void) {
     \\    u128 one = 1;
     \\    u128 values[12] = { 0, 1, 2, -one, -(one << 31), (one << 31) - 1, -(one << 63), (one << 63) - 1,
     \\        (one << 64) - 1, one << 127, (one << 127) - 1, 46341 };
     \\    for (int i = 0; i < 12; i++) edges[i] = values[i];
     \\    bytes(); flags(); ints(); mixed(); unsigneds(); longs(); wide(); huge(); narrow();
-    \\    quads(); crossed(); unsigned_quads();
+    \\    quads(); crossed(); unsigned_quads(); typed();
     \\    return 0;
     \\}
     \\
