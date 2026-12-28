@@ -35,10 +35,13 @@ fn declareImplicitly(ctx: *Context, node: u32, id: Id) Error!context.Symbol {
 }
 
 pub fn lower(ctx: *Context, node: u32) Error!Value {
+    const parts = try ctx.children(node);
+    return apply(ctx, node, parts[0], parts[1..]);
+}
+
+pub fn apply(ctx: *Context, node: u32, callee: u32, operands: []const u32) Error!Value {
     const tail = ctx.tail_call;
     ctx.tail_call = false;
-    const parts = try ctx.children(node);
-    const callee = parts[0];
     var direct: ?[:0]const u8 = null;
     var indirect: ?*c.ig_value = null;
     var signature: types.Id = undefined;
@@ -46,13 +49,13 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
     var symbol = if (ctx.tag(callee) == .identifier) ctx.symbols.get(ctx.token(callee).id) else null;
     if (symbol == null and ctx.tag(callee) == .identifier) {
         const name = ctx.token(callee).text;
-        if (try builtin.call(ctx, node, name, parts[1..])) |result| {
+        if (try builtin.call(ctx, node, name, operands)) |result| {
             if (tail) return ctx.fail(node, "musttail does not support builtin calls");
             return result;
         }
         if (library.find(name)) |found| {
             if (tail) return ctx.fail(node, "musttail does not support library calls");
-            return library.call(ctx, node, found, parts[1..]);
+            return library.call(ctx, node, found, operands);
         }
         if (!ctx.c89) {
             const message = try std.fmt.allocPrint(ctx.arena, "implicit declaration of function '{s}'", .{name});
@@ -76,14 +79,14 @@ pub fn lower(ctx: *Context, node: u32) Error!Value {
 
     try declaration.validateConventionType(ctx, node, signature);
     const found = ctx.types.get(signature);
-    const count = parts.len - 1;
+    const count = operands.len;
     if (!found.unprototyped and (count < found.parameters.len or (!found.variadic and count > found.parameters.len))) {
         return ctx.fail(node, "wrong number of arguments");
     }
     const arguments = try ctx.arena.alloc(?*c.ig_value, count);
     const extra = try ctx.arena.alloc(?types.Id, count);
     @memset(extra, null);
-    for (parts[1..], arguments, 0..) |part, *argument, index| {
+    for (operands, arguments, 0..) |part, *argument, index| {
         var value = try expression.rvalue(ctx, part);
         if (index >= found.parameters.len and ctx.isRecord(value.type)) extra[index] = value.type;
         if (index < found.parameters.len) {

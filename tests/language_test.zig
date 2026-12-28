@@ -225,6 +225,33 @@ const common_variables =
     \\
 ;
 
+const type_generic =
+    \\int printf(const char *format, ...);
+    \\static int runs;
+    \\static float pick_f(float x, int *out) { *out = 1; return x; }
+    \\static double pick_d(double x, int *out) { *out = 2; return x; }
+    \\static long double pick_l(long double x, int *out) { *out = 3; return x; }
+    \\static float both_f(float x, float y) { return x + y; }
+    \\static double both_d(double x, double y) { return x * y; }
+    \\static long double both_l(long double x, long double y) { return x - y; }
+    \\#define PICK(x, out) __builtin_tgmath(pick_f, pick_d, pick_l, x, out)
+    \\#define BOTH(x, y) __builtin_tgmath(both_f, both_d, both_l, x, y)
+    \\static float next(void) { runs++; return 6.0f; }
+    \\int main(void) {
+    \\    float f = 5; double d = 3; long double l = 2; int i = 4; char c = 1; int chosen;
+    \\#define SHOW(x) do { double r = (double)PICK(x, &chosen); printf("%g %d %zu\n", r, chosen, sizeof PICK(x, &chosen)); } while (0)
+    \\    SHOW(f); SHOW(d); SHOW(l); SHOW(i); SHOW(c); SHOW(next());
+    \\    printf("%g %g %g %g\n", (double)BOTH(f, f), (double)BOTH(f, i), (double)BOTH(f, d), (double)BOTH(l, f));
+    \\    printf("%d\n", runs);
+    \\    return 0;
+    \\}
+    \\
+;
+
+test "type-generic math picks the function the system compiler would" {
+    try behavesAsSystem(type_generic);
+}
+
 test "checked overflow builtins behave as with the system compiler" {
     try behavesAsSystem(overflow);
 }
