@@ -5,6 +5,7 @@ const types = @import("../sema/types.zig");
 const declarations = @import("declaration.zig");
 const expression = @import("expression.zig");
 const global = @import("global.zig");
+const vector = @import("vector.zig");
 const control = @import("control.zig");
 const variable_array = @import("variable_array.zig");
 const scope_exit = @import("scope_exit.zig");
@@ -135,6 +136,21 @@ pub fn compoundLiteral(ctx: *Context, node: u32) Error!context.Place {
     return .{ .type = kind, .target = .{ .address = address } };
 }
 
+fn initializeVector(ctx: *Context, node: u32, kind: types.Id, address: *c.ig_value) Error!void {
+    const lane = ctx.types.get(kind).child;
+    const stride = ctx.types.size(lane).?;
+    var value = try vector.zero(ctx, node, kind);
+    for (try global.elements(ctx, node, kind)) |element| {
+        var written = element.node;
+        if (ctx.tag(written) == .initializer_list) written = (try ctx.children(written))[0];
+        const given = try expression.convert(ctx, written, try expression.rvalue(ctx, written), lane);
+        const index: u32 = @intCast(element.offset / stride);
+        value = try ctx.check(written, c.ig_insert(ctx.function.?.builder, value, given.value.?, index));
+    }
+    const place = context.Place{ .type = kind, .target = .{ .address = address } };
+    _ = try expression.initializeWrite(ctx, node, place, .{ .type = kind, .value = value });
+}
+
 fn initialize(ctx: *Context, initial: u32, kind: types.Id, address: *c.ig_value) Error!void {
     const node = try global.unbraced(ctx, initial, kind);
     const found = ctx.types.get(kind);
@@ -149,6 +165,9 @@ fn initialize(ctx: *Context, initial: u32, kind: types.Id, address: *c.ig_value)
     if (found.kind != .array and found.kind != .record and found.kind != .vector) {
         return initialize(ctx, (try ctx.children(node))[0], kind, address);
     }
+
+    // NOTE: a vector stored whole can stay in a register, and one stored a lane at a time cannot.
+    if (found.kind == .vector and listed) return initializeVector(ctx, node, kind, address);
 
     // NOTE: what the initializer leaves out is zero.
     const zero = try expression.integer(ctx, node, types.int_type, 0);

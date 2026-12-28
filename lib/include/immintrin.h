@@ -3,11 +3,10 @@
 #define _IMMINTRIN_H_INCLUDED
 
 #include <emmintrin.h>
-
-#ifdef __AVX2__
 #include <smmintrin.h>
 #include <tmmintrin.h>
 
+#ifdef __AVX2__
 #include <avxintrin.h>
 
 #include <avx2intrin.h>

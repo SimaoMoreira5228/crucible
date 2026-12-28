@@ -32,6 +32,8 @@ const Form = enum {
     permute_doubles,
     quads,
     halves,
+    unpack_low,
+    unpack_high,
     extract_half,
     insert_half,
     horizontal,
@@ -55,6 +57,18 @@ fn shuffles() []const Shuffle {
     const single = types.float_type;
     const double = types.double_type;
     return &.{
+        .{ .name = "punpcklbw128", .form = .unpack_low, .element = char, .bytes = 16 },
+        .{ .name = "punpckhbw128", .form = .unpack_high, .element = char, .bytes = 16 },
+        .{ .name = "punpcklwd128", .form = .unpack_low, .element = short, .bytes = 16 },
+        .{ .name = "punpckhwd128", .form = .unpack_high, .element = short, .bytes = 16 },
+        .{ .name = "punpckldq128", .form = .unpack_low, .element = int, .bytes = 16 },
+        .{ .name = "punpckhdq128", .form = .unpack_high, .element = int, .bytes = 16 },
+        .{ .name = "punpcklqdq128", .form = .unpack_low, .element = long, .bytes = 16 },
+        .{ .name = "punpckhqdq128", .form = .unpack_high, .element = long, .bytes = 16 },
+        .{ .name = "unpcklps", .form = .unpack_low, .element = single, .bytes = 16 },
+        .{ .name = "unpckhps", .form = .unpack_high, .element = single, .bytes = 16 },
+        .{ .name = "unpcklpd", .form = .unpack_low, .element = double, .bytes = 16 },
+        .{ .name = "unpckhpd", .form = .unpack_high, .element = double, .bytes = 16 },
         .{ .name = "pshufd", .form = .dwords, .element = int, .bytes = 16 },
         .{ .name = "pshufd256", .form = .dwords, .element = int, .bytes = 32 },
         .{ .name = "pshuflw", .form = .low_words, .element = short, .bytes = 16 },
@@ -274,6 +288,15 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
             const b = try operand(ctx, node, arguments[1], entry.element, entry.bytes);
             const imm = try x86_builtin.immediate(ctx, node, arguments[2]);
             return try emit(ctx, node, a, b, kind, choose(entry.form, imm, per, total));
+        },
+        .unpack_low, .unpack_high => {
+            const b = try operand(ctx, node, arguments[1], entry.element, entry.bytes);
+            const first: usize = if (entry.form == .unpack_low) 0 else total / 2;
+            var picks = Picks{ .len = total };
+            for (picks.lanes[0..total], 0..) |*out, index| {
+                out.* = @intCast(first + index / 2 + index % 2 * total);
+            }
+            return try emit(ctx, node, a, b, kind, picks);
         },
         .halves => {
             const b = try operand(ctx, node, arguments[1], entry.element, entry.bytes);

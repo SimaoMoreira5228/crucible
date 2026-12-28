@@ -1132,6 +1132,18 @@ __attribute__((noinline)) static void group22(void) {
     RUND("_mm_round_pd 9", _mm_round_pd(xd[0], 9));
     RUND("_mm_round_pd 10", _mm_round_pd(xd[0], 10));
     RUND("_mm_round_pd 11", _mm_round_pd(xd[0], 11));
+    RUNR("_mm_unpacklo_epi8", _mm_unpacklo_epi8(xi[0], xi[1]));
+    RUNR("_mm_unpackhi_epi8", _mm_unpackhi_epi8(xi[0], xi[1]));
+    RUNR("_mm_unpacklo_epi16", _mm_unpacklo_epi16(xi[0], xi[1]));
+    RUNR("_mm_unpackhi_epi16", _mm_unpackhi_epi16(xi[0], xi[1]));
+    RUNR("_mm_unpacklo_epi32", _mm_unpacklo_epi32(xi[0], xi[1]));
+    RUNR("_mm_unpackhi_epi32", _mm_unpackhi_epi32(xi[0], xi[1]));
+    RUNR("_mm_unpacklo_epi64", _mm_unpacklo_epi64(xi[0], xi[1]));
+    RUNR("_mm_unpackhi_epi64", _mm_unpackhi_epi64(xi[0], xi[1]));
+    RUNF("_mm_unpacklo_ps", _mm_unpacklo_ps(xf[0], xf[1]));
+    RUNF("_mm_unpackhi_ps", _mm_unpackhi_ps(xf[0], xf[1]));
+    RUND("_mm_unpacklo_pd", _mm_unpacklo_pd(xd[0], xd[1]));
+    RUND("_mm_unpackhi_pd", _mm_unpackhi_pd(xd[0], xd[1]));
     RUND("_mm_movedup_pd", _mm_movedup_pd(xd[0]));
     RUNR("_mm_blendv_epi8", _mm_blendv_epi8(xi[0], xi[1], xi[2]));
     RUNR("_mm_blend_epi16 0", _mm_blend_epi16(xi[0], xi[1], 0));
@@ -1154,6 +1166,9 @@ __attribute__((noinline)) static void group22(void) {
     RUNR("_mm_alignr_epi8 15", _mm_alignr_epi8(xi[0], xi[1], 15));
     RUNR("_mm_alignr_epi8 16", _mm_alignr_epi8(xi[0], xi[1], 16));
     RUNR("_mm_alignr_epi8 17", _mm_alignr_epi8(xi[0], xi[1], 17));
+}
+
+__attribute__((noinline)) static void group23(void) {
     RUNR("_mm_alignr_epi8 31", _mm_alignr_epi8(xi[0], xi[1], 31));
     RUNR("_mm_alignr_epi8 32", _mm_alignr_epi8(xi[0], xi[1], 32));
     RUNR("_mm_alignr_epi8 40", _mm_alignr_epi8(xi[0], xi[1], 40));
@@ -1166,9 +1181,6 @@ __attribute__((noinline)) static void group22(void) {
     RUNR("_mm_extract_epi8 15", _mm_extract_epi8(xi[0], 15));
     RUNR("_mm_extract_epi32 0", _mm_extract_epi32(xi[0], 0));
     RUNR("_mm_extract_epi32 1", _mm_extract_epi32(xi[0], 1));
-}
-
-__attribute__((noinline)) static void group23(void) {
     RUNR("_mm_extract_epi32 2", _mm_extract_epi32(xi[0], 2));
     RUNR("_mm_extract_epi32 3", _mm_extract_epi32(xi[0], 3));
     RUNR("_mm_extract_epi64 0", _mm_extract_epi64(xi[0], 0));

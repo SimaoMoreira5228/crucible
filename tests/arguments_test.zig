@@ -223,7 +223,7 @@ test "AVX2 is selected by the last option naming it" {
     for ([_]Case{
         .{ .options = &.{ "-mavx2", "-mno-avx2" }, .avx2 = false, .avx = false },
         .{ .options = &.{ "-mno-avx2", "-mavx2" }, .avx2 = true, .avx = false },
-        .{ .options = &.{ "-mavx", "-mtune=native" }, .avx2 = null, .avx = true },
+        .{ .options = &.{ "-mavx", "-mtune=native", "-msse4.1" }, .avx2 = null, .avx = true },
         .{ .options = &.{ "-mavx", "-mno-avx" }, .avx2 = false, .avx = false },
     }) |case| {
         const parsed = (try Arguments.parse(arena.allocator(), case.options)).parsed;

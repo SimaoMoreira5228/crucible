@@ -19,6 +19,14 @@ pub const ParseResult = union(enum) {
     failed: ParseFailure,
 };
 
+// NOTE: these only let the compiler use more instructions, so baseline code still honors them.
+fn isUnusedExtension(argument: []const u8) bool {
+    for ([_][]const u8{ "-msse", "-msse2", "-msse3", "-mssse3", "-msse4", "-msse4.1", "-msse4.2" }) |option| {
+        if (std.mem.eql(u8, argument, option)) return true;
+    }
+    return false;
+}
+
 pub const Arguments = struct {
     inputs: std.ArrayList([]const u8) = .empty,
     // NOTE: objects, archives and libraries, handed to the linker in order.
@@ -150,7 +158,7 @@ pub const Arguments = struct {
             self.avx = false;
         } else if (std.mem.startsWith(u8, argument, "-march=")) {
             self.march = argument;
-        } else if (std.mem.startsWith(u8, argument, "-mtune=")) {
+        } else if (std.mem.startsWith(u8, argument, "-mtune=") or isUnusedExtension(argument)) {
             return true;
         } else if (std.mem.eql(u8, argument, "-dumpmachine")) {
             self.dump_machine = true;
