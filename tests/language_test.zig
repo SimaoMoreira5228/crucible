@@ -252,6 +252,24 @@ test "type-generic math picks the function the system compiler would" {
     try behavesAsSystem(type_generic);
 }
 
+const branch_hints =
+    \\int printf(const char *format, ...);
+    \\static volatile int x = 1, y;
+    \\static int foo(int z) {
+    \\    if (__builtin_expect(x ? y != 0 : 0, z++)) return 7;
+    \\    return z;
+    \\}
+    \\int main(void) {
+    \\    printf("%d\n", foo(10));
+    \\    return 0;
+    \\}
+    \\
+;
+
+test "the operands of a branch hint are all evaluated" {
+    try behavesAsSystem(branch_hints);
+}
+
 test "checked overflow builtins behave as with the system compiler" {
     try behavesAsSystem(overflow);
 }

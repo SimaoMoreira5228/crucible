@@ -177,8 +177,11 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
         try expression.memory(ctx, node, "memcpy", try list(ctx, arguments[0]), try list(ctx, arguments[1]), size);
         return none;
     }
-    if (eql(u8, rest, "expect")) {
-        return try expression.convert(ctx, node, try expression.rvalue(ctx, arguments[0]), types.long_type);
+    if (eql(u8, rest, "expect") and arguments.len >= 2) {
+        const value = try expression.convert(ctx, node, try expression.rvalue(ctx, arguments[0]), types.long_type);
+        // NOTE: the hinted value is evaluated too, and may have effects.
+        for (arguments[1..]) |expected| _ = try expression.rvalue(ctx, expected);
+        return value;
     }
     if (eql(u8, rest, "constant_p")) {
         const folded = if (constant.evaluate(ctx, arguments[0])) |_| true else |err| switch (err) {
