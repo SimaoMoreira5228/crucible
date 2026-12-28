@@ -341,6 +341,52 @@ test "attribute arguments may be arithmetic on sizes" {
     try behavesAsSystem(attribute_arithmetic);
 }
 
+const complex_arithmetic =
+    \\int printf(const char *format, ...);
+    \\typedef __builtin_va_list va_list;
+    \\#define va_start(a, n) __builtin_va_start(a, n)
+    \\#define va_arg(a, t) __builtin_va_arg(a, t)
+    \\#define va_end(a) __builtin_va_end(a)
+    \\#define complex _Complex
+    \\#define I (__extension__ 1.0iF)
+    \\#define CMPLX(x, y) __builtin_complex((double)(x), (double)(y))
+    \\#define CMPLXF(x, y) __builtin_complex((float)(x), (float)(y))
+    \\#define S(z) printf("%g,%g ", (double)__real__ (z), (double)__imag__ (z))
+    \\static double complex global = 1.0 + 2.0 * I;
+    \\static float complex globalf = CMPLXF(3, 4) * 2;
+    \\static const double complex table[3] = { 1, I, -2.5 - 0.5 * I };
+    \\struct holder { int k; double complex z; float complex w[2]; };
+    \\static struct holder held = { 7, 2 * I, { 1.0f, 1.0f + 1.0iF } };
+    \\static double complex twice(double complex z) { return z + z; }
+    \\static float complex swapf(float complex a, int n, float complex b) { return n ? b : a; }
+    \\static double complex total(int n, ...) {
+    \\    va_list ap; va_start(ap, n); double complex s = 0;
+    \\    for (int i = 0; i < n; i++) s += va_arg(ap, double complex);
+    \\    va_end(ap); return s;
+    \\}
+    \\int main(void) {
+    \\    volatile double d = 3; volatile float f = 2; volatile int i = 5;
+    \\    double complex a = d + 4 * I, b = 1 - 2 * I; float complex c = f + I;
+    \\    S(a + b); S(a - b); S(a * b); S(a / b); S(-a); S(~a); S(a + d); S(d - a); S(a * d); S(a / d); S(d / a); S(d * a);
+    \\    S(c * c); S(c / f); S(c + a); S(c * i); printf("\n");
+    \\    printf("%d %d %d %d %d\n", a == b, a != b, a == a, !a, a && b);
+    \\    S(global); S(globalf); S(table[0]); S(table[1]); S(table[2]); S(held.z); S(held.w[0]); S(held.w[1]); printf("\n");
+    \\    S(twice(a)); S(swapf(c, 1, 2 * c)); S(total(3, a, b, a)); printf("\n");
+    \\    a += b; S(a); a *= 2; S(a); a -= I; S(a); a /= b; S(a); a++; S(a); printf("\n");
+    \\    double complex z; __real__ z = 9; __imag__ z = -1; double *p = &__imag__ z; *p *= 3; S(z);
+    \\    double r = z; int n = z; float complex narrowed = z; S(narrowed); printf("%g %d %zu %zu\n", r, n, sizeof z, sizeof narrowed);
+    \\    double complex pick = i ? a : 0; S(pick); S(i ? c : b); S((double complex){ 5 }); printf("\n");
+    \\    S(__builtin_conj(a)); S(__builtin_cimag(a)); S(__builtin_crealf(c)); S(CMPLX(d, -0.0)); S(d + CMPLX(0, -0.0));
+    \\    S((CMPLX(__builtin_inf(), 0) * I)); S((1.0 + 2.0i) * 3.0j); printf("\n");
+    \\    return 0;
+    \\}
+    \\
+;
+
+test "complex arithmetic behaves as with the system compiler" {
+    try behavesAsSystem(complex_arithmetic);
+}
+
 test "checked overflow builtins behave as with the system compiler" {
     try behavesAsSystem(overflow);
 }

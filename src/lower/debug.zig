@@ -102,8 +102,15 @@ fn describe(ctx: *Context, node: u32, id: types.Id) Error!Ref {
         }
     }
     switch (value.kind) {
-        // NOTE: described as `void` until a complex value can exist.
-        .void, .complex => return 0,
+        .void => return 0,
+        .complex => {
+            const text: [:0]const u8 = switch (value.bits) {
+                64 => "complex float",
+                128 => "complex double",
+                else => "complex long double",
+            };
+            return base(ctx, node, text, value.bits / 8, c.IG_DEBUG_COMPLEX_FLOAT);
+        },
         .boolean => return base(ctx, node, "_Bool", 1, c.IG_DEBUG_BOOLEAN),
         .integer => {
             if (value.enum_identity) |identity| {

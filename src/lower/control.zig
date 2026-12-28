@@ -136,6 +136,8 @@ pub fn select(ctx: *Context, node: u32, parts: []const u32) Error!Value {
     var kind = first.type;
     if (ctx.types.isArithmetic(first.type) and ctx.types.isArithmetic(second.type)) {
         kind = ctx.types.common(first.type, second.type);
+    } else if (ctx.types.get(first.type).kind == .complex or ctx.types.get(second.type).kind == .complex) {
+        kind = ctx.types.common(first.type, second.type);
     } else if (ctx.types.get(second.type).kind == .pointer) {
         kind = try pointerArms(ctx, first.type, parts[1], second.type, parts[2]);
     }

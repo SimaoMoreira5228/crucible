@@ -205,6 +205,15 @@ pub fn isFloating(text: []const u8) bool {
     return std.mem.findAny(u8, text, ".eE") != null;
 }
 
+// NOTE: GNU writes an imaginary constant with an `i` or `j` among its suffixes.
+pub fn isImaginary(text: []const u8) bool {
+    var end = text.len;
+    while (end > 0 and std.mem.findScalar(u8, "fFlLiIjJ", text[end - 1]) != null) : (end -= 1) {
+        if (std.mem.findScalar(u8, "iIjJ", text[end - 1]) != null) return isFloating(text[0 .. end - 1]);
+    }
+    return false;
+}
+
 pub const Float = struct {
     value: f64,
     type: types.Id,
@@ -215,12 +224,15 @@ pub const Float = struct {
 pub fn float(ctx: *Context, node: u32) Error!Float {
     var text = ctx.token(node).text;
     var kind = types.double_type;
-    switch (std.ascii.toLower(text[text.len - 1])) {
-        'f' => kind = types.float_type,
-        'l' => kind = types.long_double,
-        else => {},
+    const imaginary = isImaginary(text);
+    while (text.len > 0) : (text = text[0 .. text.len - 1]) {
+        switch (std.ascii.toLower(text[text.len - 1])) {
+            'f' => kind = types.float_type,
+            'l' => kind = types.long_double,
+            'i', 'j' => if (!imaginary) break,
+            else => break,
+        }
     }
-    if (kind != types.double_type) text = text[0 .. text.len - 1];
     if (kind == types.long_double) {
         var spelled: std.ArrayList(u8) = .empty;
         for (text) |byte| {

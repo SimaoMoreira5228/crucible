@@ -489,7 +489,7 @@ fn definition(ctx: *Context, node: u32) Error!void {
             try ctx.succeed(node, c.ig_builder_def(function.builder, handle, narrowed.value));
         }
         const stored = ctx.types.get(wanted);
-        const needs_memory = stored.kind == .array or stored.kind == .record or stored.kind == .vector or
+        const needs_memory = stored.kind == .array or ctx.isRecord(wanted) or stored.kind == .vector or
             ctx.types.isVolatile(wanted) or ctx.types.isAtomic(wanted) or
             function.addressed.contains(parameter_id) or (ctx.memory_locals and keptInMemory(ctx, wanted));
         if (!needs_memory) {

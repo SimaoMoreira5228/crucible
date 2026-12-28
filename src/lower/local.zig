@@ -101,7 +101,7 @@ fn variable(
     const size = ctx.types.size(kind) orelse return ctx.fail(node, "a variable of incomplete type");
 
     const kind_type = ctx.types.get(kind);
-    const needs_memory = kind_type.kind == .array or kind_type.kind == .record or kind_type.kind == .vector or
+    const needs_memory = kind_type.kind == .array or ctx.isRecord(kind) or kind_type.kind == .vector or
         ctx.types.isVolatile(kind) or ctx.types.isAtomic(kind) or function.addressed.contains(id) or
         note.cleanup != null or (ctx.memory_locals and module.keptInMemory(ctx, kind));
     if (!needs_memory) {

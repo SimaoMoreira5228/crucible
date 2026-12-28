@@ -524,15 +524,13 @@ test "an attribute argument that needs types from the program is refused, not gu
     try fails(source, "this attribute is not supported yet");
 }
 
-test "complex types may be declared but their values are refused" {
+test "what complex arithmetic does not cover yet is refused" {
     try compiles("double _Complex cabs_like(double _Complex); float _Complex *p; int n = sizeof(double _Complex);");
-    const refused = "complex numbers are not supported yet";
-    try fails("int f(void) { double _Complex z; z = 2; return 0; }", refused);
-    try fails("double _Complex *p; double f(void) { return *p; }", refused);
-    try fails("double _Complex g(void); void f(void) { g(); }", refused);
-    try fails("void g(float _Complex); void f(void) { g(1.0f); }", refused);
-    try fails("double _Complex z = 1.0;", refused);
-    try fails("struct s { double _Complex parts[2]; };", refused);
+    const wide = "_Complex long double is not supported yet";
+    try fails("int f(void) { long double _Complex z; z = 2; return 0; }", wide);
+    try fails("long double _Complex g(void); void f(void) { g(); }", wide);
+    try fails("struct s { long double _Complex parts[2]; };", wide);
+    try fails("long double _Complex z = 1.0;", wide);
 }
 
 test "what is not supported yet is reported, not compiled" {

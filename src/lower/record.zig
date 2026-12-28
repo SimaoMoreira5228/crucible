@@ -1,4 +1,5 @@
 const std = @import("std");
+const complex = @import("complex.zig");
 const c = @import("ingot");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
@@ -65,7 +66,7 @@ fn define(ctx: *Context, node: u32, record: *types.Record, parts: []const u32) E
         const inner = try ctx.children(part);
         const specified = try declaration.specifiers(ctx, inner);
         const declarators = inner[specified.count..];
-        if (declarators.len == 0 and ctx.isRecord(specified.type)) {
+        if (declarators.len == 0 and ctx.types.get(specified.type).kind == .record) {
             try addMember(ctx, part, &fields, &members, .{ .kind = specified.type }, null, try ctx.note(part));
             continue;
         }
@@ -145,7 +146,6 @@ fn addMember(
     // NOTE: a flexible array member takes no room.
     const flexible = found.kind == .array and found.count == null and found.length == null;
     if (found.length != null) return ctx.fail(node, "variable length members are not supported");
-    // NOTE: passing the record by value would need to know how a complex member travels.
     var element = kind;
     while (ctx.types.get(element).kind == .array) element = ctx.types.get(element).child;
     if (ctx.types.get(element).kind == .complex) _ = try ctx.irType(node, element);
@@ -231,11 +231,36 @@ fn leaves(ctx: *Context, node: u32, kind: types.Id, base: u64, out: *std.ArrayLi
                 try leaves(ctx, node, found.child, base + index * stride, out);
             }
         },
+        .complex => {
+            const part = complex.partType(ctx, kind);
+            for (0..2) |index| try leaves(ctx, node, part, base + index * ctx.types.size(part).?, out);
+        },
         else => try out.append(ctx.arena, .{ .type = try ctx.irType(node, kind), .offset = @intCast(base) }),
     }
 }
 
+// NOTE: a complex value is classified as the struct of its two parts.
+fn complexLayout(ctx: *Context, node: u32, kind: types.Id) Error!*const c.ig_struct {
+    _ = try ctx.irType(node, kind);
+    const slot = &ctx.complex_layouts[@intFromBool(ctx.types.get(kind).bits == 128)];
+    if (slot.*) |known| return known;
+    var fields: std.ArrayList(c.ig_field) = .empty;
+    try leaves(ctx, node, kind, 0, &fields);
+    const name: [*:0]const u8 = if (ctx.types.get(kind).bits == 128) "complex.double" else "complex.float";
+    const made = try ctx.check(node, c.ig_module_add_struct(
+        ctx.module,
+        name,
+        @intCast(ctx.types.size(kind).?),
+        ctx.types.alignment(kind),
+        fields.items.ptr,
+        fields.items.len,
+    ));
+    slot.* = made;
+    return made;
+}
+
 pub fn layout(ctx: *Context, node: u32, kind: types.Id) Error!*const c.ig_struct {
+    if (complex.is(ctx, kind)) return complexLayout(ctx, node, kind);
     const record = ctx.types.get(kind).record.?;
     if (record.layout) |known| return @ptrCast(known);
     if (!record.complete) return ctx.fail(node, "an incomplete type passed by value");

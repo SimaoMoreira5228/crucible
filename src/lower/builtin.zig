@@ -12,6 +12,7 @@ const x86_builtin = @import("x86_builtin.zig");
 const vector = @import("vector.zig");
 const overflow = @import("overflow.zig");
 const tgmath = @import("tgmath.zig");
+const complex = @import("complex.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -161,6 +162,8 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
     if (eql(u8, rest, "shufflevector")) return try vector.shuffle(ctx, node, arguments);
     if (eql(u8, rest, "shuffle")) return try vector.shuffleByMask(ctx, node, arguments);
     if (eql(u8, rest, "tgmath")) return try tgmath.call(ctx, node, arguments);
+    if (eql(u8, rest, "complex")) return try complex.build(ctx, node, arguments);
+    if (complex.accessor(rest)) |found| return try complex.apply(ctx, node, found, arguments);
     if (std.mem.startsWith(u8, rest, "ia32_")) {
         if (try x86_builtin.call(ctx, node, rest["ia32_".len..], arguments)) |result| return result;
     }

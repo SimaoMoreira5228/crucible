@@ -3,6 +3,7 @@ const c = @import("ingot");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const vector = @import("vector.zig");
+const complex = @import("complex.zig");
 const constant = @import("constant.zig");
 const literal = @import("literal.zig");
 const declaration = @import("declaration.zig");
@@ -26,6 +27,7 @@ const Place = context.Place;
 
 pub const convert = conversion.convert;
 pub const truth = conversion.truth;
+pub const invert = conversion.invert;
 
 fn builder(ctx: *Context) *c.ig_builder {
     return ctx.function.?.builder;
@@ -104,7 +106,7 @@ pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
                 };
             }
             if (found.kind == .function) return .{ .type = try ctx.types.pointer(ctx.arena, place.type), .value = address };
-            if (found.kind == .record) return .{ .type = place.type, .value = address };
+            if (found.kind == .record or found.kind == .complex) return .{ .type = place.type, .value = address };
             if (found.atomic != null) {
                 const result = try atomic.load(ctx, node, address, plain, c.IG_ORDERING_SEQ_CST);
                 if (secret) if (result.value) |raw| try ctx.succeed(node, c.ig_mark_secret(b, raw));
@@ -236,6 +238,10 @@ pub fn lvalue(ctx: *Context, node: u32) Error!Place {
             }
         },
         .unary => {
+            const half = std.mem.trim(u8, ctx.token(node).text, "_");
+            if (std.mem.eql(u8, half, "real") or std.mem.eql(u8, half, "imag")) {
+                return complexPart(ctx, node, half[0] == 'i');
+            }
             if (!std.mem.eql(u8, ctx.token(node).text, "*")) return ctx.fail(node, "not something that can be assigned to");
             const pointer = try rvalue(ctx, (try ctx.children(node))[0]);
             return dereference(ctx, node, pointer);
@@ -265,6 +271,18 @@ pub fn lvalue(ctx: *Context, node: u32) Error!Place {
         .generic => return lvalue(ctx, try generic(ctx, node)),
         else => return ctx.fail(node, "not something that can be assigned to"),
     }
+}
+
+fn complexPart(ctx: *Context, node: u32, second: bool) Error!Place {
+    var place = try lvalue(ctx, (try ctx.children(node))[0]);
+    if (!complex.is(ctx, place.type) or place.target != .address) {
+        if (second or !ctx.types.isArithmetic(place.type)) return ctx.fail(node, "not something that can be assigned to");
+        return place;
+    }
+    const value = Value{ .type = place.type, .value = place.target.address };
+    place.type = try inheritQualifiers(ctx, complex.partType(ctx, place.type), ctx.types.get(place.type).qualifiers);
+    place.target = .{ .address = try complex.address(ctx, node, value, second) };
+    return place;
 }
 
 fn member(ctx: *Context, node: u32) Error!Place {
@@ -326,6 +344,13 @@ pub fn rvalue(ctx: *Context, node: u32) Error!Value {
     const b = builder(ctx);
     switch (ctx.tag(node)) {
         .number, .character => {
+            if (ctx.tag(node) == .number and literal.isImaginary(ctx.token(node).text)) {
+                const found = try literal.float(ctx, node);
+                if (found.type == types.long_double) return ctx.fail(node, "_Complex long double is not supported yet");
+                const ty = try ctx.irType(node, found.type);
+                const part = try ctx.check(node, c.ig_const_float(b, ty, found.value));
+                return complex.imaginary(ctx, node, found.type, part);
+            }
             if (ctx.tag(node) == .number and literal.isFloating(ctx.token(node).text)) {
                 const found = try literal.float(ctx, node);
                 const ty = try ctx.irType(node, found.type);

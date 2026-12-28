@@ -2,6 +2,7 @@ const c = @import("ingot");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const vector = @import("vector.zig");
+const complex = @import("complex.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -11,9 +12,7 @@ pub fn convert(ctx: *Context, node: u32, from: Value, to: types.Id) Error!Value 
     const target = ctx.types.get(to);
     if (target.kind == .void) return .{ .type = to };
     const value = from.value orelse return ctx.fail(node, "a void value is used");
-    // NOTE: lowering either type reports that complex values are not supported.
-    if (target.kind == .complex) _ = try ctx.irType(node, to);
-    if (ctx.types.get(from.type).kind == .complex) _ = try ctx.irType(node, from.type);
+    if (complex.is(ctx, to) or complex.is(ctx, from.type)) return complex.convert(ctx, node, from, to);
     if (ctx.isRecord(to)) {
         if (!ctx.types.same(ctx.types.plain(from.type), ctx.types.plain(to))) {
             return ctx.fail(node, "incompatible struct or union");
@@ -86,6 +85,7 @@ pub fn truth(ctx: *Context, node: u32, from: Value) Error!*c.ig_value {
     const ty = try ctx.irType(node, from.type);
     const kind = ctx.types.get(from.type).kind;
     if (kind == .vector) return ctx.fail(node, "a vector cannot be used as a condition");
+    if (kind == .complex) return complex.truth(ctx, node, from);
     if (kind == .floating) {
         // NOTE: a NaN is not zero, so the ordered equality is what gets inverted.
         const zero = try ctx.floatingZero(node, from.type);

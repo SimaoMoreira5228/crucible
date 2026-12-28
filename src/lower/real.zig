@@ -143,6 +143,7 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Number {
     }
     switch (ctx.tag(node)) {
         .number => {
+            if (literal.isImaginary(ctx.token(node).text)) return ctx.fail(node, "not an arithmetic constant expression");
             const found = try literal.float(ctx, node);
             return .{ .type = found.type, .narrow = found.value, .wide = found.wide };
         },

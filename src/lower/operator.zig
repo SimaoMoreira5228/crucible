@@ -8,6 +8,7 @@ const variable_array = @import("variable_array.zig");
 const control = @import("control.zig");
 const conversion = @import("convert.zig");
 const vector = @import("vector.zig");
+const complex = @import("complex.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -17,6 +18,7 @@ pub fn apply(ctx: *Context, node: u32, text: []const u8, left: Value, right: Val
     const a = ctx.types.get(left.type);
     const b = ctx.types.get(right.type);
     if (a.kind == .vector or b.kind == .vector) return vector.binary(ctx, node, text, left, right);
+    if (a.kind == .complex or b.kind == .complex) return complex.binary(ctx, node, text, left, right);
     if (a.kind == .pointer or b.kind == .pointer) return pointerOperator(ctx, node, text, left, right);
     if (ctx.types.isFloating(left.type) or ctx.types.isFloating(right.type)) return floatingOperator(ctx, node, text, left, right);
     if (!ctx.types.isInteger(left.type) or !ctx.types.isInteger(right.type)) return ctx.fail(node, "invalid operands");
@@ -210,6 +212,15 @@ pub fn unary(ctx: *Context, node: u32) Error!Value {
     }
 
     const value = try expression.rvalue(ctx, operand);
+    const half = std.mem.trim(u8, text, "_");
+    if (eql(u8, half, "real") or eql(u8, half, "imag")) {
+        const second = half[0] == 'i';
+        if (complex.is(ctx, value.type)) return complex.read(ctx, node, value, second);
+        if (!ctx.types.isArithmetic(value.type)) return ctx.fail(node, "invalid operand");
+        if (!second) return value;
+        const zero = try expression.integer(ctx, node, types.int_type, 0);
+        return expression.convert(ctx, node, zero, value.type);
+    }
     if (eql(u8, text, "!")) {
         const set = try expression.truth(ctx, node, value);
         const builder = ctx.function.?.builder;
@@ -217,6 +228,7 @@ pub fn unary(ctx: *Context, node: u32) Error!Value {
         return compare(ctx, node, c.IG_CMP_EQ, set, zero);
     }
     if (vector.is(ctx, value.type)) return vector.unary(ctx, node, text, value);
+    if (complex.is(ctx, value.type)) return complex.unary(ctx, node, text, value);
     if (ctx.types.isFloating(value.type)) {
         if (eql(u8, text, "+")) return value;
         if (!eql(u8, text, "-")) return ctx.fail(node, "invalid operand");

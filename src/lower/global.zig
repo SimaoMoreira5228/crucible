@@ -6,6 +6,7 @@ const types = @import("../sema/types.zig");
 const declaration = @import("declaration.zig");
 const constant = @import("constant.zig");
 const real = @import("real.zig");
+const complex = @import("complex.zig");
 const literal = @import("literal.zig");
 const address = @import("address.zig");
 const record = @import("record.zig");
@@ -241,11 +242,18 @@ fn encode(ctx: *Context, initial: u32, kind: types.Id, image: *Image, at: usize)
         return;
     }
 
-    if (found.kind == .complex) _ = try ctx.irType(node, kind);
     forget(image, at, size);
     var value = node;
     if (ctx.tag(node) == .initializer_list) value = (try ctx.children(node))[0];
     var result: u64 = 0;
+    if (found.kind == .complex) {
+        const half = size / 2;
+        for (try complex.initializer(ctx, value, kind), 0..) |part, index| {
+            const bits: u64 = if (half == 4) @as(u32, @bitCast(@as(f32, @floatCast(part)))) else @bitCast(part);
+            for (image.bytes[at + index * half ..][0..half], 0..) |*byte, offset| byte.* = @truncate(bits >> @intCast(offset * 8));
+        }
+        return;
+    }
     if (found.kind == .floating) {
         _ = try ctx.irType(node, kind);
         const number = try real.convert(ctx, node, try real.evaluate(ctx, value), kind);

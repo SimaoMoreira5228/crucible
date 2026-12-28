@@ -211,6 +211,7 @@ pub const Context = struct {
     tags: std.AutoHashMapUnmanaged(Id, types.Id) = .empty,
     shadowed: std.ArrayList(Shadowed) = .empty,
     records: u32 = 0,
+    complex_layouts: [2]?*const c.ig_struct = .{ null, null },
     function: ?*Function = null,
     strings: u32 = 0,
     special_globals: u32 = 0,
@@ -364,9 +365,10 @@ pub const Context = struct {
         }
     }
 
-    // NOTE: a struct or union value is carried as the address of an object holding it.
+    // NOTE: a struct, union or complex value is carried as the address of an object holding it.
     pub fn isRecord(self: *const Context, id: types.Id) bool {
-        return self.types.get(id).kind == .record;
+        const kind = self.types.get(id).kind;
+        return kind == .record or kind == .complex;
     }
 
     pub fn note(self: *Context, node: u32) Error!ast.Note {
@@ -412,7 +414,10 @@ pub const Context = struct {
             } else c.ig_type_ptr(self.context),
             .function, .array, .record => c.ig_type_ptr(self.context),
             .vector => return vector.irType(self, node, id),
-            .complex => return self.fail(node, "complex numbers are not supported yet"),
+            .complex => if (value.bits <= 128)
+                c.ig_type_ptr(self.context)
+            else
+                return self.fail(node, "_Complex long double is not supported yet"),
         };
         return result orelse self.fail(node, "out of types");
     }
