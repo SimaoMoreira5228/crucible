@@ -1,6 +1,7 @@
 const std = @import("std");
 const c = @import("ingot");
 const context = @import("context.zig");
+const inline_asm = @import("inline_asm.zig");
 const types = @import("../sema/types.zig");
 const declarations = @import("declaration.zig");
 const statement = @import("statement.zig");
@@ -248,7 +249,7 @@ fn findAddressed(ctx: *Context, node: u32, function: *context.Function) Error!vo
                 try function.addressed_labels.append(ctx.arena, id);
             }
         }
-        if (ctx.tag(index) != .unary or !std.mem.eql(u8, ctx.token(index).text, "&")) continue;
+        if (!try inline_asm.takesAddress(ctx, index)) continue;
         const operand = index - 1;
         if (ctx.tag(operand) == .identifier) try function.addressed.put(ctx.arena, ctx.token(operand).id, {});
     }

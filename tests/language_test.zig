@@ -387,6 +387,30 @@ test "complex arithmetic behaves as with the system compiler" {
     try behavesAsSystem(complex_arithmetic);
 }
 
+const assembly_operands =
+    \\int printf(const char *f, ...);
+    \\int main(void) {
+    \\    int x = 5, mem = 40, r, old = 2;
+    \\    unsigned u = 0x01020304;
+    \\    long sys;
+    \\    __asm__("movl %1, %0" : "=r"(r) : "m"(mem));                printf("%d ", r);
+    \\    __asm__ volatile("addl %1, %0" : "+m"(mem) : "r"(x));       printf("%d ", mem);
+    \\    __asm__ volatile("lock; addl $1, %0" : "+m"(mem));          printf("%d ", mem);
+    \\    __asm__ volatile("lock; xaddl %0, %1" : "+r"(old), "+m"(mem)); printf("%d %d ", old, mem);
+    \\    __asm__("bswap %0" : "+r"(u));                              printf("%x ", u);
+    \\    __asm__("incl %0" : "+m"(mem));                             printf("%d ", mem);
+    \\    __asm__("lea 3(%1,%1,4), %0" : "=r"(r) : "r"((long)x));     printf("%d ", r);
+    \\    __asm__("shll %%cl, %0" : "+r"(x) : "c"(3));                printf("%d ", x);
+    \\    __asm__ volatile("syscall" : "=a"(sys) : "a"(39L) : "rcx", "r11", "memory"); printf("%d ", sys > 0);
+    \\    __asm__("mov %[in], %[out]" : [out] "=r"(r) : [in] "rm"(mem)); printf("%d\n", r);
+    \\    return 0;
+    \\}
+;
+
+test "asm with memory, named and locked operands behaves as with the system compiler" {
+    try behavesAsSystem(assembly_operands);
+}
+
 test "checked overflow builtins behave as with the system compiler" {
     try behavesAsSystem(overflow);
 }

@@ -495,8 +495,8 @@ test "inline assembly the backend cannot take is named where it is written" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const cases = [_]struct { source: []const u8, message: []const u8 }{
-        .{ .source = "int f(int x) {\n__asm__(\"imul %0, %0\" : \"+r\"(x));\nreturn x; }", .message = "instruction \"imul %0, %0\"" },
-        .{ .source = "int f(int x) {\n__asm__(\"nop\" : \"+m\"(x));\nreturn x; }", .message = "constraint \"=m\"" },
+        .{ .source = "int f(int x) {\n__asm__(\"pdep %0, %0, %0\" : \"+r\"(x));\nreturn x; }", .message = "instruction \"pdep %0, %0, %0\"" },
+        .{ .source = "int f(int x) {\n__asm__(\"nop\" : \"+x\"(x));\nreturn x; }", .message = "constraint \"=x\"" },
         .{ .source = "void f(void) {\n__asm__(\"nop\" ::: \"xmm0\"); }", .message = "clobber \"xmm0\"" },
         .{ .source = "void f(double d) {\n__asm__(\"nop\" :: \"x\"(d)); }", .message = "integers or pointers" },
     };
@@ -548,7 +548,7 @@ test "what is not supported yet is reported, not compiled" {
         "struct s { int *const pointer; }; void f(struct s *a, struct s *b) { *a = *b; }",
         "int * _Atomic p;",
         "int f(void); int f(int n) { return n; }",
-        "int f(int x) { __asm__(\"incl %0\" : \"+r\"(x)); return x; }",
+        "int f(int x) { __asm__(\"pdep %0, %0, %0\" : \"+r\"(x)); return x; }",
         "void g(void *); void f(int n) { while (n--) g(__builtin_alloca(8)); }",
         "struct s { int x; } v; int f(void) { return v.y; }",
         "int f(void) { return y; }",
