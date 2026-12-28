@@ -102,6 +102,11 @@ const abi_header =
     \\long cross_wide(long a, long b, long c, long d, long e, __int128 w, long z);
     \\long cross_wide_after(long a, long b, long c, long d, long e, long f, long g, __int128 w, long z);
     \\long cross_wide_sum(int skipped, ...);
+    \\struct wide_text { char c[75]; };
+    \\struct table { long i[512]; };
+    \\struct __attribute__((aligned(32))) quad { double a, b, c, d; };
+    \\long cross_blocks(long a, struct wide_text x, struct table t, struct wide_text y, long z);
+    \\long cross_quad_sum(int skipped, ...);
     \\
 ;
 
@@ -146,6 +151,21 @@ const crucible_abi_provider =
     \\}
     \\long cross_wide_after(long a, long b, long c, long d, long e, long f, long g, __int128 w, long z) {
     \\    return a + g + (long)w + 3 * (long)(w >> 64) + 7 * z;
+    \\}
+    \\long cross_blocks(long a, struct wide_text x, struct table t, struct wide_text y, long z) {
+    \\    long s = a + 1000 * z + t.i[100] + t.i[511];
+    \\    for (int i = 0; i < 75; i++) s = s * 3 + x.c[i] + 7 * y.c[i];
+    \\    x.c[0]++;
+    \\    return s;
+    \\}
+    \\long cross_quad_sum(int skipped, ...) {
+    \\    __builtin_va_list args;
+    \\    __builtin_va_start(args, skipped);
+    \\    for (int index = 0; index < skipped; index++) (void)__builtin_va_arg(args, double);
+    \\    struct quad q = __builtin_va_arg(args, struct quad);
+    \\    long z = __builtin_va_arg(args, long);
+    \\    __builtin_va_end(args);
+    \\    return (long)(q.a + 10 * q.b + 100 * q.c + 1000 * q.d) + 100000 * z;
     \\}
     \\long cross_wide_sum(int skipped, ...) {
     \\    __builtin_va_list args;
@@ -202,6 +222,21 @@ const system_abi_provider =
     \\long cross_wide_after(long a, long b, long c, long d, long e, long f, long g, __int128 w, long z) {
     \\    return a + g + (long)w + 3 * (long)(w >> 64) + 7 * z;
     \\}
+    \\long cross_blocks(long a, struct wide_text x, struct table t, struct wide_text y, long z) {
+    \\    long s = a + 1000 * z + t.i[100] + t.i[511];
+    \\    for (int i = 0; i < 75; i++) s = s * 3 + x.c[i] + 7 * y.c[i];
+    \\    x.c[0]++;
+    \\    return s;
+    \\}
+    \\long cross_quad_sum(int skipped, ...) {
+    \\    __builtin_va_list args;
+    \\    __builtin_va_start(args, skipped);
+    \\    for (int index = 0; index < skipped; index++) (void)__builtin_va_arg(args, double);
+    \\    struct quad q = __builtin_va_arg(args, struct quad);
+    \\    long z = __builtin_va_arg(args, long);
+    \\    __builtin_va_end(args);
+    \\    return (long)(q.a + 10 * q.b + 100 * q.c + 1000 * q.d) + 100000 * z;
+    \\}
     \\long cross_wide_sum(int skipped, ...) {
     \\    __builtin_va_list args;
     \\    __builtin_va_start(args, skipped);
@@ -247,6 +282,17 @@ const abi_caller =
     \\    if (cross_wide_sum(3, 0L, 0L, 0L, w, 9L) != 140) return 15;
     \\    if (cross_wide_sum(4, 0L, 0L, 0L, 0L, w, 9L) != 140) return 16;
     \\    if (cross_wide_sum(6, 0L, 0L, 0L, 0L, 0L, 0L, w, 9L) != 140) return 17;
+    \\    struct wide_text x, y;
+    \\    struct table rows;
+    \\    for (int i = 0; i < 75; i++) x.c[i] = i, y.c[i] = 75 - i;
+    \\    for (int i = 0; i < 512; i++) rows.i[i] = 3 * i;
+    \\    long expected = 5 + 1000 * 9 + 300 + 1533;
+    \\    for (int i = 0; i < 75; i++) expected = expected * 3 + x.c[i] + 7 * y.c[i];
+    \\    if (cross_blocks(5, x, rows, y, 9) != expected || x.c[0] != 0) return 18;
+    \\    struct quad four = {1, 2, 3, 4};
+    \\    if (cross_quad_sum(0, four, 6L) != 604321) return 19;
+    \\    if (cross_quad_sum(9, 0., 0., 0., 0., 0., 0., 0., 0., 0., four, 6L) != 604321) return 20;
+    \\    if (cross_quad_sum(10, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., four, 6L) != 604321) return 21;
     \\    return 0;
     \\}
     \\
