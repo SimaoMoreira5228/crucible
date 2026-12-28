@@ -183,6 +183,7 @@ fn parseCommand(
     const predefines = try std.mem.concat(arena, u8, &.{
         system.predefines,
         if (avx2) toolchain.avx2_predefines else "",
+        toolchain.optimizationPredefines(parsed.optimization),
         parsed.definitions.items,
     });
     const options = crucible.Options{

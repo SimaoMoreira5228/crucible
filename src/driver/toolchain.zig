@@ -51,6 +51,13 @@ pub const avx2_predefines =
     \\
 ;
 
+// NOTE: the probe runs unoptimized, and headers drop `always_inline` when they see `__NO_INLINE__`.
+// TODO: define `__OPTIMIZE__` once builtins take arguments that are only constant after inlining;
+// the system intrinsic headers pass parameters to them under it.
+pub fn optimizationPredefines(level: u8) []const u8 {
+    return if (level == 0) "" else "#undef __NO_INLINE__\n";
+}
+
 pub fn selectsAvx2(arena: std.mem.Allocator, io: std.Io, arguments: Arguments) !bool {
     var enabled = arguments.avx2 orelse false;
     if (arguments.avx2 == null) {

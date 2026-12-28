@@ -150,6 +150,7 @@ pub fn main(init: std.process.Init) !void {
         .predefines = try std.mem.concat(arena, u8, &.{
             system.predefines,
             if (avx2) toolchain.avx2_predefines else "",
+            toolchain.optimizationPredefines(arguments.optimization),
             arguments.definitions.items,
         }),
         .cache = if (arguments.lexical_cache) &lexical_cache else null,
