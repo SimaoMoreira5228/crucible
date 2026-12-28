@@ -34,6 +34,7 @@ pub const Visibility = ast.Visibility;
 
 pub const Settings = struct {
     optimization: u8 = 0,
+    optimize_size: bool = false,
     emit: Emit = .object,
     // NOTE: position independent code, as a shared library needs.
     pic: bool = false,
@@ -532,6 +533,7 @@ fn compilePass(
             } };
             var options = std.mem.zeroes(c.ig_options);
             options.opt_level = settings.optimization;
+            options.optimize_size = @intFromBool(settings.optimize_size);
             options.pic = @intFromBool(settings.pic);
             options.keep_frame_pointer = @intFromBool(settings.keep_frame_pointer);
             options.debug_info = @intFromBool(settings.debug);
@@ -600,6 +602,7 @@ pub fn compileJit(
             defer if (!added) c.ig_jit_free(jit);
             var options = std.mem.zeroes(c.ig_options);
             options.opt_level = settings.optimization;
+            options.optimize_size = @intFromBool(settings.optimize_size);
             options.pic = @intFromBool(settings.pic);
             options.keep_frame_pointer = @intFromBool(settings.keep_frame_pointer);
             options.debug_info = @intFromBool(settings.debug);

@@ -194,6 +194,7 @@ fn parseCommand(
     };
     const settings = crucible.Settings{
         .optimization = parsed.optimization,
+        .optimize_size = parsed.optimize_size,
         .avx2 = avx2,
         .emit = .object,
         .pic = parsed.pic,

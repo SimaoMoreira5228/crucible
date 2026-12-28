@@ -40,6 +40,7 @@ pub const Arguments = struct {
     compile_only: bool = false,
     emit_ir: bool = false,
     optimization: u8 = 0,
+    optimize_size: bool = false,
     preprocess_only: bool = false,
     standard: ?[]const u8 = null,
     dump_machine: bool = false,
@@ -306,7 +307,9 @@ pub const Arguments = struct {
                 result.preprocess_only = true;
             } else if (oneOf(argument, &.{ "-Os", "-Oz" })) {
                 result.optimization = 2;
+                result.optimize_size = true;
             } else if (argument[1] == 'O') {
+                result.optimize_size = false;
                 if (argument.len == 2) {
                     result.optimization = 1;
                 } else if (argument.len == 3 and argument[2] >= '0' and argument[2] <= '3') {

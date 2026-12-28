@@ -264,6 +264,7 @@ pub fn entryKey(
     for (options.quote_directories) |directory| hashBytes(&hasher, directory);
     hasher.update(&.{
         settings.optimization,
+        @intFromBool(settings.optimize_size),
         @intFromBool(settings.pic),
         @intFromBool(settings.keep_frame_pointer),
         @intFromBool(settings.debug),

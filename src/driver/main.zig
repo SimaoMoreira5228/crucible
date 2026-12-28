@@ -489,6 +489,7 @@ fn compileOne(
     var warnings: std.ArrayList(crucible.Warning) = .empty;
     const settings = crucible.Settings{
         .optimization = arguments.optimization,
+        .optimize_size = arguments.optimize_size,
         .avx2 = arguments.avx2 orelse false,
         .emit = if (arguments.emit_ir) .ir else .object,
         .pic = arguments.pic,
