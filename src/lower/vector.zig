@@ -240,6 +240,60 @@ pub fn shuffle(ctx: *Context, node: u32, arguments: []const u32) Error!Value {
 }
 
 // NOTE: a lane is reached through memory, so a vector that is not an object is first put in one.
+// NOTE: GCC's `__builtin_shuffle`, whose mask is a value and picks modulo the elements it has to pick from. The
+// sources go to memory, one after the other, so that each element can be read at an index found at run time.
+pub fn shuffleByMask(ctx: *Context, node: u32, arguments: []const u32) Error!Value {
+    if (arguments.len != 2 and arguments.len != 3) return ctx.fail(node, "wrong number of arguments");
+    const first = try expression.rvalue(ctx, arguments[0]);
+    const second = if (arguments.len == 3) try expression.rvalue(ctx, arguments[1]) else null;
+    const mask = try expression.rvalue(ctx, arguments[arguments.len - 1]);
+    if (!is(ctx, first.type) or !is(ctx, mask.type)) return ctx.fail(node, "only vectors can be shuffled");
+    const kind = ctx.types.plain(first.type);
+    const source = ctx.types.get(kind);
+    const picks = ctx.types.get(ctx.types.plain(mask.type));
+    const count = source.count.?;
+    const width = ctx.types.size(source.child).?;
+    if (!ctx.types.isInteger(picks.child) or picks.count.? != count or ctx.types.size(picks.child).? != width) {
+        return ctx.fail(node, "a shuffle mask holds one integer of the element's size for each element");
+    }
+    if (second) |other| {
+        if (!ctx.types.same(ctx.types.plain(other.type), kind)) return ctx.fail(node, "the shuffled vectors differ");
+    }
+
+    const builder = ctx.function.?.builder;
+    const size = ctx.types.size(kind).?;
+    const alignment: u32 = @intCast(size);
+    const sources = try control.allocate(ctx, node, 2 * size, alignment);
+    _ = try ctx.check(node, c.ig_store(builder, sources, first.value, 0, 0));
+    if (second) |other| {
+        const above = try expression.offset(ctx, node, sources, size);
+        _ = try ctx.check(node, c.ig_store(builder, above, other.value, 0, 0));
+    }
+    const indices = try control.allocate(ctx, node, size, alignment);
+    _ = try ctx.check(node, c.ig_store(builder, indices, mask.value, 0, 0));
+    const result = try control.allocate(ctx, node, size, alignment);
+
+    const element = try ctx.irType(node, source.child);
+    const picked = try ctx.irType(node, picks.child);
+    const long = try ctx.irType(node, types.unsigned_long);
+    const limit = if (second == null) count else 2 * count;
+    const modulo = try ctx.check(node, c.ig_const_int(builder, long, @intCast(limit - 1)));
+    const step = try ctx.check(node, c.ig_const_int(builder, long, @intCast(width)));
+    for (0..count) |index| {
+        const at = try expression.offset(ctx, node, indices, index * width);
+        const read = try ctx.check(node, c.ig_load(builder, picked, at, 0, 0));
+        const pick = try expression.convert(ctx, node, .{ .type = picks.child, .value = read }, types.unsigned_long);
+        const wrapped = try ctx.check(node, c.ig_and(builder, pick.value, modulo, 0));
+        const bytes = try ctx.check(node, c.ig_mul(builder, wrapped, step, 0));
+        const from = try ctx.check(node, c.ig_ptradd(builder, sources, bytes, 0));
+        const value = try ctx.check(node, c.ig_load(builder, element, from, 0, 0));
+        const to = try expression.offset(ctx, node, result, index * width);
+        _ = try ctx.check(node, c.ig_store(builder, to, value, 0, 0));
+    }
+    const whole = try ctx.irType(node, kind);
+    return .{ .type = kind, .value = try ctx.check(node, c.ig_load(builder, whole, result, 0, 0)) };
+}
+
 pub fn lane(ctx: *Context, node: u32, vector: Value) Error!Value {
     const found = ctx.types.get(vector.type);
     var address = vector.object_address;

@@ -293,6 +293,36 @@ test "a switch on a 128-bit value compares all of it" {
     try behavesAsSystem(wide_switch);
 }
 
+const masked_shuffle =
+    \\int printf(const char *, ...);
+    \\typedef int v4 __attribute__((vector_size(16)));
+    \\typedef double d2 __attribute__((vector_size(16)));
+    \\typedef long l2 __attribute__((vector_size(16)));
+    \\typedef unsigned char b16 __attribute__((vector_size(16)));
+    \\typedef short s16 __attribute__((vector_size(32)));
+    \\int main(void) {
+    \\    volatile int seed = 3;
+    \\    v4 a = {10, 20, 30, 40}, b = {50, 60, 70, 80};
+    \\    v4 one = __builtin_shuffle(a, (v4){seed, 0, 5, -1});
+    \\    v4 two = __builtin_shuffle(a, b, (v4){seed, 4, 9, -1});
+    \\    d2 d = __builtin_shuffle((d2){1.5, 2.5}, (d2){3.5, 4.5}, (l2){seed, 0});
+    \\    b16 x, m; for (int i = 0; i < 16; i++) x[i] = i * 3, m[i] = 15 - i + seed * 16;
+    \\    b16 y = __builtin_shuffle(x, m);
+    \\    s16 p, q; for (int i = 0; i < 16; i++) p[i] = i, q[i] = (i * 7 + seed) % 32;
+    \\    s16 r = __builtin_shuffle(p, -p, q);
+    \\    for (int i = 0; i < 4; i++) printf("%d %d ", one[i], two[i]);
+    \\    printf("%g %g ", d[0], d[1]);
+    \\    for (int i = 0; i < 16; i++) printf("%d %d ", y[i], r[i]);
+    \\    printf("\n");
+    \\    return 0;
+    \\}
+    \\
+;
+
+test "a shuffle by a vector mask picks the elements the system compiler picks" {
+    try behavesAsSystem(masked_shuffle);
+}
+
 test "checked overflow builtins behave as with the system compiler" {
     try behavesAsSystem(overflow);
 }
