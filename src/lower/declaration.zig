@@ -315,10 +315,13 @@ pub fn declareFunction(ctx: *Context, node: u32, id: Id, kind: types.Id, note: a
     var inlining = if (previous) |found| found.inlining else c.IG_INLINING_AUTOMATIC;
     if (note.always_inline and inlining == c.IG_INLINING_AUTOMATIC) inlining = c.IG_INLINING_ALWAYS;
     if (note.no_inline) inlining = c.IG_INLINING_NEVER;
+    var features: u32 = if (previous) |found| found.features else 0;
+    if (note.needs_avx2) features |= c.IG_FEATURE_AVX2;
     try ctx.declare(id, .{
         .type = kind,
         .storage = .{ .function = name },
         .inlining = inlining,
+        .features = features,
         .used = note.used or if (previous) |found| found.used else false,
         .gc_strategy = declared_gc orelse previous_gc,
         .visibility = visibility,

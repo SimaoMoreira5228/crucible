@@ -76,6 +76,11 @@ const assembly =
     \\    *flags = ((unsigned long)f1c << 32) | f1d;
     \\    return n ^ f7b ^ f7c;
     \\}
+    \\static int copy(int value) {
+    \\    int result;
+    \\    __asm__("# a comment; not a statement\n\t" "{movl %1, %0|mov %0, %1}" : "=r"(result) : "r"(value));
+    \\    return result;
+    \\}
     \\static unsigned direct(void) {
     \\    unsigned a, b, c, d;
     \\    __asm__ __volatile__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "0"(0), "2"(0));
@@ -105,7 +110,7 @@ const assembly =
     \\    __asm__("movl %k1, %k0" : "+r"(small) : "r"(word));
     \\    __asm__("movl %k1, %k0" : "=r"(byte) : "r"(small));
     \\    __asm__("mfence"); __asm__ volatile("pause; lfence"); __asm__("rep; nop");
-    \\    printf("%u %lx %u %lu %u %u %ld\n", id, flags & 0xffffff, direct(), word, small, byte, loop(data, 1000));
+    \\    printf("%u %lx %u %lu %u %u %ld %d\n", id, flags & 0xffffff, direct(), word, small, byte, loop(data, 1000), copy((int)small));
     \\    return 0;
     \\}
 ;
@@ -153,8 +158,18 @@ fn avx2Options(arena: std.mem.Allocator) !crucible.Options {
     return options;
 }
 
+// NOTE: `dispatched` is AVX2 asked for by single functions of a program built without `-mavx2`.
+const Target = enum { sse2, avx2, dispatched };
+
+fn ownHeaderOptions(arena: std.mem.Allocator) !crucible.Options {
+    var options = try systemOptions(arena);
+    options.directories = try std.mem.concat(arena, []const u8, &.{ &.{"lib/include"}, options.directories });
+    return options;
+}
+
 // NOTE: compiles and runs the program, and expects the output the system compiler's build gives.
-fn behavesAsSystem(program: []const u8, avx2: bool) !void {
+fn behavesAsSystem(program: []const u8, target: Target) !void {
+    const avx2 = target == .avx2;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -169,7 +184,11 @@ fn behavesAsSystem(program: []const u8, avx2: bool) !void {
     _ = try run(arena, &.{ "cc", "-w", "-O2", if (avx2) "-mavx2" else "-msse2", source, "-o", reference });
     const expected = try run(arena, &.{reference});
 
-    const system = if (avx2) try avx2Options(arena) else try systemOptions(arena);
+    const system = switch (target) {
+        .sse2 => try systemOptions(arena),
+        .avx2 => try avx2Options(arena),
+        .dispatched => try ownHeaderOptions(arena),
+    };
     for ([_]u8{ 0, 2 }) |level| {
         for ([_]bool{ false, true }) |pic| {
             const result = try crucible.compile(
@@ -199,17 +218,22 @@ fn behavesAsSystem(program: []const u8, avx2: bool) !void {
 
 test "SSE2 intrinsics from the system headers behave as with the system compiler" {
     if (builtin.cpu.arch != .x86_64) return error.SkipZigTest;
-    try behavesAsSystem(intrinsics, false);
+    try behavesAsSystem(intrinsics, .sse2);
 }
 
 test "GNU inline assembly behaves as with the system compiler" {
     if (builtin.cpu.arch != .x86_64) return error.SkipZigTest;
-    try behavesAsSystem(assembly, false);
+    try behavesAsSystem(assembly, .sse2);
 }
 
 test "AVX2 intrinsics behave as with the system compiler" {
     if (!hostHasAvx2()) return error.SkipZigTest;
-    try behavesAsSystem(@embedFile("avx2/intrinsics.c"), true);
+    try behavesAsSystem(@embedFile("avx2/intrinsics.c"), .avx2);
+}
+
+test "functions that target AVX2 use its intrinsics without -mavx2" {
+    if (!hostHasAvx2()) return error.SkipZigTest;
+    try behavesAsSystem(@embedFile("avx2/dispatched.c"), .dispatched);
 }
 
 // NOTE: each half of a program is built by one compiler and called by the other.
@@ -265,7 +289,7 @@ test "a function targeting AVX2 compiles as baseline code without -mavx2" {
     defer arena.deinit();
     const source = "__attribute__((target(\"avx2\"))) int f(int a) { return a + 1; }\n";
     const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "ok.c", source, .{}, .{ .emit = .ir });
-    try std.testing.expect(result == .object);
+    try std.testing.expect(std.mem.indexOf(u8, result.object, "target(avx2)") != null);
 }
 
 test "AVX2 forms that are not supported are diagnosed" {

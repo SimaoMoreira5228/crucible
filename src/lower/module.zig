@@ -277,7 +277,8 @@ fn declare(ctx: *Context, node: u32) Error!Header {
         written = try oldStyleTypes(ctx, parts[specified.count + 1 .. parts.len - 1], declared.parameters);
         header_type = try promotedSignature(ctx, header_type, written);
     }
-    if (note.needs_avx2 and !ctx.avx2 and passesWideVector(ctx, header_type)) {
+    // NOTE: no other object can call a `static` function by name, so its convention is only ours.
+    if (note.needs_avx2 and !ctx.avx2 and !specified.static and passesWideVector(ctx, header_type)) {
         return ctx.fail(node, "a 256-bit vector in the signature of an AVX2 target function needs -mavx2");
     }
     try declarations.declareFunction(ctx, node, id, header_type, note);
@@ -379,6 +380,7 @@ fn definition(ctx: *Context, node: u32) Error!void {
     const visibility = declared_symbol.visibility orelse ctx.default_visibility;
     try declarations.applyFunctionVisibility(ctx, node, emitted, visibility, local);
     try ctx.succeed(node, c.ig_func_set_inlining(emitted, declared_symbol.inlining));
+    try ctx.succeed(node, c.ig_func_set_features(emitted, declared_symbol.features));
     try ctx.succeed(node, c.ig_func_set_used(emitted, @intFromBool(declared_symbol.used)));
     if (declared_symbol.section) |token| {
         const section = try ctx.joinedStrings(token);

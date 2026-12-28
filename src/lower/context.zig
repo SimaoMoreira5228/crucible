@@ -51,6 +51,7 @@ pub const Symbol = struct {
     // NOTE: null until a declaration names one, so that only definitions take the command line's.
     visibility: ?ast.Visibility = null,
     inlining: c.ig_inlining = c.IG_INLINING_AUTOMATIC,
+    features: u32 = 0,
     used: bool = false,
     constructor: ?u16 = null,
     destructor: ?u16 = null,
