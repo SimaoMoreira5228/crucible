@@ -145,9 +145,9 @@ const TargetRequest = enum { baseline, avx2, beyond_avx2 };
 // NOTE: other extensions only let the compiler pick other instructions, so they can be left unused.
 fn targetRequest(text: []const u8) TargetRequest {
     const avx2 = [_][]const u8{
-        "avx",                 "avx2",                "arch=x86-64-v3",     "arch=haswell",
-        "arch=broadwell",      "arch=skylake",        "arch=znver1",        "arch=znver2",
-        "arch=znver3",         "arch=alderlake",
+        "avx",            "avx2",           "arch=x86-64-v3", "arch=haswell",
+        "arch=broadwell", "arch=skylake",   "arch=znver1",    "arch=znver2",
+        "arch=znver3",    "arch=alderlake",
     };
     var result = TargetRequest.baseline;
     var parts = std.mem.tokenizeAny(u8, text, "\", ");

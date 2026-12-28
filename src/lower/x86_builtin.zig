@@ -451,10 +451,10 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
 
 pub fn cpuSupports(ctx: *Context, node: u32, arguments: []const u32) Error!Value {
     const features = [_]struct { []const u8, u5 }{
-        .{ "cmov", 0 },    .{ "mmx", 1 },    .{ "popcnt", 2 },  .{ "sse", 3 },     .{ "sse2", 4 },
-        .{ "sse3", 5 },    .{ "ssse3", 6 },  .{ "sse4.1", 7 },  .{ "sse4.2", 8 },  .{ "avx", 9 },
-        .{ "avx2", 10 },   .{ "sse4a", 11 }, .{ "fma4", 12 },   .{ "xop", 13 },    .{ "fma", 14 },
-        .{ "avx512f", 15 }, .{ "bmi", 16 },  .{ "bmi2", 17 },   .{ "aes", 18 },    .{ "pclmul", 19 },
+        .{ "cmov", 0 },     .{ "mmx", 1 },    .{ "popcnt", 2 }, .{ "sse", 3 },    .{ "sse2", 4 },
+        .{ "sse3", 5 },     .{ "ssse3", 6 },  .{ "sse4.1", 7 }, .{ "sse4.2", 8 }, .{ "avx", 9 },
+        .{ "avx2", 10 },    .{ "sse4a", 11 }, .{ "fma4", 12 },  .{ "xop", 13 },   .{ "fma", 14 },
+        .{ "avx512f", 15 }, .{ "bmi", 16 },   .{ "bmi2", 17 },  .{ "aes", 18 },   .{ "pclmul", 19 },
     };
     if (arguments.len != 1 or ctx.tag(arguments[0]) != .string) {
         return ctx.fail(node, "__builtin_cpu_supports takes a string literal");
