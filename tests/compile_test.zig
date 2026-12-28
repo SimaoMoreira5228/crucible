@@ -513,6 +513,12 @@ test "va_arg of a promoted type or an empty struct compiles" {
     try compiles("typedef struct {} none; void f(int n, ...) { __builtin_va_list a; __builtin_va_start(a, n); none e = __builtin_va_arg(a, none); }");
 }
 
+test "true and false name things where a declaration says so" {
+    try compiles("typedef enum { false, true } truth; truth t = true;");
+    try compiles("int false(void) { return 0; } int f(void) { int true = false(); return true; }");
+    try compiles("__complex double *p; int n = sizeof(__complex float);");
+}
+
 test "complex types may be declared but their values are refused" {
     try compiles("double _Complex cabs_like(double _Complex); float _Complex *p; int n = sizeof(double _Complex);");
     const refused = "complex numbers are not supported yet";

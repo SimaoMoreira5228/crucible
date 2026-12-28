@@ -463,7 +463,7 @@ pub const Parser = struct {
             .__thread, .thread_local => ._Thread_local,
             .__typeof, .__typeof__ => .typeof,
             .__volatile, .__volatile__ => .@"volatile",
-            .__complex__ => ._Complex,
+            .__complex, .__complex__ => ._Complex,
             .bool => ._Bool,
             .alignas => ._Alignas,
             .static_assert => ._Static_assert,
@@ -479,7 +479,11 @@ pub const Parser = struct {
 
     pub fn identifier(self: *const Parser, ahead: u32) ?Id {
         const token = self.peek(ahead);
-        if (token.kind != .identifier or token.id.keyword() != null) return null;
+        if (token.kind != .identifier) return null;
+        // NOTE: before C23 these are names, and a declaration takes precedence over the constant.
+        if (token.id.keyword()) |found| {
+            if (found != .true and found != .false) return null;
+        }
         return token.id;
     }
 

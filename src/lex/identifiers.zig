@@ -73,6 +73,7 @@ pub const Keyword = enum(u32) {
     __builtin_offsetof,
     __builtin_types_compatible_p,
     __builtin_va_arg,
+    __complex,
     __complex__,
     __const,
     __const__,
