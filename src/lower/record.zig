@@ -192,7 +192,7 @@ fn holdsVector(ctx: *const Context, kind: types.Id) bool {
     return false;
 }
 
-fn isOneWideVector(ctx: *const Context, kind: types.Id) bool {
+pub fn isOneWideVector(ctx: *const Context, kind: types.Id) bool {
     const found = ctx.types.get(kind);
     switch (found.kind) {
         .vector => return ctx.types.size(kind) == 32,

@@ -277,6 +277,9 @@ fn declare(ctx: *Context, node: u32) Error!Header {
         written = try oldStyleTypes(ctx, parts[specified.count + 1 .. parts.len - 1], declared.parameters);
         header_type = try promotedSignature(ctx, header_type, written);
     }
+    if (note.needs_avx2 and !ctx.avx2 and passesWideVector(ctx, header_type)) {
+        return ctx.fail(node, "a 256-bit vector in the signature of an AVX2 target function needs -mavx2");
+    }
     try declarations.declareFunction(ctx, node, id, header_type, note);
     return .{
         .declared = .{
@@ -291,6 +294,15 @@ fn declare(ctx: *Context, node: u32) Error!Header {
         .specified = specified,
         .id = id,
     };
+}
+
+// NOTE: the system compiler passes these in `ymm` registers, which only `-mavx2` for the whole file does here.
+fn passesWideVector(ctx: *const Context, signature: types.Id) bool {
+    const found = ctx.types.get(signature);
+    for (found.parameters) |parameter| {
+        if (record.isOneWideVector(ctx, parameter)) return true;
+    }
+    return record.isOneWideVector(ctx, found.child);
 }
 
 // NOTE: a parameter the declarations leave out is an `int`.

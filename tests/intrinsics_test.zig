@@ -260,9 +260,17 @@ test "AVX2 calls agree with the system compiler in both directions" {
     }
 }
 
+test "a function targeting AVX2 compiles as baseline code without -mavx2" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const source = "__attribute__((target(\"avx2\"))) int f(int a) { return a + 1; }\n";
+    const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "ok.c", source, .{}, .{ .emit = .ir });
+    try std.testing.expect(result == .object);
+}
+
 test "AVX2 forms that are not supported are diagnosed" {
     const cases = [_]struct { []const u8, bool, []const u8 }{
-        .{ "__attribute__((target(\"avx2\"))) int f(void) { return 0; }\n", false, "-mavx2" },
+        .{ "typedef int w __attribute__((vector_size(32)));\n__attribute__((target(\"avx2\"))) w f(w a) { return a; }\n", false, "needs -mavx2" },
         .{ "__attribute__((target(\"avx512f\"))) int f(void) { return 0; }\n", true, "not supported" },
         .{ "typedef int w __attribute__((vector_size(32)));\nstruct s { w v; }; void g(struct s); void f(struct s *p) { g(*p); }\n", true, "wrapping a 256-bit vector" },
         .{ "int f(void) { return __builtin_cpu_supports(\"tbm\"); }\n", false, "does not know this feature" },

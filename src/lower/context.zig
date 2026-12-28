@@ -371,9 +371,6 @@ pub const Context = struct {
     pub fn note(self: *Context, node: u32) Error!ast.Note {
         const found = self.tree.notes.get(node) orelse return .{};
         if (found.unsupported) return self.fail(node, "this attribute is not supported yet");
-        if (found.needs_avx2 and !self.avx2) {
-            return self.fail(node, "a per-function AVX2 target is not supported; compile the file with -mavx2");
-        }
         return found;
     }
 

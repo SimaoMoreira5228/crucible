@@ -110,7 +110,7 @@ pub const Note = struct {
     // NOTE: the token of the string that renames the symbol.
     symbol: ?u32 = null,
     unsupported: bool = false,
-    // NOTE: a `target` attribute asked for AVX2, which only `-mavx2` for the whole file can give.
+    // NOTE: a `target` attribute asked for AVX2, which changes how 256-bit vectors are passed.
     needs_avx2: bool = false,
     weak: bool = false,
     common: bool = false,
