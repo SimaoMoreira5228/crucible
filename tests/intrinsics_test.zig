@@ -144,6 +144,15 @@ fn systemOptions(arena: std.mem.Allocator) !crucible.Options {
     return .{ .directories = directories.items, .predefines = macros };
 }
 
+// NOTE: what the driver adds for `-mavx2`.
+fn avx2Options(arena: std.mem.Allocator) !crucible.Options {
+    var options = try systemOptions(arena);
+    const macros = "#define __AVX__ 1\n#define __AVX2__ 1\n";
+    options.predefines = try std.mem.concat(arena, u8, &.{ options.predefines, macros });
+    options.directories = try std.mem.concat(arena, []const u8, &.{ &.{"lib/include"}, options.directories });
+    return options;
+}
+
 // NOTE: compiles and runs the program, and expects the output the system compiler's build gives.
 fn behavesAsSystem(program: []const u8, avx2: bool) !void {
     var tmp = std.testing.tmpDir(.{});
@@ -160,12 +169,7 @@ fn behavesAsSystem(program: []const u8, avx2: bool) !void {
     _ = try run(arena, &.{ "cc", "-w", "-O2", if (avx2) "-mavx2" else "-msse2", source, "-o", reference });
     const expected = try run(arena, &.{reference});
 
-    var system = try systemOptions(arena);
-    if (avx2) {
-        // NOTE: what the driver adds for `-mavx2`.
-        system.predefines = try std.mem.concat(arena, u8, &.{ system.predefines, "#define __AVX__ 1\n#define __AVX2__ 1\n" });
-        system.directories = try std.mem.concat(arena, []const u8, &.{ &.{"lib/include"}, system.directories });
-    }
+    const system = if (avx2) try avx2Options(arena) else try systemOptions(arena);
     for ([_]u8{ 0, 2 }) |level| {
         for ([_]bool{ false, true }) |pic| {
             const result = try crucible.compile(
@@ -206,4 +210,70 @@ test "GNU inline assembly behaves as with the system compiler" {
 test "AVX2 intrinsics behave as with the system compiler" {
     if (!hostHasAvx2()) return error.SkipZigTest;
     try behavesAsSystem(@embedFile("avx2/intrinsics.c"), true);
+}
+
+// NOTE: each half of a program is built by one compiler and called by the other.
+test "AVX2 calls agree with the system compiler in both directions" {
+    if (!hostHasAvx2()) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const root = try std.fs.path.join(arena, &.{ ".zig-cache/tmp", tmp.sub_path[0..] });
+    const system = try avx2Options(arena);
+    const reference = [_][]const u8{ "cc", "-w", "-O2", "-mavx2", "-fno-strict-aliasing", "-c" };
+
+    const varargs = try std.fmt.allocPrint(arena, "{s}/varargs.o", .{root});
+    _ = try run(arena, &(reference ++ .{ "tests/avx2/varargs.c", "-o", varargs }));
+    var theirs: [2][]const u8 = undefined;
+    for ([_][]const u8{ "caller", "callee" }, &theirs) |name, *object| {
+        const source = try std.fmt.allocPrint(arena, "tests/avx2/{s}.c", .{name});
+        object.* = try std.fmt.allocPrint(arena, "{s}/{s}.o", .{ root, name });
+        _ = try run(arena, &(reference ++ .{ source, "-o", object.* }));
+    }
+    const binary = try std.fmt.allocPrint(arena, "{s}/program", .{root});
+    _ = try run(arena, &.{ "cc", theirs[0], theirs[1], varargs, "-o", binary });
+    const expected = try run(arena, &.{binary});
+
+    for ([_]u8{ 0, 2 }) |level| {
+        var ours: [2][]const u8 = undefined;
+        for ([_][]const u8{ "caller", "callee" }, &ours) |name, *object| {
+            const path = try std.fmt.allocPrint(arena, "tests/avx2/{s}.c", .{name});
+            const source = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, arena, .unlimited);
+            const options: crucible.Settings = .{ .optimization = level, .avx2 = true };
+            const result = try crucible.compile(gpa, arena, std.testing.io, path, source, system, options);
+            const bytes = switch (result) {
+                .object => |bytes| bytes,
+                .failed => |diagnostic| {
+                    std.debug.print("{d}: {s}\n", .{ diagnostic.line, diagnostic.message });
+                    return error.TestUnexpectedResult;
+                },
+            };
+            object.* = try std.fmt.allocPrint(arena, "{s}/{s}{d}.o", .{ root, name, level });
+            try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = object.*, .data = bytes });
+        }
+        for ([_][2][]const u8{ .{ ours[0], theirs[1] }, .{ theirs[0], ours[1] }, ours }) |pair| {
+            _ = try run(arena, &.{ "cc", pair[0], pair[1], varargs, "-o", binary });
+            try std.testing.expectEqualStrings(expected, try run(arena, &.{binary}));
+        }
+    }
+}
+
+test "AVX2 forms that are not supported are diagnosed" {
+    const cases = [_]struct { []const u8, bool, []const u8 }{
+        .{ "__attribute__((target(\"avx2\"))) int f(void) { return 0; }\n", false, "-mavx2" },
+        .{ "__attribute__((target(\"avx512f\"))) int f(void) { return 0; }\n", true, "not supported" },
+        .{ "typedef int w __attribute__((vector_size(32)));\nstruct s { w v; }; void g(struct s); void f(struct s *p) { g(*p); }\n", true, "wrapping a 256-bit vector" },
+        .{ "int f(void) { return __builtin_cpu_supports(\"tbm\"); }\n", false, "does not know this feature" },
+    };
+    for (cases) |entry| {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "bad.c", entry[0], .{}, .{ .emit = .ir, .avx2 = entry[1] });
+        switch (result) {
+            .object => return error.TestUnexpectedResult,
+            .failed => |diagnostic| try std.testing.expect(std.mem.indexOf(u8, diagnostic.message, entry[2]) != null),
+        }
+    }
 }

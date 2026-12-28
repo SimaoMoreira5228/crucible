@@ -192,6 +192,21 @@ fn holdsVector(ctx: *const Context, kind: types.Id) bool {
     return false;
 }
 
+fn isOneWideVector(ctx: *const Context, kind: types.Id) bool {
+    const found = ctx.types.get(kind);
+    switch (found.kind) {
+        .vector => return ctx.types.size(kind) == 32,
+        .array => return found.count == 1 and isOneWideVector(ctx, found.child),
+        .record => {
+            for (found.record.?.fields) |field| {
+                if (!isOneWideVector(ctx, field.type)) return false;
+            }
+            return found.record.?.fields.len != 0;
+        },
+        else => return false,
+    }
+}
+
 fn leaves(ctx: *Context, node: u32, kind: types.Id, base: u64, out: *std.ArrayList(c.ig_field)) Error!void {
     const found = ctx.types.get(kind);
     switch (found.kind) {
@@ -223,6 +238,9 @@ pub fn layout(ctx: *Context, node: u32, kind: types.Id) Error!*const c.ig_struct
     // NOTE: such a struct travels in vector registers, which its layout cannot say yet.
     if (record.size <= 16 and holdsVector(ctx, kind)) {
         return ctx.fail(node, "a small struct or union holding a vector cannot be passed by value yet");
+    }
+    if (ctx.avx2 and record.size == 32 and isOneWideVector(ctx, kind)) {
+        return ctx.fail(node, "a struct or union wrapping a 256-bit vector cannot be passed by value yet");
     }
 
     var fields: std.ArrayList(c.ig_field) = .empty;

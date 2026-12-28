@@ -153,7 +153,8 @@ fn specifiersOf(ctx: *Context, node: u32) Error!Specifiers {
 // NOTE: `extern inline` under GNU rules never makes a symbol, and when it also has to be inlined the
 // body here is the one that runs, so it is compiled like a `static inline` function.
 fn isInlineOnly(ctx: *Context, node: u32) Error!bool {
-    const note = try ctx.note(node);
+    // NOTE: read without the checks of `Context.note`, which belong where the function is lowered.
+    const note = ctx.tree.notes.get(node) orelse return false;
     if (!note.gnu_inline or !note.always_inline) return false;
     const found = try specifiersOf(ctx, node);
     return found.external and found.inlined;
@@ -162,7 +163,9 @@ fn isInlineOnly(ctx: *Context, node: u32) Error!bool {
 // NOTE: since C99, `inline` without `extern` or `static` makes no symbol unless another declaration asks for one.
 fn isPlainInline(ctx: *Context, node: u32) Error!bool {
     if (ctx.c89) return false;
-    if ((try ctx.note(node)).gnu_inline) return false;
+    if (ctx.tree.notes.get(node)) |note| {
+        if (note.gnu_inline) return false;
+    }
     const found = try specifiersOf(ctx, node);
     return found.inlined and !found.static and !found.external;
 }
