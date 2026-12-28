@@ -1,4 +1,4 @@
-// NOTE: every intrinsic of `avxintrin.h` and `avx2intrin.h`, on random inputs.
+// NOTE: every intrinsic of `avxintrin.h` and `avx2intrin.h` and the SSE ones that reach the same\n// builtins, on random inputs.
 #include <immintrin.h>
 int printf(const char *format, ...);
 
@@ -1036,6 +1036,152 @@ __attribute__((noinline)) static void group19(void) {
     RUNR("_mm256_mask_i64gather_epi64 1", _mm256_mask_i64gather_epi64(vi[0], (void const *)(buffer + 512), near256_64(), vi[1], 1));
     RUNR("_mm256_mask_i64gather_epi64 4", _mm256_mask_i64gather_epi64(vi[0], (void const *)(buffer + 512), near256_64(), vi[1], 4));
     RUNR("_mm256_mask_i64gather_epi64 8", _mm256_mask_i64gather_epi64(vi[0], (void const *)(buffer + 512), near256_64(), vi[1], 8));
+    RUNR("_mm_hadd_epi16", _mm_hadd_epi16(xi[0], xi[1]));
+}
+
+__attribute__((noinline)) static void group20(void) {
+    RUNR("_mm_hadd_epi32", _mm_hadd_epi32(xi[0], xi[1]));
+    RUNR("_mm_hadds_epi16", _mm_hadds_epi16(xi[0], xi[1]));
+    RUNR("_mm_hsub_epi16", _mm_hsub_epi16(xi[0], xi[1]));
+    RUNR("_mm_hsub_epi32", _mm_hsub_epi32(xi[0], xi[1]));
+    RUNR("_mm_hsubs_epi16", _mm_hsubs_epi16(xi[0], xi[1]));
+    RUNR("_mm_maddubs_epi16", _mm_maddubs_epi16(xi[0], xi[1]));
+    RUNR("_mm_mulhrs_epi16", _mm_mulhrs_epi16(xi[0], xi[1]));
+    RUNR("_mm_shuffle_epi8", _mm_shuffle_epi8(xi[0], xi[1]));
+    RUNR("_mm_sign_epi8", _mm_sign_epi8(xi[0], xi[1]));
+    RUNR("_mm_sign_epi16", _mm_sign_epi16(xi[0], xi[1]));
+    RUNR("_mm_sign_epi32", _mm_sign_epi32(xi[0], xi[1]));
+    RUNR("_mm_cmpeq_epi64", _mm_cmpeq_epi64(xi[0], xi[1]));
+    RUNR("_mm_cmpgt_epi64", _mm_cmpgt_epi64(xi[0], xi[1]));
+    RUNR("_mm_min_epi8", _mm_min_epi8(xi[0], xi[1]));
+    RUNR("_mm_max_epi8", _mm_max_epi8(xi[0], xi[1]));
+    RUNR("_mm_min_epu16", _mm_min_epu16(xi[0], xi[1]));
+    RUNR("_mm_max_epu16", _mm_max_epu16(xi[0], xi[1]));
+    RUNR("_mm_min_epi32", _mm_min_epi32(xi[0], xi[1]));
+    RUNR("_mm_max_epi32", _mm_max_epi32(xi[0], xi[1]));
+    RUNR("_mm_min_epu32", _mm_min_epu32(xi[0], xi[1]));
+    RUNR("_mm_max_epu32", _mm_max_epu32(xi[0], xi[1]));
+    RUNR("_mm_mullo_epi32", _mm_mullo_epi32(xi[0], xi[1]));
+    RUNR("_mm_mul_epi32", _mm_mul_epi32(xi[0], xi[1]));
+    RUNR("_mm_packus_epi32", _mm_packus_epi32(xi[0], xi[1]));
+    RUNR("_mm_abs_epi8", _mm_abs_epi8(xi[0]));
+    RUNR("_mm_abs_epi16", _mm_abs_epi16(xi[0]));
+    RUNR("_mm_abs_epi32", _mm_abs_epi32(xi[0]));
+    RUNR("_mm_cvtepi8_epi32", _mm_cvtepi8_epi32(xi[0]));
+    RUNR("_mm_cvtepi16_epi32", _mm_cvtepi16_epi32(xi[0]));
+    RUNR("_mm_cvtepi8_epi64", _mm_cvtepi8_epi64(xi[0]));
+    RUNR("_mm_cvtepi32_epi64", _mm_cvtepi32_epi64(xi[0]));
+    RUNR("_mm_cvtepi16_epi64", _mm_cvtepi16_epi64(xi[0]));
+    RUNR("_mm_cvtepi8_epi16", _mm_cvtepi8_epi16(xi[0]));
+    RUNR("_mm_cvtepu8_epi32", _mm_cvtepu8_epi32(xi[0]));
+    RUNR("_mm_cvtepu16_epi32", _mm_cvtepu16_epi32(xi[0]));
+    RUNR("_mm_cvtepu8_epi64", _mm_cvtepu8_epi64(xi[0]));
+    RUNR("_mm_cvtepu32_epi64", _mm_cvtepu32_epi64(xi[0]));
+    RUNR("_mm_cvtepu16_epi64", _mm_cvtepu16_epi64(xi[0]));
+    RUNR("_mm_cvtepu8_epi16", _mm_cvtepu8_epi16(xi[0]));
+    RUNR("_mm_testz_si128", _mm_testz_si128(xi[0], xi[1]));
+}
+
+__attribute__((noinline)) static void group21(void) {
+    RUNR("_mm_testc_si128", _mm_testc_si128(xi[0], xi[1]));
+    RUNR("_mm_testnzc_si128", _mm_testnzc_si128(xi[0], xi[1]));
+    RUNF("_mm_hadd_ps", _mm_hadd_ps(xf[0], xf[1]));
+    RUNF("_mm_hsub_ps", _mm_hsub_ps(xf[0], xf[1]));
+    RUNF("_mm_blendv_ps", _mm_blendv_ps(xf[0], xf[1], xf[2]));
+    RUNF("_mm_blend_ps 0", _mm_blend_ps(xf[0], xf[1], 0));
+    RUNF("_mm_blend_ps 1", _mm_blend_ps(xf[0], xf[1], 1));
+    RUNF("_mm_blend_ps 2", _mm_blend_ps(xf[0], xf[1], 2));
+    RUNF("_mm_blend_ps 3", _mm_blend_ps(xf[0], xf[1], 3));
+    RUNF("_mm_blend_ps 4", _mm_blend_ps(xf[0], xf[1], 4));
+    RUNF("_mm_blend_ps 5", _mm_blend_ps(xf[0], xf[1], 5));
+    RUNF("_mm_blend_ps 6", _mm_blend_ps(xf[0], xf[1], 6));
+    RUNF("_mm_blend_ps 7", _mm_blend_ps(xf[0], xf[1], 7));
+    RUNF("_mm_blend_ps 8", _mm_blend_ps(xf[0], xf[1], 8));
+    RUNF("_mm_blend_ps 9", _mm_blend_ps(xf[0], xf[1], 9));
+    RUNF("_mm_blend_ps 10", _mm_blend_ps(xf[0], xf[1], 10));
+    RUNF("_mm_blend_ps 11", _mm_blend_ps(xf[0], xf[1], 11));
+    RUNF("_mm_blend_ps 12", _mm_blend_ps(xf[0], xf[1], 12));
+    RUNF("_mm_blend_ps 13", _mm_blend_ps(xf[0], xf[1], 13));
+    RUNF("_mm_blend_ps 14", _mm_blend_ps(xf[0], xf[1], 14));
+    RUNF("_mm_blend_ps 15", _mm_blend_ps(xf[0], xf[1], 15));
+    RUNF("_mm_round_ps 0", _mm_round_ps(xf[0], 0));
+    RUNF("_mm_round_ps 1", _mm_round_ps(xf[0], 1));
+    RUNF("_mm_round_ps 2", _mm_round_ps(xf[0], 2));
+    RUNF("_mm_round_ps 3", _mm_round_ps(xf[0], 3));
+    RUNF("_mm_round_ps 4", _mm_round_ps(xf[0], 4));
+    RUNF("_mm_round_ps 8", _mm_round_ps(xf[0], 8));
+    RUNF("_mm_round_ps 9", _mm_round_ps(xf[0], 9));
+    RUNF("_mm_round_ps 10", _mm_round_ps(xf[0], 10));
+    RUNF("_mm_round_ps 11", _mm_round_ps(xf[0], 11));
+    RUND("_mm_hadd_pd", _mm_hadd_pd(xd[0], xd[1]));
+    RUND("_mm_hsub_pd", _mm_hsub_pd(xd[0], xd[1]));
+    RUND("_mm_blendv_pd", _mm_blendv_pd(xd[0], xd[1], xd[2]));
+    RUND("_mm_blend_pd 0", _mm_blend_pd(xd[0], xd[1], 0));
+    RUND("_mm_blend_pd 1", _mm_blend_pd(xd[0], xd[1], 1));
+    RUND("_mm_blend_pd 2", _mm_blend_pd(xd[0], xd[1], 2));
+    RUND("_mm_blend_pd 3", _mm_blend_pd(xd[0], xd[1], 3));
+    RUND("_mm_round_pd 0", _mm_round_pd(xd[0], 0));
+    RUND("_mm_round_pd 1", _mm_round_pd(xd[0], 1));
+    RUND("_mm_round_pd 2", _mm_round_pd(xd[0], 2));
+}
+
+__attribute__((noinline)) static void group22(void) {
+    RUND("_mm_round_pd 3", _mm_round_pd(xd[0], 3));
+    RUND("_mm_round_pd 4", _mm_round_pd(xd[0], 4));
+    RUND("_mm_round_pd 8", _mm_round_pd(xd[0], 8));
+    RUND("_mm_round_pd 9", _mm_round_pd(xd[0], 9));
+    RUND("_mm_round_pd 10", _mm_round_pd(xd[0], 10));
+    RUND("_mm_round_pd 11", _mm_round_pd(xd[0], 11));
+    RUND("_mm_movedup_pd", _mm_movedup_pd(xd[0]));
+    RUNR("_mm_blendv_epi8", _mm_blendv_epi8(xi[0], xi[1], xi[2]));
+    RUNR("_mm_blend_epi16 0", _mm_blend_epi16(xi[0], xi[1], 0));
+    RUNR("_mm_blend_epi16 27", _mm_blend_epi16(xi[0], xi[1], 27));
+    RUNR("_mm_blend_epi16 78", _mm_blend_epi16(xi[0], xi[1], 78));
+    RUNR("_mm_blend_epi16 147", _mm_blend_epi16(xi[0], xi[1], 147));
+    RUNR("_mm_blend_epi16 170", _mm_blend_epi16(xi[0], xi[1], 170));
+    RUNR("_mm_blend_epi16 228", _mm_blend_epi16(xi[0], xi[1], 228));
+    RUNR("_mm_blend_epi16 255", _mm_blend_epi16(xi[0], xi[1], 255));
+    RUNR("_mm_blend_epi16 85", _mm_blend_epi16(xi[0], xi[1], 85));
+    RUNR("_mm_blend_epi16 136", _mm_blend_epi16(xi[0], xi[1], 136));
+    RUNR("_mm_blend_epi16 33", _mm_blend_epi16(xi[0], xi[1], 33));
+    RUNR("_mm_blend_epi16 49", _mm_blend_epi16(xi[0], xi[1], 49));
+    RUNR("_mm_blend_epi16 8", _mm_blend_epi16(xi[0], xi[1], 8));
+    RUNR("_mm_blend_epi16 128", _mm_blend_epi16(xi[0], xi[1], 128));
+    RUNR("_mm_alignr_epi8 0", _mm_alignr_epi8(xi[0], xi[1], 0));
+    RUNR("_mm_alignr_epi8 1", _mm_alignr_epi8(xi[0], xi[1], 1));
+    RUNR("_mm_alignr_epi8 4", _mm_alignr_epi8(xi[0], xi[1], 4));
+    RUNR("_mm_alignr_epi8 8", _mm_alignr_epi8(xi[0], xi[1], 8));
+    RUNR("_mm_alignr_epi8 15", _mm_alignr_epi8(xi[0], xi[1], 15));
+    RUNR("_mm_alignr_epi8 16", _mm_alignr_epi8(xi[0], xi[1], 16));
+    RUNR("_mm_alignr_epi8 17", _mm_alignr_epi8(xi[0], xi[1], 17));
+    RUNR("_mm_alignr_epi8 31", _mm_alignr_epi8(xi[0], xi[1], 31));
+    RUNR("_mm_alignr_epi8 32", _mm_alignr_epi8(xi[0], xi[1], 32));
+    RUNR("_mm_alignr_epi8 40", _mm_alignr_epi8(xi[0], xi[1], 40));
+    RUNR("_mm_extract_ps 0", _mm_extract_ps(xf[0], 0));
+    RUNR("_mm_extract_ps 1", _mm_extract_ps(xf[0], 1));
+    RUNR("_mm_extract_ps 2", _mm_extract_ps(xf[0], 2));
+    RUNR("_mm_extract_ps 3", _mm_extract_ps(xf[0], 3));
+    RUNR("_mm_extract_epi8 0", _mm_extract_epi8(xi[0], 0));
+    RUNR("_mm_extract_epi8 7", _mm_extract_epi8(xi[0], 7));
+    RUNR("_mm_extract_epi8 15", _mm_extract_epi8(xi[0], 15));
+    RUNR("_mm_extract_epi32 0", _mm_extract_epi32(xi[0], 0));
+    RUNR("_mm_extract_epi32 1", _mm_extract_epi32(xi[0], 1));
+}
+
+__attribute__((noinline)) static void group23(void) {
+    RUNR("_mm_extract_epi32 2", _mm_extract_epi32(xi[0], 2));
+    RUNR("_mm_extract_epi32 3", _mm_extract_epi32(xi[0], 3));
+    RUNR("_mm_extract_epi64 0", _mm_extract_epi64(xi[0], 0));
+    RUNR("_mm_extract_epi64 1", _mm_extract_epi64(xi[0], 1));
+    RUNR("_mm_insert_epi8 0", _mm_insert_epi8(xi[0], (int)si, 0));
+    RUNR("_mm_insert_epi8 7", _mm_insert_epi8(xi[0], (int)si, 7));
+    RUNR("_mm_insert_epi8 15", _mm_insert_epi8(xi[0], (int)si, 15));
+    RUNR("_mm_insert_epi32 0", _mm_insert_epi32(xi[0], (int)si, 0));
+    RUNR("_mm_insert_epi32 1", _mm_insert_epi32(xi[0], (int)si, 1));
+    RUNR("_mm_insert_epi32 2", _mm_insert_epi32(xi[0], (int)si, 2));
+    RUNR("_mm_insert_epi32 3", _mm_insert_epi32(xi[0], (int)si, 3));
+    RUNR("_mm_insert_epi64 0", _mm_insert_epi64(xi[0], (long long)si, 0));
+    RUNR("_mm_insert_epi64 1", _mm_insert_epi64(xi[0], (long long)si, 1));
 }
 
 int main(void) {
@@ -1059,5 +1205,9 @@ int main(void) {
     group17();
     group18();
     group19();
+    group20();
+    group21();
+    group22();
+    group23();
     return 0;
 }
