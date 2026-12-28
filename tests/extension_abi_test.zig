@@ -97,6 +97,11 @@ const abi_header =
     \\extern _Thread_local long cross_tls;
     \\long cross_tls_add(long x);
     \\__attribute__((weak)) long cross_weak(void);
+    \\typedef struct {} none;
+    \\none cross_nothing(none n, long *seen, long value);
+    \\long cross_wide(long a, long b, long c, long d, long e, __int128 w, long z);
+    \\long cross_wide_after(long a, long b, long c, long d, long e, long f, long g, __int128 w, long z);
+    \\long cross_wide_sum(int skipped, ...);
     \\
 ;
 
@@ -135,6 +140,22 @@ const crucible_abi_provider =
     \\    return cross_tls;
     \\}
     \\__attribute__((weak)) long cross_weak(void) { return 13; }
+    \\none cross_nothing(none n, long *seen, long value) { *seen = value; return n; }
+    \\long cross_wide(long a, long b, long c, long d, long e, __int128 w, long z) {
+    \\    return a + e + (long)w + 3 * (long)(w >> 64) + 7 * z;
+    \\}
+    \\long cross_wide_after(long a, long b, long c, long d, long e, long f, long g, __int128 w, long z) {
+    \\    return a + g + (long)w + 3 * (long)(w >> 64) + 7 * z;
+    \\}
+    \\long cross_wide_sum(int skipped, ...) {
+    \\    __builtin_va_list args;
+    \\    __builtin_va_start(args, skipped);
+    \\    for (int index = 0; index < skipped; index++) (void)__builtin_va_arg(args, long);
+    \\    __int128 w = __builtin_va_arg(args, __int128);
+    \\    long z = __builtin_va_arg(args, long);
+    \\    __builtin_va_end(args);
+    \\    return (long)w + 3 * (long)(w >> 64) + 7 * z;
+    \\}
     \\
 ;
 
@@ -174,6 +195,22 @@ const system_abi_provider =
     \\    return cross_tls;
     \\}
     \\__attribute__((weak)) long cross_weak(void) { return 13; }
+    \\none cross_nothing(none n, long *seen, long value) { *seen = value; return n; }
+    \\long cross_wide(long a, long b, long c, long d, long e, __int128 w, long z) {
+    \\    return a + e + (long)w + 3 * (long)(w >> 64) + 7 * z;
+    \\}
+    \\long cross_wide_after(long a, long b, long c, long d, long e, long f, long g, __int128 w, long z) {
+    \\    return a + g + (long)w + 3 * (long)(w >> 64) + 7 * z;
+    \\}
+    \\long cross_wide_sum(int skipped, ...) {
+    \\    __builtin_va_list args;
+    \\    __builtin_va_start(args, skipped);
+    \\    for (int index = 0; index < skipped; index++) (void)__builtin_va_arg(args, long);
+    \\    __int128 w = __builtin_va_arg(args, __int128);
+    \\    long z = __builtin_va_arg(args, long);
+    \\    __builtin_va_end(args);
+    \\    return (long)w + 3 * (long)(w >> 64) + 7 * z;
+    \\}
     \\
 ;
 
@@ -199,6 +236,17 @@ const abi_caller =
     \\    if (cross_sum(4, 10L, 20L, 30L, 40L) != 100) return 8;
     \\    if (cross_tls_add(3) != 8 || cross_tls_add(2) != 10 || cross_tls != 10) return 9;
     \\    if (cross_weak() != 13) return 10;
+    \\    none n;
+    \\    long seen = 0;
+    \\    cross_nothing(n, &seen, 6);
+    \\    if (seen != 6) return 11;
+    \\    __int128 w = ((__int128)22 << 64) | 11;
+    \\    if (cross_wide(1, 2, 3, 4, 5, w, 9) != 146) return 12;
+    \\    if (cross_wide_after(1, 2, 3, 4, 5, 6, 7, w, 9) != 148) return 13;
+    \\    if (cross_wide_sum(0, w, 9L) != 140) return 14;
+    \\    if (cross_wide_sum(3, 0L, 0L, 0L, w, 9L) != 140) return 15;
+    \\    if (cross_wide_sum(4, 0L, 0L, 0L, 0L, w, 9L) != 140) return 16;
+    \\    if (cross_wide_sum(6, 0L, 0L, 0L, 0L, 0L, 0L, w, 9L) != 140) return 17;
     \\    return 0;
     \\}
     \\

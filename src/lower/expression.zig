@@ -391,13 +391,22 @@ pub fn rvalue(ctx: *Context, node: u32) Error!Value {
             const list = try rvalue(ctx, parts[0]);
             const kind = try declaration.typeName(ctx, parts[1]);
             if (ctx.types.get(list.type).kind != .pointer) return ctx.fail(node, "not a va_list");
+            // NOTE: `...` promotes these, so the promoted type is read and then converted.
+            const passed = if (kind == types.float_type)
+                types.double_type
+            else if (ctx.types.isInteger(kind) and ctx.types.get(kind).bits < 32)
+                ctx.types.promote(kind)
+            else
+                kind;
             const result = if (ctx.isRecord(kind))
                 c.ig_va_arg_struct(b, try record.layout(ctx, node, kind), list.value)
             else if (vector.is(ctx, kind))
                 return ctx.fail(node, "va_arg of a vector is not supported yet")
             else
-                c.ig_va_arg(b, try ctx.irType(node, kind), list.value);
-            return .{ .type = kind, .value = try ctx.check(node, result) };
+                c.ig_va_arg(b, try ctx.irType(node, passed), list.value);
+            const value = Value{ .type = passed, .value = try ctx.check(node, result) };
+            if (passed == kind) return .{ .type = kind, .value = value.value };
+            return conversion.convert(ctx, node, value, kind);
         },
         .offset_of => {
             const found = try constant.evaluate(ctx, node);

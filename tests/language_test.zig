@@ -270,6 +270,29 @@ test "the operands of a branch hint are all evaluated" {
     try behavesAsSystem(branch_hints);
 }
 
+const wide_switch =
+    \\int printf(const char *format, ...);
+    \\static int pick(__int128 value) {
+    \\    switch (value) {
+    \\    case -1: return 1;
+    \\    case 0: return 2;
+    \\    case 5 ... 7: return 3;
+    \\    case 9: return 4;
+    \\    default: return 5;
+    \\    }
+    \\}
+    \\int main(void) {
+    \\    for (int i = -2; i < 11; i++) printf("%d", pick(i));
+    \\    printf(" %d %d\n", pick(((__int128)1 << 64) | 9), pick((__int128)0xffffffffffffffffu));
+    \\    return 0;
+    \\}
+    \\
+;
+
+test "a switch on a 128-bit value compares all of it" {
+    try behavesAsSystem(wide_switch);
+}
+
 test "checked overflow builtins behave as with the system compiler" {
     try behavesAsSystem(overflow);
 }

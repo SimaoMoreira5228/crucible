@@ -365,14 +365,18 @@ fn switchStatement(ctx: *Context, node: u32) Error!void {
         control.at(ctx, next);
         function.terminated = false;
     }
-    try ctx.succeed(node, c.ig_builder_switch(
-        function.builder,
-        selector.value,
-        cases.fallback orelse exit,
-        cases.values.items.ptr,
-        @ptrCast(cases.blocks.items.ptr),
-        cases.values.items.len,
-    ));
+    if (ctx.types.get(selector.type).bits > 64) {
+        try control.jump(ctx, node, cases.fallback orelse exit);
+    } else {
+        try ctx.succeed(node, c.ig_builder_switch(
+            function.builder,
+            selector.value,
+            cases.fallback orelse exit,
+            cases.values.items.ptr,
+            @ptrCast(cases.blocks.items.ptr),
+            cases.values.items.len,
+        ));
+    }
     function.terminated = true;
     control.at(ctx, exit);
 }
@@ -403,12 +407,18 @@ fn caseLabel(ctx: *Context, node: u32) Error!void {
         body = parts[2..];
     } else if (ctx.tag(node) == .case) {
         const found = try constant.evaluate(ctx, parts[0]);
+        const wide = ctx.types.get(cases.selector).bits > 64;
         const bits = ctx.types.get(cases.selector).bits;
         const mask: u64 = if (bits >= 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(bits)) - 1;
         const value = @as(u64, @bitCast(constant.fit(ctx, cases.selector, found.value))) & mask;
         if (std.mem.findScalar(u64, cases.values.items, value) != null) return ctx.fail(node, "duplicate case");
         try cases.values.append(ctx.arena, value);
         try cases.blocks.append(ctx.arena, block);
+        // NOTE: a table holds 64-bit values, so a wider selector is compared case by case.
+        if (wide) {
+            const low = constant.fit(ctx, cases.selector, found.value);
+            try cases.ranges.append(ctx.arena, .{ .low = low, .span = 0, .block = block });
+        }
         body = parts[1..];
     } else {
         if (cases.fallback != null) return ctx.fail(node, "duplicate default");

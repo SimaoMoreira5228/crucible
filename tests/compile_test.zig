@@ -508,6 +508,11 @@ test "inline assembly the backend cannot take is named where it is written" {
     }
 }
 
+test "va_arg of a promoted type or an empty struct compiles" {
+    try compiles("void f(int n, ...) { __builtin_va_list a; __builtin_va_start(a, n); float x = __builtin_va_arg(a, float); char c = __builtin_va_arg(a, char); }");
+    try compiles("typedef struct {} none; void f(int n, ...) { __builtin_va_list a; __builtin_va_start(a, n); none e = __builtin_va_arg(a, none); }");
+}
+
 test "complex types may be declared but their values are refused" {
     try compiles("double _Complex cabs_like(double _Complex); float _Complex *p; int n = sizeof(double _Complex);");
     const refused = "complex numbers are not supported yet";
