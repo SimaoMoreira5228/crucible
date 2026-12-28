@@ -319,8 +319,26 @@ const masked_shuffle =
     \\
 ;
 
+const attribute_arithmetic =
+    \\int printf(const char *format, ...);
+    \\typedef int ints __attribute__((vector_size(2 * 2 * sizeof(int))));
+    \\typedef unsigned long wide __attribute__((__vector_size__((1 + 1) * sizeof(unsigned long int))));
+    \\struct s { char c; int x __attribute__((aligned(sizeof(long long)))); char d __attribute__((aligned(4 * 8))); };
+    \\int main(void) {
+    \\    ints v = { 1, 2, 3, 4 };
+    \\    v += v;
+    \\    printf("%d %zu %zu %zu %zu\n", v[3], sizeof(ints), sizeof(wide), sizeof(struct s), _Alignof(struct s));
+    \\    return 0;
+    \\}
+    \\
+;
+
 test "a shuffle by a vector mask picks the elements the system compiler picks" {
     try behavesAsSystem(masked_shuffle);
+}
+
+test "attribute arguments may be arithmetic on sizes" {
+    try behavesAsSystem(attribute_arithmetic);
 }
 
 test "checked overflow builtins behave as with the system compiler" {

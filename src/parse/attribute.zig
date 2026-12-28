@@ -2,6 +2,7 @@ const std = @import("std");
 const Token = @import("../pp/token.zig").Token;
 const ast = @import("ast.zig");
 const parser = @import("parser.zig");
+const value_of = @import("attribute_value.zig");
 
 const Parser = parser.Parser;
 const Error = parser.Error;
@@ -233,15 +234,13 @@ fn gnuAttributes(self: *Parser, from: u32) Error!void {
             if (argument) |found| {
                 // NOTE: `__alignof__` of a type asks for no more than a member of it already has.
                 const natural = std.mem.startsWith(u8, std.mem.trim(u8, found.text, "_"), "alignof");
-                note.alignment = std.fmt.parseInt(u32, found.text, 0) catch 0;
+                note.alignment = value_of.evaluate(enclosed(self, index + 1)) orelse 0;
                 note.unsupported = note.alignment == 0 and !natural;
             }
         } else if (std.mem.eql(u8, name, "vector_size")) {
-            const value = argument orelse return self.fail("vector_size requires a size");
-            // NOTE: only a single number is read, so anything longer is refused rather than misread.
-            const alone = index + 3 < self.at and self.tokens[index + 3].is(.r_paren);
-            note.vector_size = std.fmt.parseInt(u32, value.text, 0) catch 0;
-            note.unsupported = !alone or note.vector_size == 0;
+            if (argument == null) return self.fail("vector_size requires a size");
+            note.vector_size = value_of.evaluate(enclosed(self, index + 1)) orelse 0;
+            note.unsupported = note.vector_size == 0;
         } else if (std.mem.eql(u8, name, "mode")) {
             const mode = std.mem.trim(u8, (argument orelse continue).text, "_");
             const modes = [_]struct { []const u8, u16 }{
@@ -266,6 +265,18 @@ fn gnuAttributes(self: *Parser, from: u32) Error!void {
         } else continue;
         try pushNote(self, note);
     }
+}
+
+// NOTE: what stands between the parenthesis at `open` and the one that closes it.
+fn enclosed(self: *const Parser, open: usize) []const Token {
+    var depth: u32 = 0;
+    for (self.tokens[open..self.at], open..) |token, index| {
+        if (token.is(.l_paren)) depth += 1;
+        if (!token.is(.r_paren)) continue;
+        depth -= 1;
+        if (depth == 0) return self.tokens[open + 1 .. index];
+    }
+    return &.{};
 }
 
 fn conventionName(self: *const Parser, note: ast.Note) ?[]const u8 {

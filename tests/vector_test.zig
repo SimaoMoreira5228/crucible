@@ -228,7 +228,6 @@ test "vector misuse and unsupported forms are diagnosed" {
     const prefix = "typedef int v4si __attribute__((vector_size(16)));\n";
     const cases = [_]struct { []const u8, []const u8 }{
         .{ "typedef int bad __attribute__((vector_size(12)));\n", "power of two" },
-        .{ "typedef int bad __attribute__((vector_size(4 * sizeof(int))));\n", "not supported yet" },
         .{ "struct s { int a; }; typedef struct s bad __attribute__((vector_size(16)));\n", "integers or floating point" },
         .{ prefix ++ "int f(v4si v) { if (v) return 1; return 0; }\n", "condition" },
         .{ prefix ++ "int f(v4si v) { return v; }\n", "same size" },

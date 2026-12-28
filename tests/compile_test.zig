@@ -519,6 +519,11 @@ test "true and false name things where a declaration says so" {
     try compiles("__complex double *p; int n = sizeof(__complex float);");
 }
 
+test "an attribute argument that needs types from the program is refused, not guessed" {
+    const source = "typedef long T; typedef int v __attribute__((vector_size(2 * sizeof(T)))); v x;";
+    try fails(source, "this attribute is not supported yet");
+}
+
 test "complex types may be declared but their values are refused" {
     try compiles("double _Complex cabs_like(double _Complex); float _Complex *p; int n = sizeof(double _Complex);");
     const refused = "complex numbers are not supported yet";
