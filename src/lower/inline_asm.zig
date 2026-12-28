@@ -99,8 +99,44 @@ fn read(ctx: *Context, node: u32) Error!Body {
 
     var template = first.bytes[0 .. first.bytes.len - 1];
     // NOTE: a statement without operands is basic `asm`, where `%` is only a character.
-    if (section == 0) template = try std.mem.replaceOwned(u8, ctx.arena, template, "%", "%%");
+    if (section == 0) {
+        template = try std.mem.replaceOwned(u8, ctx.arena, template, "%", "%%");
+    } else {
+        template = try attDialect(ctx.arena, template);
+    }
     return .{ .template = template, .clobbers = clobbers.items };
+}
+
+// NOTE: `{att|intel}` keeps its first choice, and `%{`, `%|` and `%}` are the characters themselves.
+fn attDialect(arena: std.mem.Allocator, template: []const u8) Error![]const u8 {
+    var result: std.ArrayList(u8) = .empty;
+    var choosing = false;
+    var skipping = false;
+    var index: usize = 0;
+    while (index < template.len) : (index += 1) {
+        var byte = template[index];
+        const escaped = byte == '%' and index + 1 < template.len;
+        if (escaped and std.mem.findScalar(u8, "{|}", template[index + 1]) != null) {
+            index += 1;
+            byte = template[index];
+        } else if (byte == '{' and !choosing) {
+            choosing = true;
+            continue;
+        } else if (byte == '|' and choosing) {
+            skipping = true;
+            continue;
+        } else if (byte == '}' and choosing) {
+            choosing = false;
+            skipping = false;
+            continue;
+        } else if (escaped and template[index + 1] == '%') {
+            index += 1;
+            if (!skipping) try result.appendSlice(arena, "%%");
+            continue;
+        }
+        if (!skipping) try result.append(arena, byte);
+    }
+    return result.items;
 }
 
 fn constraintOf(ctx: *Context, operand: u32) Error![]const u8 {
