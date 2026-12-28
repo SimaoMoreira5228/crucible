@@ -106,6 +106,7 @@ pub fn build(b: *std.Build) void {
         "tests/attribute_test.zig",
         "tests/callconv_test.zig",
         "tests/secret_test.zig",
+        "tests/debug_test.zig",
         "tests/gc_test.zig",
         "tests/cancel_query_test.zig",
         "tests/tooling_test.zig",

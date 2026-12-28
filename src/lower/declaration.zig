@@ -10,6 +10,7 @@ const record = @import("record.zig");
 const expression = @import("expression.zig");
 const Id = @import("../lex/identifiers.zig").Id;
 const attributes = @import("attributes.zig");
+const debug = @import("debug.zig");
 
 pub const applyConvention = attributes.applyConvention;
 pub const applyFunctionVisibility = attributes.applyFunctionVisibility;
@@ -36,6 +37,7 @@ pub const Specified = struct {
     constant: bool = false,
     // NOTE: how many leading children of the declaration were specifiers.
     count: usize,
+    written: debug.Ref = 0,
 };
 
 pub const Declared = struct {
@@ -47,6 +49,10 @@ pub const Declared = struct {
     listed: bool = false,
     // NOTE: the declarations of the parameters with a length to work out on entry to the function.
     runtime_parameters: []const ?u32 = &.{},
+    // NOTE: nonzero when debuggers are to see a typedef name in the type.
+    written: debug.Ref = 0,
+    result_written: debug.Ref = 0,
+    parameter_written: []const debug.Ref = &.{},
 };
 
 const Words = struct {
@@ -101,6 +107,7 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
     var alignment: u32 = 0;
     var automatic = false;
     var deduced = false;
+    var written: debug.Ref = 0;
     for (parts) |node| {
         if (!isSpecifier(ctx, node)) break;
         result.count += 1;
@@ -108,6 +115,7 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
             .typedef_name => {
                 if (ctx.symbols.get(ctx.token(node).id)) |symbol| {
                     named = symbol.type;
+                    written = symbol.written;
                 } else {
                     named = builtinType(ctx, ctx.token(node).text) orelse return ctx.fail(node, "unsupported built in type");
                 }
@@ -188,6 +196,11 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
         result.type = try ctx.types.atomicOf(ctx.arena, result.type);
     }
     if (alignment > ctx.types.alignment(result.type)) result.type = try ctx.types.aligned(ctx.arena, result.type, alignment);
+    if (written != 0) {
+        written = try debug.qualified(ctx, parts[0], written, qualifiers);
+        if (qualified_atomic) written = try debug.atomic(ctx, parts[0], written);
+        result.written = written;
+    }
     return result;
 }
 
@@ -355,6 +368,7 @@ fn enumeration(ctx: *Context, node: u32) Error!types.Id {
     var next: i64 = 0;
     var negative = false;
     var listed = false;
+    var enumerators: std.ArrayList(c.ig_debug_enumerator) = .empty;
     for (parts) |child| {
         if (ctx.tag(child) != .enumerator) continue;
         listed = true;
@@ -365,6 +379,10 @@ fn enumeration(ctx: *Context, node: u32) Error!types.Id {
         }
         try ctx.declare(ctx.token(child).id, .{ .type = fixed orelse types.int_type, .storage = .{ .constant = next } });
         negative = negative or next < 0;
+        if (ctx.debug != null) {
+            const label = try ctx.arena.dupeSentinel(u8, ctx.names.name(ctx.token(child).id), 0);
+            try enumerators.append(ctx.arena, .{ .name = label.ptr, .value = next });
+        }
         next +%= 1;
     }
     if (!listed) {
@@ -387,18 +405,25 @@ fn enumeration(ctx: *Context, node: u32) Error!types.Id {
     } else null;
     const enum_type = try ctx.types.enumeration(ctx.arena, kind, identity);
     if (tag) |id| try ctx.declareTag(id, enum_type);
+    if (ctx.debug != null) try debug.enumeration(ctx, node, enum_type, tag, enumerators.items);
     return enum_type;
 }
 
-pub fn declarator(ctx: *Context, node: u32, base: types.Id) Error!Declared {
+pub fn declarator(ctx: *Context, node: u32, base: types.Id, base_written: debug.Ref) Error!Declared {
     const parts = try ctx.children(node);
     var current = base;
+    var written = base_written;
+    var result_written: debug.Ref = 0;
+    var parameter_written: []const debug.Ref = &.{};
     var at: usize = 0;
     while (at < parts.len and ctx.tag(parts[at]) == .pointer) : (at += 1) {
         current = try ctx.types.pointer(ctx.arena, current);
         var qualifiers: u8 = 0;
         for (try ctx.children(parts[at])) |child| qualifiers |= qualifier(ctx, child);
         current = try ctx.types.qualified(ctx.arena, current, qualifiers);
+        if (written != 0) {
+            written = try debug.qualified(ctx, node, try debug.pointer(ctx, node, written), qualifiers);
+        }
     }
 
     var core: ?u32 = null;
@@ -416,23 +441,42 @@ pub fn declarator(ctx: *Context, node: u32, base: types.Id) Error!Declared {
         const part = parts[suffix];
         if (ctx.tag(part) == .array) {
             current = try array(ctx, part, current);
+            if (written != 0) {
+                const made = ctx.types.get(current);
+                written = try debug.array(ctx, node, written, if (made.length == null) made.count else null);
+            }
         } else {
             const found = try parameters(ctx, part, current);
+            result_written = written;
+            parameter_written = found.parameter_written;
             current = found.type;
+            if (written != 0) {
+                written = try debug.function(ctx, node, written, ctx.types.get(current), parameter_written);
+            }
             names = found.parameters;
             runtime = found.runtime_parameters;
             listed = true;
         }
     }
 
-    var result = Declared{ .type = current, .parameters = names, .listed = listed, .runtime_parameters = runtime };
+    var result = Declared{
+        .type = current,
+        .parameters = names,
+        .listed = listed,
+        .runtime_parameters = runtime,
+        .written = written,
+        .result_written = result_written,
+        .parameter_written = parameter_written,
+    };
     const found = core orelse return result;
     if (ctx.tag(found) == .name) {
         result.name = ctx.token(found).id;
         return result;
     }
-    var inner = try declarator(ctx, found, current);
+    var inner = try declarator(ctx, found, current, written);
     if (!inner.listed) {
+        inner.result_written = result_written;
+        inner.parameter_written = parameter_written;
         inner.listed = listed;
         inner.parameters = names;
         inner.runtime_parameters = runtime;
@@ -476,7 +520,7 @@ pub fn parameter(ctx: *Context, node: u32) Error!?Declared {
     const note = try ctx.note(node);
     const specified = try specifiers(ctx, inner);
     if (note.gc != null) return ctx.fail(node, "ingot::gc applies only to functions");
-    const declared = try declarator(ctx, inner[specified.count], specified.type);
+    const declared = try declarator(ctx, inner[specified.count], specified.type, specified.written);
     var kind = try applyConvention(ctx, node, declared.type, note);
     kind = try applySecret(ctx, node, kind, note);
     kind = try applyGcRef(ctx, node, kind, note);
@@ -500,13 +544,15 @@ pub fn parameter(ctx: *Context, node: u32) Error!?Declared {
     } else if (array_bound) |count| {
         kind = try ctx.types.withBounds(ctx.arena, kind, count);
     }
-    return .{ .type = kind, .name = declared.name };
+    // NOTE: a type that was adjusted, as an array is to a pointer, is described from what it became.
+    return .{ .type = kind, .name = declared.name, .written = if (kind == declared.type) declared.written else 0 };
 }
 
 fn parameters(ctx: *Context, node: u32, result: types.Id) Error!Declared {
     var kinds: std.ArrayList(types.Id) = .empty;
     var names: std.ArrayList(?Id) = .empty;
     var runtime: std.ArrayList(?u32) = .empty;
+    var written: std.ArrayList(debug.Ref) = .empty;
     var variadic = false;
     var old_style = false;
     const outer = ctx.parameter_list;
@@ -523,6 +569,7 @@ fn parameters(ctx: *Context, node: u32, result: types.Id) Error!Declared {
             try kinds.append(ctx.arena, types.int_type);
             try names.append(ctx.arena, ctx.token(part).id);
             try runtime.append(ctx.arena, null);
+            try written.append(ctx.arena, 0);
             old_style = true;
             continue;
         }
@@ -531,6 +578,7 @@ fn parameters(ctx: *Context, node: u32, result: types.Id) Error!Declared {
         const declared = try parameter(ctx, part) orelse continue;
         try kinds.append(ctx.arena, declared.type);
         try names.append(ctx.arena, declared.name);
+        try written.append(ctx.arena, declared.written);
         try runtime.append(ctx.arena, if (ctx.runtime_bounds != before) part else null);
     }
     const function = try ctx.types.add(ctx.arena, .{
@@ -540,7 +588,12 @@ fn parameters(ctx: *Context, node: u32, result: types.Id) Error!Declared {
         .variadic = variadic,
         .unprototyped = parts.len == 0 or old_style,
     });
-    return .{ .type = function, .parameters = names.items, .runtime_parameters = runtime.items };
+    return .{
+        .type = function,
+        .parameters = names.items,
+        .runtime_parameters = runtime.items,
+        .parameter_written = written.items,
+    };
 }
 
 pub fn typeName(ctx: *Context, node: u32) Error!types.Id {
@@ -549,6 +602,6 @@ pub fn typeName(ctx: *Context, node: u32) Error!types.Id {
     if (note.secret) return ctx.fail(node, "ingot::secret applies only to declarations and parameters");
     if (note.gc != null) return ctx.fail(node, "ingot::gc applies only to functions");
     const specified = try specifiers(ctx, parts);
-    const kind = (try declarator(ctx, parts[specified.count], specified.type)).type;
+    const kind = (try declarator(ctx, parts[specified.count], specified.type, 0)).type;
     return applyConvention(ctx, node, try applyGcRef(ctx, node, kind, note), note);
 }

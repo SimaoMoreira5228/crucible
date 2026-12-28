@@ -8,6 +8,7 @@ const control = @import("control.zig");
 const scope_exit = @import("scope_exit.zig");
 const local = @import("local.zig");
 const inline_asm = @import("inline_asm.zig");
+const debug = @import("debug.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -31,11 +32,15 @@ pub fn statement(ctx: *Context, node: u32) Error!void {
             function.scope = scope;
             defer function.scope = outer;
             const depth = function.exits.items.len;
-            for (try ctx.children(node)) |child| {
+            const children = try ctx.children(node);
+            var debug_scope = function.debug_scope;
+            if (node != function.body and debug.declares(ctx, children)) debug_scope = try debug.enterScope(ctx, node);
+            for (children) |child| {
                 try statement(ctx, child);
             }
             try scope_exit.release(ctx, node, depth);
             function.exits.shrinkRetainingCapacity(depth);
+            try debug.leaveScope(ctx, node, debug_scope);
             try ctx.leaveScope(scope);
         },
         .declaration => try local.declaration(ctx, node),
@@ -122,6 +127,8 @@ pub fn blockValue(ctx: *Context, node: u32) Error!context.Value {
     var result = context.Value{ .type = types.void_type };
     const depth = function.exits.items.len;
     const children = try ctx.children(node);
+    var debug_scope = function.debug_scope;
+    if (debug.declares(ctx, children)) debug_scope = try debug.enterScope(ctx, node);
     for (children, 0..) |child, index| {
         if (index + 1 == children.len and ctx.tag(child) == .expression_statement) {
             if (function.terminated) control.at(ctx, try control.newBlock(ctx, child));
@@ -135,6 +142,7 @@ pub fn blockValue(ctx: *Context, node: u32) Error!context.Value {
     }
     try scope_exit.release(ctx, node, depth);
     function.exits.shrinkRetainingCapacity(depth);
+    try debug.leaveScope(ctx, node, debug_scope);
     try ctx.leaveScope(scope);
     return result;
 }
@@ -255,6 +263,7 @@ fn loop(ctx: *Context, node: u32) Error!void {
     const scope = ctx.enterScope();
     const outer_depth = function.exits.items.len;
 
+    var debug_scope = function.debug_scope;
     var test_node: ?u32 = null;
     var step: ?u32 = null;
     var body = parts[1];
@@ -266,6 +275,7 @@ fn loop(ctx: *Context, node: u32) Error!void {
         },
         else => {
             if (ctx.tag(parts[0]) == .declaration) {
+                debug_scope = try debug.enterScope(ctx, node);
                 try local.declaration(ctx, parts[0]);
             } else if (ctx.tag(parts[0]) != .for_omitted) {
                 _ = try expression.rvalue(ctx, parts[0]);
@@ -308,6 +318,7 @@ fn loop(ctx: *Context, node: u32) Error!void {
     control.at(ctx, exit);
     try scope_exit.release(ctx, node, outer_depth);
     function.exits.shrinkRetainingCapacity(outer_depth);
+    try debug.leaveScope(ctx, node, debug_scope);
     try ctx.leaveScope(scope);
 }
 

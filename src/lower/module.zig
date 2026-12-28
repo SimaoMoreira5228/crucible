@@ -12,6 +12,8 @@ const record = @import("record.zig");
 const constructors = @import("constructors.zig");
 const symbol_alias = @import("symbol_alias.zig");
 const vector = @import("vector.zig");
+const debug = @import("debug.zig");
+const expression = @import("expression.zig");
 const ast = @import("../parse/ast.zig");
 const capsule = @import("../parse/capsule.zig");
 const Id = @import("../lex/identifiers.zig").Id;
@@ -64,6 +66,7 @@ pub fn translationUnit(ctx: *Context) Error!void {
         const declaration = try ctx.check(node, c.ig_global_new(ctx.module, name.ptr, byte, 1));
         try ctx.succeed(node, c.ig_global_set_linkage(declaration, c.IG_LINKAGE_WEAK));
     }
+    try debug.completeRecords(ctx, ctx.tree.root());
     try symbol_alias.verifyTargets(ctx);
 }
 
@@ -194,13 +197,19 @@ fn fileDeclaration(ctx: *Context, node: u32) Error!void {
         if (ctx.tag(item) != .init_declarator) return ctx.fail(item, "unsupported declaration");
         const note = try ctx.note(item);
         const inner = try ctx.children(item);
-        var declared = try declarations.declarator(ctx, inner[0], specified.type);
+        var declared = try declarations.declarator(ctx, inner[0], specified.type, specified.written);
+        const spelled = declared.type;
         declared.type = try declarations.attributed(ctx, item, declared.type);
+        if (declared.type != spelled) declared.written = 0;
         const id = declared.name orelse return ctx.fail(item, "a declaration without a name");
         if (specified.typedef) {
             var named = declared.type;
             if (note.alignment > ctx.types.alignment(named)) named = try ctx.types.aligned(ctx.arena, named, note.alignment);
-            try ctx.declare(id, .{ .type = named, .storage = .type_name });
+            var alias: debug.Ref = 0;
+            if (ctx.debug != null) {
+                alias = try debug.typedef(ctx, item, id, try debug.resolve(ctx, item, declared.written, named));
+            }
+            try ctx.declare(id, .{ .type = named, .storage = .type_name, .written = alias });
         } else if (note.alias) |target| {
             if (inner.len > 1) return ctx.fail(item, "an alias cannot be initialized");
             if (ctx.types.get(declared.type).kind == .function) {
@@ -212,14 +221,15 @@ fn fileDeclaration(ctx: *Context, node: u32) Error!void {
                 var declaration = specified;
                 declaration.external = true;
                 declaration.static = false;
-                try global.declare(ctx, item, id, declared.type, declaration, null);
+                try global.declare(ctx, item, id, declared.type, declaration, null, declared.written);
             }
             try symbol_alias.declare(ctx, item, id, target, specified.static, note);
         } else if (ctx.types.get(declared.type).kind == .function) {
             try declarations.declareFunction(ctx, item, id, declared.type, note);
             if (!written.inlined or written.external) try ctx.external_definitions.put(ctx.arena, id, {});
         } else {
-            try global.declare(ctx, item, id, declared.type, specified, if (inner.len > 1) inner[1] else null);
+            const initial: ?u32 = if (inner.len > 1) inner[1] else null;
+            try global.declare(ctx, item, id, declared.type, specified, initial, declared.written);
         }
     }
 }
@@ -252,7 +262,7 @@ const Header = struct {
 fn declare(ctx: *Context, node: u32) Error!Header {
     const parts = try ctx.children(node);
     const specified = try declarations.specifiers(ctx, parts);
-    const declared = try declarations.declarator(ctx, parts[specified.count], specified.type);
+    const declared = try declarations.declarator(ctx, parts[specified.count], specified.type, specified.written);
     const id = declared.name orelse return ctx.fail(node, "a function without a name");
     const note = try ctx.note(node);
     var header_type = try declarations.applyConvention(ctx, node, declared.type, note);
@@ -271,6 +281,8 @@ fn declare(ctx: *Context, node: u32) Error!Header {
             .name = declared.name,
             .parameters = declared.parameters,
             .runtime_parameters = declared.runtime_parameters,
+            .result_written = declared.result_written,
+            .parameter_written = declared.parameter_written,
         },
         .written = written,
         .specified = specified,
@@ -287,7 +299,7 @@ fn oldStyleTypes(ctx: *Context, parts: []const u32, names: []const ?Id) Error![]
         const specified = try declarations.specifiers(ctx, inner);
         for (inner[specified.count..]) |item| {
             const declarator = (try ctx.children(item))[0];
-            const declared = try declarations.declarator(ctx, declarator, specified.type);
+            const declared = try declarations.declarator(ctx, declarator, specified.type, specified.written);
             const found = ctx.types.get(declared.type);
             var kind = declared.type;
             if (found.kind == .array) kind = try ctx.types.pointer(ctx.arena, found.child);
@@ -390,7 +402,21 @@ fn definition(ctx: *Context, node: u32) Error!void {
         .convention = signature.convention,
         .convention_name = signature.convention_name,
         .gc_explicit = declared_symbol.gc_strategy,
+        .body = body,
     };
+    if (ctx.debug != null) {
+        if (debug.position(ctx, node)) |position| {
+            try ctx.succeed(node, c.ig_func_set_debug(
+                emitted,
+                try debug.resolve(ctx, node, declared.result_written, signature.child),
+                position.file,
+                position.line,
+                0,
+                @intFromBool(signature.variadic),
+                @intFromBool(!signature.unprototyped),
+            ));
+        }
+    }
     // NOTE: a C object read before it is written holds an indeterminate value, which zero is.
     try ctx.succeed(node, c.ig_builder_set_uninitialized_policy(function.builder, c.IG_UNINITIALIZED_ZERO));
     ctx.function = &function;
@@ -408,15 +434,31 @@ fn definition(ctx: *Context, node: u32) Error!void {
     // NOTE: parameter lengths are worked out in the body, which leaves the entry block open for stack slots.
     const start = try control.newBlock(ctx, node);
     var body_end = start;
+    _ = try debug.setPrologue(ctx, node, true);
     for (signature.parameters, declared.parameters, 0..) |kind, parameter, index| {
         control.at(ctx, function.entry.?);
         const parameter_id = parameter orelse return ctx.fail(node, "a parameter without a name");
         const wanted = if (header.written.len > 0) header.written[index] else kind;
         var handle = try ctx.check(node, c.ig_builder_param_var(function.builder, @intCast(index)));
+        var described = debug.Variable{
+            .name = parameter_id,
+            .type = wanted,
+            .written = if (header.written.len == 0) declared.parameter_written[index] else 0,
+            .parameter = @intCast(index + 1),
+        };
         // NOTE: a struct arrives as the address of the callee's own copy.
         if (ctx.isRecord(kind)) {
-            const address = try ctx.check(node, c.ig_builder_use(function.builder, handle));
+            var address = try ctx.check(node, c.ig_builder_use(function.builder, handle));
+            if (ctx.memory_locals and keptInMemory(ctx, kind)) {
+                const size = ctx.types.size(kind).?;
+                const copy = try control.allocate(ctx, node, size, ctx.types.alignment(kind));
+                const source = try ctx.check(node, c.ig_builder_use(function.builder, handle));
+                try expression.memory(ctx, node, "memcpy", copy, source, size);
+                address = copy;
+                described.address = copy;
+            }
             try ctx.declare(parameter_id, .{ .type = kind, .storage = .{ .local = address } });
+            try debug.variable(ctx, node, described);
             continue;
         }
         if (ctx.types.isSecret(kind)) {
@@ -432,12 +474,13 @@ fn definition(ctx: *Context, node: u32) Error!void {
         const stored = ctx.types.get(wanted);
         const needs_memory = stored.kind == .array or stored.kind == .record or stored.kind == .vector or
             ctx.types.isVolatile(wanted) or ctx.types.isAtomic(wanted) or
-            function.addressed.contains(parameter_id);
+            function.addressed.contains(parameter_id) or (ctx.memory_locals and keptInMemory(ctx, wanted));
         if (!needs_memory) {
             try ctx.declare(parameter_id, .{ .type = wanted, .storage = .{ .variable = handle } });
         } else {
-            try spill(ctx, node, parameter_id, wanted, &handle);
+            described.address = try spill(ctx, node, parameter_id, wanted, &handle);
         }
+        try debug.variable(ctx, node, described);
         if (header.written.len > 0) continue;
         if (declared.runtime_parameters[index]) |part| {
             control.at(ctx, body_end);
@@ -448,6 +491,7 @@ fn definition(ctx: *Context, node: u32) Error!void {
         }
     }
     control.at(ctx, body_end);
+    _ = try debug.setPrologue(ctx, node, false);
     try lowerBody(ctx, body_tree, body);
     try finish(ctx, node, start);
     if (declared_symbol.constructor) |priority| {
@@ -486,7 +530,12 @@ fn lowerBody(ctx: *Context, tree: ?*const ast.Ast, body: u32) Error!void {
     try statement.statement(ctx, body);
 }
 
-fn spill(ctx: *Context, node: u32, id: Id, kind: types.Id, handle: **c.ig_var) Error!void {
+// NOTE: a secret must not reach memory needlessly, and a collector finds its references in registers.
+pub fn keptInMemory(ctx: *const Context, kind: types.Id) bool {
+    return !ctx.types.isSecret(kind) and !ctx.types.hasGcRef(kind);
+}
+
+fn spill(ctx: *Context, node: u32, id: Id, kind: types.Id, handle: **c.ig_var) Error!*c.ig_value {
     const builder = ctx.function.?.builder;
     const byte = try ctx.irType(node, types.char_type);
     const long = try ctx.irType(node, types.long_type);
@@ -496,6 +545,7 @@ fn spill(ctx: *Context, node: u32, id: Id, kind: types.Id, handle: **c.ig_var) E
     const flags: u32 = if (ctx.types.isVolatile(kind)) c.IG_FLAG_VOLATILE else 0;
     _ = try ctx.check(node, c.ig_store(builder, address, value, 0, flags));
     try ctx.declare(id, .{ .type = kind, .storage = .{ .local = address } });
+    return address;
 }
 
 fn finish(ctx: *Context, node: u32, start: *c.ig_block) Error!void {
@@ -519,6 +569,7 @@ fn finish(ctx: *Context, node: u32, start: *c.ig_block) Error!void {
     }
     try statement.finishDispatch(ctx, node);
     control.at(ctx, function.entry.?);
+    _ = try debug.setPrologue(ctx, node, true);
     try control.jump(ctx, node, start);
     var labels = function.labels.keyIterator();
     while (labels.next()) |label| {

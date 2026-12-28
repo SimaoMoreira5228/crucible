@@ -10,6 +10,7 @@ const literal = @import("literal.zig");
 const address = @import("address.zig");
 const record = @import("record.zig");
 const expression = @import("expression.zig");
+const debug = @import("debug.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -357,6 +358,7 @@ pub fn declare(
     declared: types.Id,
     specified: declaration.Specified,
     initial: ?u32,
+    written: debug.Ref,
 ) Error!void {
     var kind = declared;
     if (initial) |found| kind = try completeArray(ctx, found, kind);
@@ -430,4 +432,7 @@ pub fn declare(
         .section = section,
     };
     _ = try define(ctx, node, name, kind, attributes, initial);
+    const spelled = if (kind == declared) written else 0;
+    if (ctx.function == null) return debug.global(ctx, node, id, kind, spelled, name);
+    try debug.variable(ctx, node, .{ .name = id, .type = kind, .written = spelled, .symbol = name });
 }

@@ -11,6 +11,7 @@ const conventions = @import("callconv.zig");
 const vector = @import("vector.zig");
 const conventions_mod = @import("callconv.zig");
 const gc_mod = @import("gc.zig");
+const debug = @import("debug.zig");
 const scope_exit = @import("scope_exit.zig");
 const cancel_mod = @import("../cancel.zig");
 
@@ -45,6 +46,8 @@ pub const Global = struct {
 pub const Symbol = struct {
     type: types.Id,
     storage: Storage,
+    // NOTE: the debug type of a typedef, which keeps its name.
+    written: debug.Ref = 0,
     gc_strategy: ?[]const u8 = null,
     // NOTE: null until a declaration names one, so that only definitions take the command line's.
     visibility: ?ast.Visibility = null,
@@ -151,6 +154,10 @@ pub const Function = struct {
     // NOTE: whether the current block already ends in a jump or return.
     terminated: bool = false,
     scope: usize = 0,
+    // NOTE: the block that is the body of the function, whose names belong to the function itself.
+    body: u32 = 0,
+    debug_scope: u32 = 0,
+    prologue: bool = false,
 };
 
 pub const LabelState = struct {
@@ -186,6 +193,10 @@ pub const Context = struct {
     lengths: std.ArrayList(*c.ig_var) = .empty,
     // NOTE: what INGOT numbers each of the preprocessor's files, when debug information is wanted.
     debug_files: []const u32 = &.{},
+    // NOTE: what has been described to debuggers so far, when debug information is wanted.
+    debug: ?*debug.State = null,
+    // NOTE: without optimization every named object has a stack slot, where a debugger can find it.
+    memory_locals: bool = false,
     // NOTE: what was declared `weak`, with where, until a definition takes it off.
     weak: std.AutoArrayHashMapUnmanaged(Id, u32) = .empty,
     packing: []const @import("../pp/pack.zig").Change = &.{},

@@ -10,6 +10,7 @@ pub const IncludeProbe = @import("pp/preprocessor.zig").IncludeProbe;
 const Token = @import("pp/token.zig").Token;
 const Parser = @import("parse/parser.zig").Parser;
 const context = @import("lower/context.zig");
+const debug = @import("lower/debug.zig");
 const module = @import("lower/module.zig");
 const types = @import("sema/types.zig");
 const cancel_mod = @import("cancel.zig");
@@ -37,7 +38,7 @@ pub const Settings = struct {
     // NOTE: position independent code, as a shared library needs.
     pic: bool = false,
     keep_frame_pointer: bool = false,
-    // NOTE: line numbers for debuggers.
+    // NOTE: line numbers, variables and types for debuggers.
     debug: bool = false,
     check_overflow: bool = false,
     check_bounds: bool = false,
@@ -419,6 +420,7 @@ fn prepare(
         .check_bounds = settings.check_bounds,
         .check_null = settings.check_null,
         .c89 = settings.c89,
+        .memory_locals = settings.optimization == 0,
         .default_visibility = settings.visibility,
         .cancel = settings.cancel,
         .tree = &tree,
@@ -439,6 +441,10 @@ fn prepare(
         std.mem.indexOfScalar(ast.Tag, tree.nodes.items(.tag), .assembly) != null;
     if (settings.debug or needs_locations) {
         lowering.debug_files = try addFiles(frontend, lowering.module, path, pp.file_names.items);
+    }
+    if (settings.debug) {
+        lowering.debug = try frontend.create(debug.State);
+        lowering.debug.?.* = .{};
     }
     try defineVaList(&lowering);
     if (try module.hasDeferred(&lowering)) {
@@ -636,6 +642,7 @@ fn validateDeferred(
         .check_bounds = input.check_bounds,
         .check_null = input.check_null,
         .c89 = input.c89,
+        .memory_locals = input.memory_locals,
         .cancel = input.cancel,
         .tree = input.tree,
         .tokens = input.tokens,

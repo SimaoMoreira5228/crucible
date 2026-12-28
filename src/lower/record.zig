@@ -4,6 +4,7 @@ const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const declaration = @import("declaration.zig");
 const constant = @import("constant.zig");
+const debug = @import("debug.zig");
 const Id = @import("../lex/identifiers.zig").Id;
 
 const Context = context.Context;
@@ -34,6 +35,7 @@ pub fn specifier(ctx: *Context, node: u32, scope: usize, alone: bool) Error!type
     }
     if (kind == null) {
         kind = try newRecord(ctx, is_union);
+        ctx.types.get(kind.?).record.?.tag = tag;
         if (tag) |id| try ctx.declareTag(id, kind.?);
     }
     const record = ctx.types.get(kind.?).record orelse return ctx.fail(node, "the tag names a different kind of type");
@@ -64,7 +66,7 @@ fn define(ctx: *Context, node: u32, record: *types.Record, parts: []const u32) E
         const specified = try declaration.specifiers(ctx, inner);
         const declarators = inner[specified.count..];
         if (declarators.len == 0 and ctx.isRecord(specified.type)) {
-            try addMember(ctx, part, &fields, &members, null, specified.type, null, try ctx.note(part));
+            try addMember(ctx, part, &fields, &members, .{ .kind = specified.type }, null, try ctx.note(part));
             continue;
         }
         for (declarators) |item| {
@@ -72,11 +74,13 @@ fn define(ctx: *Context, node: u32, record: *types.Record, parts: []const u32) E
             var width: ?u8 = null;
             var name: ?Id = null;
             var kind = specified.type;
+            var written = specified.written;
             for (pieces) |piece| {
                 if (ctx.tag(piece) == .declarator) {
-                    const declared = try declaration.declarator(ctx, piece, specified.type);
+                    const declared = try declaration.declarator(ctx, piece, specified.type, specified.written);
                     name = declared.name;
                     kind = declared.type;
+                    written = declared.written;
                 } else {
                     const value = try constant.evaluate(ctx, (try ctx.children(piece))[0]);
                     if (value.value < 0 or value.value > 64) return ctx.fail(piece, "invalid bit field width");
@@ -84,8 +88,10 @@ fn define(ctx: *Context, node: u32, record: *types.Record, parts: []const u32) E
                 }
             }
             const attributes = try ctx.note(item);
-            kind = try declaration.attributed(ctx, item, kind);
-            try addMember(ctx, item, &fields, &members, name, kind, width, attributes);
+            const attributed = try declaration.attributed(ctx, item, kind);
+            if (attributed != kind) written = 0;
+            const member = Declared{ .name = name, .kind = attributed, .written = written };
+            try addMember(ctx, item, &fields, &members, member, width, attributes);
         }
     }
 
@@ -118,16 +124,23 @@ fn define(ctx: *Context, node: u32, record: *types.Record, parts: []const u32) E
     record.complete = true;
 }
 
+const Declared = struct {
+    name: ?Id = null,
+    kind: types.Id,
+    written: debug.Ref = 0,
+};
+
 fn addMember(
     ctx: *Context,
     node: u32,
     fields: *std.ArrayList(types.Field),
     members: *std.ArrayList(c.ig_member),
-    name: ?Id,
-    kind: types.Id,
+    declared: Declared,
     width: ?u8,
     note: @import("../parse/ast.zig").Note,
 ) Error!void {
+    const name = declared.name;
+    const kind = declared.kind;
     const found = ctx.types.get(kind);
     // NOTE: a flexible array member takes no room.
     const flexible = found.kind == .array and found.count == null and found.length == null;
@@ -135,7 +148,7 @@ fn addMember(
     const size = if (flexible) 0 else ctx.types.size(kind) orelse return ctx.fail(node, "a member of incomplete type");
     if (width != null and ctx.types.isFloating(kind)) return ctx.fail(node, "a bit field has an integer type");
     const bits: ?types.Bits = if (width) |some| .{ .shift = 0, .width = some } else null;
-    try fields.append(ctx.arena, .{ .name = name, .type = kind, .offset = 0, .bits = bits });
+    try fields.append(ctx.arena, .{ .name = name, .type = kind, .offset = 0, .bits = bits, .written = declared.written });
     try members.append(ctx.arena, .{
         .size = size,
         .alignment = if (note.packed_layout) 1 else ctx.types.alignment(kind),

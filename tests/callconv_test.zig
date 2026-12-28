@@ -63,8 +63,7 @@ test "custom conventions lower functions, calls, and function pointers" {
     try std.testing.expect(std.mem.indexOf(u8, ir, "call.i64 callconv @vm @add_vm") != null);
     try std.testing.expect(std.mem.indexOf(u8, ir, "func callconv @vm @scale_vm") != null);
     try std.testing.expect(std.mem.indexOf(u8, ir, "call.f64 callconv @vm @scale_vm") != null);
-    try std.testing.expect(std.mem.indexOf(u8, ir, "call.i64 callconv @vm %0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, ir, "call.i64 callconv @vm %2") != null);
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, ir, "call.i64 callconv @vm %"));
     try std.testing.expect(std.mem.indexOf(u8, ir, "call.i64 callconv @vm_c tail @add_vm_c") != null);
 
     var arena: std.heap.ArenaAllocator = .init(gpa);

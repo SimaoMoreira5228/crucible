@@ -4,6 +4,7 @@ const context = @import("context.zig");
 const types = @import("../sema/types.zig");
 const expression = @import("expression.zig");
 const constant = @import("constant.zig");
+const debug = @import("debug.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -21,10 +22,12 @@ pub fn allocate(ctx: *Context, node: u32, size: u64, alignment: u32) Error!*c.ig
     const current = function.current.?;
     const terminated = function.terminated;
     at(ctx, function.entry.?);
+    const prologue = try debug.setPrologue(ctx, node, true);
     const byte = try ctx.irType(node, types.char_type);
     const long = try ctx.irType(node, types.long_type);
     const length = try ctx.check(node, c.ig_const_int(function.builder, long, @intCast(@max(size, 1))));
     const address = try ctx.check(node, c.ig_alloca(function.builder, byte, length, alignment));
+    _ = try debug.setPrologue(ctx, node, prologue);
     at(ctx, current);
     function.terminated = terminated;
     return address;

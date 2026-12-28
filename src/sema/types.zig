@@ -35,6 +35,8 @@ pub const Field = struct {
     offset: u64,
     // NOTE: set for a bit field, which starts `shift` bits into the byte at `offset`.
     bits: ?Bits = null,
+    // NOTE: the debug type as written, when it names a typedef.
+    written: u32 = 0,
 };
 
 pub const Bits = struct {
@@ -44,6 +46,7 @@ pub const Bits = struct {
 
 pub const Record = struct {
     is_union: bool,
+    tag: ?NameId = null,
     complete: bool = false,
     fields: []const Field = &.{},
     size: u64 = 0,

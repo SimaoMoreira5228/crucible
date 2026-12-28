@@ -9,6 +9,8 @@ const control = @import("control.zig");
 const variable_array = @import("variable_array.zig");
 const scope_exit = @import("scope_exit.zig");
 const literal = @import("literal.zig");
+const debug = @import("debug.zig");
+const module = @import("module.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -22,7 +24,7 @@ pub fn declaration(ctx: *Context, node: u32) Error!void {
         if (ctx.tag(item) != .init_declarator) return ctx.fail(item, "unsupported declaration");
         const note = try ctx.note(item);
         const inner = try ctx.children(item);
-        var declared = try declarations.declarator(ctx, inner[0], specified.type);
+        var declared = try declarations.declarator(ctx, inner[0], specified.type, specified.written);
         if (specified.deduced) {
             if (inner.len < 2 or specified.static or specified.external) {
                 return ctx.fail(item, "a type cannot be deduced here");
@@ -32,8 +34,11 @@ pub fn declaration(ctx: *Context, node: u32) Error!void {
             if (kind.kind == .array) found = try ctx.types.pointer(ctx.arena, kind.child);
             if (kind.kind == .function) found = try ctx.types.pointer(ctx.arena, found);
             declared.type = ctx.types.plain(found);
+            declared.written = 0;
         }
+        const spelled = declared.type;
         declared.type = try declarations.attributed(ctx, item, declared.type);
+        if (declared.type != spelled) declared.written = 0;
         const id = declared.name orelse return ctx.fail(item, "a declaration without a name");
         const initial: ?u32 = if (inner.len > 1) inner[1] else null;
         if (note.cleanup != null) {
@@ -53,7 +58,11 @@ pub fn declaration(ctx: *Context, node: u32) Error!void {
             return ctx.fail(item, "a thread local variable must be static or extern");
         }
         if (specified.typedef) {
-            try ctx.declare(id, .{ .type = declared.type, .storage = .type_name });
+            var written: debug.Ref = 0;
+            if (ctx.debug != null) {
+                written = try debug.typedef(ctx, item, id, try debug.resolve(ctx, item, declared.written, declared.type));
+            }
+            try ctx.declare(id, .{ .type = declared.type, .storage = .type_name, .written = written });
         } else if (ctx.types.get(declared.type).kind == .function) {
             try declarations.declareFunction(ctx, item, id, declared.type, note);
         } else if (specified.constant and ctx.types.isInteger(declared.type) and initial != null and
@@ -61,14 +70,21 @@ pub fn declaration(ctx: *Context, node: u32) Error!void {
         {
             try global.constantObject(ctx, id, declared.type, initial.?);
         } else if (specified.static or specified.external) {
-            try global.declare(ctx, item, id, declared.type, specified, initial);
+            try global.declare(ctx, item, id, declared.type, specified, initial, declared.written);
         } else {
-            try variable(ctx, item, id, declared.type, initial);
+            try variable(ctx, item, id, declared.type, declared.written, initial);
         }
     }
 }
 
-fn variable(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id, declared: types.Id, initial: ?u32) Error!void {
+fn variable(
+    ctx: *Context,
+    node: u32,
+    id: @import("../lex/identifiers.zig").Id,
+    declared: types.Id,
+    written: debug.Ref,
+    initial: ?u32,
+) Error!void {
     const function = ctx.function.?;
     var kind = declared;
     const note = try ctx.note(node);
@@ -80,15 +96,17 @@ fn variable(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id, 
         return ctx.declare(id, .{ .type = kind, .storage = .{ .local = address } });
     }
     if (initial) |found| kind = try global.completeArray(ctx, found, kind);
+    var described = debug.Variable{ .name = id, .type = kind, .written = if (kind == declared) written else 0 };
     const size = ctx.types.size(kind) orelse return ctx.fail(node, "a variable of incomplete type");
 
     const kind_type = ctx.types.get(kind);
     const needs_memory = kind_type.kind == .array or kind_type.kind == .record or kind_type.kind == .vector or
         ctx.types.isVolatile(kind) or ctx.types.isAtomic(kind) or function.addressed.contains(id) or
-        note.cleanup != null;
+        note.cleanup != null or (ctx.memory_locals and module.keptInMemory(ctx, kind));
     if (!needs_memory) {
         const handle = try ctx.check(node, c.ig_builder_var(function.builder, try ctx.irType(node, kind)));
         try ctx.declare(id, .{ .type = kind, .storage = .{ .variable = handle } });
+        try debug.variable(ctx, node, described);
         if (initial) |item| {
             const value = try expression.rvalue(ctx, item);
             _ = try expression.initializeWrite(ctx, node, .{ .type = kind, .target = .{ .variable = handle } }, value);
@@ -99,6 +117,8 @@ fn variable(ctx: *Context, node: u32, id: @import("../lex/identifiers.zig").Id, 
     const alignment = @max(ctx.types.alignment(kind), note.alignment);
     const address = try control.allocate(ctx, node, size, alignment);
     try ctx.declare(id, .{ .type = kind, .storage = .{ .local = address } });
+    described.address = address;
+    try debug.variable(ctx, node, described);
     if (initial) |found| try initialize(ctx, found, kind, address);
     if (note.cleanup) |token| try scope_exit.declareCleanup(ctx, node, token, address);
 }
