@@ -153,6 +153,14 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
     }
     if (eql(u8, rest, "nanl")) return try floatingConstant(ctx, node, types.long_double, std.math.nan(f64));
 
+    if (eql(u8, rest, "frame_address") and arguments.len == 1) {
+        // NOTE: the frames above this one cannot be found without every caller keeping a frame pointer.
+        if ((try constant.evaluate(ctx, arguments[0])).value != 0) {
+            return ctx.fail(node, "__builtin_frame_address is only supported for this frame");
+        }
+        const address = try ctx.check(node, c.ig_frame_address(b));
+        return .{ .type = try ctx.types.pointer(ctx.arena, types.void_type), .value = address };
+    }
     if (library.find(rest)) |found| return try library.call(ctx, node, found, arguments);
     if (try classify.call(ctx, node, rest, arguments)) |result| return result;
     // NOTE: a hint to a processor that is waiting in a loop, which may be left out.

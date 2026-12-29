@@ -28,5 +28,5 @@ pub const builtins = [_][]const u8{
     "__builtin_isfinite",        "__builtin_isnormal",        "__builtin_signbit",         "__builtin_fpclassify",
     "__builtin_isgreater",       "__builtin_isless",          "__builtin_islessgreater",   "__builtin_isunordered",
     "__builtin_shufflevector",   "__builtin_shuffle",         "__builtin_cpu_supports",    "__builtin_isgreaterequal",
-    "__builtin_islessequal",
+    "__builtin_islessequal",     "__builtin_frame_address",
 };

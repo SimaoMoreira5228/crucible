@@ -784,3 +784,19 @@ test "-fwrapv stops signed arithmetic from being marked as non-wrapping" {
     }
     try std.testing.expectEqualSlices(bool, &.{ true, false }, &found);
 }
+
+test "__builtin_frame_address of the current frame compiles and others are refused" {
+    try compiles("unsigned long top(void) { return (unsigned long)__builtin_frame_address(0); }");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const result = try crucible.compile(
+        std.testing.allocator,
+        arena.allocator(),
+        std.testing.io,
+        "frame.c",
+        "void *up(void) { return __builtin_frame_address(1); }",
+        .{},
+        .{},
+    );
+    try std.testing.expect(result == .failed);
+}
