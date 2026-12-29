@@ -185,7 +185,7 @@ fn parseCommand(
         system.predefines,
         if (avx2) toolchain.avx2_predefines else "",
         toolchain.ssePredefines(sse),
-        toolchain.optimizationPredefines(parsed.optimization),
+        parsed.optimizationPredefines(),
         parsed.definitions.items,
     });
     const options = crucible.Options{

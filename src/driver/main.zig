@@ -153,7 +153,7 @@ pub fn main(init: std.process.Init) !void {
             system.predefines,
             if (avx2) toolchain.avx2_predefines else "",
             toolchain.ssePredefines(sse),
-            toolchain.optimizationPredefines(arguments.optimization),
+            arguments.optimizationPredefines(),
             arguments.definitions.items,
         }),
         .cache = if (arguments.lexical_cache) &lexical_cache else null,

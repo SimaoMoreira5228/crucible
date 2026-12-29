@@ -301,6 +301,7 @@ test "size levels, warning promotion and default visibility" {
 
     try std.testing.expectEqual(2, arguments.optimization);
     try std.testing.expect(arguments.optimize_size);
+    try std.testing.expect(std.mem.indexOf(u8, arguments.optimizationPredefines(), "__OPTIMIZE_SIZE__") != null);
     try std.testing.expect(arguments.warnings_are_errors);
     try std.testing.expectEqual(.hidden, arguments.visibility);
 }
