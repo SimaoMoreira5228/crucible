@@ -326,6 +326,7 @@ fn fingerprintOf(
         @intFromBool(settings.check_null),
         @intFromBool(settings.c89),
         @intFromBool(settings.wrap_signed),
+        @backingInt(settings.sse),
     });
     var digest: [32]u8 = undefined;
     hasher.final(&digest);

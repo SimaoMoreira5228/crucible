@@ -90,6 +90,8 @@ pub fn main(init: std.process.Init) !void {
         std.process.exit(1);
     };
     arguments.avx2 = avx2;
+    const sse = try toolchain.selectsSse(arena, init.io, arguments, avx2);
+    arguments.sse = sse;
     var lexical_cache = crucible.LexicalCache.init(init.gpa, init.io);
     defer lexical_cache.deinit();
     const loaded_image = if (arguments.sdk_image) |image_path| blk: {
@@ -150,6 +152,7 @@ pub fn main(init: std.process.Init) !void {
         .predefines = try std.mem.concat(arena, u8, &.{
             system.predefines,
             if (avx2) toolchain.avx2_predefines else "",
+            toolchain.ssePredefines(sse),
             toolchain.optimizationPredefines(arguments.optimization),
             arguments.definitions.items,
         }),
@@ -501,6 +504,7 @@ fn compileOne(
         .check_null = arguments.check_null,
         .c89 = arguments.c89(),
         .wrap_signed = arguments.wrap_signed,
+        .sse = arguments.sse orelse .baseline,
         .visibility = arguments.visibility,
         .warnings_are_errors = arguments.warnings_are_errors,
         .includes = &includes,

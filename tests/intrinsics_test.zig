@@ -158,8 +158,16 @@ fn avx2Options(arena: std.mem.Allocator) !crucible.Options {
     return options;
 }
 
+// NOTE: what the driver adds for `-msse4.1`.
+fn sse41Options(arena: std.mem.Allocator) !crucible.Options {
+    var options = try ownHeaderOptions(arena);
+    const macros = "#define __SSE3__ 1\n#define __SSSE3__ 1\n#define __SSE4_1__ 1\n";
+    options.predefines = try std.mem.concat(arena, u8, &.{ options.predefines, macros });
+    return options;
+}
+
 // NOTE: `dispatched` is AVX2 asked for by single functions of a program built without `-mavx2`.
-const Target = enum { sse2, avx2, dispatched };
+const Target = enum { sse2, sse41, avx2, dispatched };
 
 fn ownHeaderOptions(arena: std.mem.Allocator) !crucible.Options {
     var options = try systemOptions(arena);
@@ -181,11 +189,17 @@ fn behavesAsSystem(program: []const u8, target: Target) !void {
     const reference = try std.fs.path.join(arena, &.{ root, "reference" });
     try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = source, .data = program });
     // NOTE: unoptimized, gcc keeps locals below the stack pointer, where a template that pushes overwrites them.
-    _ = try run(arena, &.{ "cc", "-w", "-O2", if (avx2) "-mavx2" else "-msse2", source, "-o", reference });
+    const extension = switch (target) {
+        .sse2, .dispatched => "-msse2",
+        .sse41 => "-msse4.1",
+        .avx2 => "-mavx2",
+    };
+    _ = try run(arena, &.{ "cc", "-w", "-O2", extension, source, "-o", reference });
     const expected = try run(arena, &.{reference});
 
     const system = switch (target) {
         .sse2 => try systemOptions(arena),
+        .sse41 => try sse41Options(arena),
         .avx2 => try avx2Options(arena),
         .dispatched => try ownHeaderOptions(arena),
     };
@@ -198,7 +212,7 @@ fn behavesAsSystem(program: []const u8, target: Target) !void {
                 "program.c",
                 program,
                 system,
-                .{ .optimization = level, .pic = pic, .avx2 = avx2 },
+                .{ .optimization = level, .pic = pic, .avx2 = avx2, .sse = if (target == .sse41) .sse41 else .baseline },
             );
             const object = switch (result) {
                 .object => |bytes| bytes,
@@ -224,6 +238,11 @@ test "SSE2 intrinsics from the system headers behave as with the system compiler
 test "GNU inline assembly behaves as with the system compiler" {
     if (builtin.cpu.arch != .x86_64) return error.SkipZigTest;
     try behavesAsSystem(assembly, .sse2);
+}
+
+test "SSE4.1 intrinsics behave as with the system compiler" {
+    if (builtin.cpu.arch != .x86_64 or !builtin.cpu.has(.x86, .sse4_1)) return error.SkipZigTest;
+    try behavesAsSystem(@embedFile("sse41/intrinsics.c"), .sse41);
 }
 
 test "AVX2 intrinsics behave as with the system compiler" {

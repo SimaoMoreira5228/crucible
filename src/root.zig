@@ -46,6 +46,7 @@ pub const LspDaemon = @import("lsp/daemon.zig");
 pub const Warning = @import("compile.zig").Warning;
 pub const Emit = @import("compile.zig").Emit;
 pub const Settings = @import("compile.zig").Settings;
+pub const SseLevel = @import("compile.zig").SseLevel;
 pub const Visibility = @import("compile.zig").Visibility;
 
 pub const api_abi_version: u32 = 2;

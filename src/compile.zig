@@ -32,6 +32,22 @@ pub const Emit = enum { object, ir, preprocessed };
 
 pub const Visibility = ast.Visibility;
 
+// NOTE: the SSE extensions past the x86-64 baseline that code may be generated for.
+pub const SseLevel = enum(u8) {
+    baseline,
+    ssse3,
+    sse41,
+
+    pub fn features(self: SseLevel) u32 {
+        const c_api = @import("ingot");
+        return switch (self) {
+            .baseline => 0,
+            .ssse3 => c_api.IG_FEATURE_SSSE3,
+            .sse41 => c_api.IG_FEATURE_SSSE3 | c_api.IG_FEATURE_SSE41,
+        };
+    }
+};
+
 pub const Settings = struct {
     optimization: u8 = 0,
     optimize_size: bool = false,
@@ -47,6 +63,7 @@ pub const Settings = struct {
     check_null: bool = false,
     c89: bool = false,
     wrap_signed: bool = false,
+    sse: SseLevel = .baseline,
     // NOTE: the visibility of a definition that names none.
     visibility: Visibility = .default,
     warnings_are_errors: bool = false,
@@ -539,7 +556,7 @@ fn compilePass(
             options.pic = @intFromBool(settings.pic);
             options.keep_frame_pointer = @intFromBool(settings.keep_frame_pointer);
             options.debug_info = @intFromBool(settings.debug);
-            options.features = if (settings.avx2) c.IG_FEATURE_AVX2 else 0;
+            options.features = settings.sse.features() | @as(u32, if (settings.avx2) c.IG_FEATURE_AVX2 else 0);
             if (try asmDiagnostic(arena, path, unit.module, target)) |diagnostic| return .{ .failed = diagnostic };
             try checkpoint(settings);
             const generated = c.ig_compile_object_mem(unit.module, target, &options, &data, &size);
@@ -608,7 +625,7 @@ pub fn compileJit(
             options.pic = @intFromBool(settings.pic);
             options.keep_frame_pointer = @intFromBool(settings.keep_frame_pointer);
             options.debug_info = @intFromBool(settings.debug);
-            options.features = if (settings.avx2) c.IG_FEATURE_AVX2 else 0;
+            options.features = settings.sse.features() | @as(u32, if (settings.avx2) c.IG_FEATURE_AVX2 else 0);
             const status = c.ig_jit_add_module(jit, unit.module, &options);
             if (status != c.IG_OK) {
                 return .{ .failed = try internalDiagnostic(arena, "JIT compilation failed", status) };

@@ -180,9 +180,11 @@ fn parseCommand(
         report("compile_commands entry {d}: {s}", .{ index, message });
         return null;
     };
+    const sse = try toolchain.selectsSse(arena, io, parsed, avx2);
     const predefines = try std.mem.concat(arena, u8, &.{
         system.predefines,
         if (avx2) toolchain.avx2_predefines else "",
+        toolchain.ssePredefines(sse),
         toolchain.optimizationPredefines(parsed.optimization),
         parsed.definitions.items,
     });
@@ -206,6 +208,7 @@ fn parseCommand(
         .check_null = parsed.check_null,
         .c89 = parsed.c89(),
         .wrap_signed = parsed.wrap_signed,
+        .sse = sse,
         .visibility = parsed.visibility,
         .warnings_are_errors = parsed.warnings_are_errors,
         .semantic_cache = caches.semantic,

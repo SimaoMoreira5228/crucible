@@ -112,6 +112,9 @@ pub const Note = struct {
     unsupported: bool = false,
     // NOTE: a `target` attribute asked for AVX2, which changes how 256-bit vectors are passed.
     needs_avx2: bool = false,
+    // NOTE: a `target` attribute asked for SSSE3 or SSE4.1.
+    needs_ssse3: bool = false,
+    needs_sse41: bool = false,
     weak: bool = false,
     common: bool = false,
     gnu_inline: bool = false,
@@ -148,6 +151,8 @@ pub const Note = struct {
         if (other.symbol != null) self.symbol = other.symbol;
         self.unsupported = self.unsupported or other.unsupported;
         self.needs_avx2 = self.needs_avx2 or other.needs_avx2;
+        self.needs_ssse3 = self.needs_ssse3 or other.needs_ssse3;
+        self.needs_sse41 = self.needs_sse41 or other.needs_sse41;
         self.weak = self.weak or other.weak;
         self.common = self.common or other.common;
         self.gnu_inline = self.gnu_inline or other.gnu_inline;

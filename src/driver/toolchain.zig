@@ -1,4 +1,5 @@
 const std = @import("std");
+const crucible = @import("crucible");
 const Arguments = @import("arguments.zig").Arguments;
 
 // NOTE: the system C compiler, asked for what its headers expect and used to link.
@@ -50,6 +51,26 @@ pub const avx2_predefines =
     \\#define __BIGGEST_ALIGNMENT__ 32
     \\
 ;
+
+pub fn ssePredefines(level: crucible.SseLevel) []const u8 {
+    return switch (level) {
+        .baseline => "",
+        .ssse3 => "#define __SSE3__ 1\n#define __SSSE3__ 1\n",
+        .sse41 => "#define __SSE3__ 1\n#define __SSSE3__ 1\n#define __SSE4_1__ 1\n",
+    };
+}
+
+// NOTE: AVX2 includes SSE4.1, and otherwise an option outranks what `-march` implies.
+pub fn selectsSse(arena: std.mem.Allocator, io: std.Io, arguments: Arguments, avx2: bool) !crucible.SseLevel {
+    if (avx2) return .sse41;
+    if (arguments.sse) |level| return level;
+    const flag = arguments.march orelse return .baseline;
+    const probe = try std.process.run(arena, io, .{ .argv = &.{ "cc", "-E", "-dM", "-xc", "/dev/null", flag } });
+    if (!probe.term.success()) return error.UnknownArchitecture;
+    if (std.mem.indexOf(u8, probe.stdout, "#define __SSE4_1__ ") != null) return .sse41;
+    if (std.mem.indexOf(u8, probe.stdout, "#define __SSSE3__ ") != null) return .ssse3;
+    return .baseline;
+}
 
 // NOTE: the probe runs unoptimized, and headers drop `always_inline` when they see `__NO_INLINE__`.
 // TODO: define `__OPTIMIZE__` once builtins take arguments that are only constant after inlining;

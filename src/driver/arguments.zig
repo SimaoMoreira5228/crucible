@@ -21,7 +21,7 @@ pub const ParseResult = union(enum) {
 
 // NOTE: these only let the compiler use more instructions, so baseline code still honors them.
 fn isUnusedExtension(argument: []const u8) bool {
-    for ([_][]const u8{ "-msse", "-msse2", "-msse3", "-mssse3", "-msse4", "-msse4.1", "-msse4.2" }) |option| {
+    for ([_][]const u8{ "-msse", "-msse2", "-msse3" }) |option| {
         if (std.mem.eql(u8, argument, option)) return true;
     }
     return false;
@@ -49,6 +49,8 @@ pub const Arguments = struct {
     debug: bool = false,
     check_overflow: bool = false,
     wrap_signed: bool = false,
+    // NOTE: null until an option names a level, so that `-march` can decide.
+    sse: ?crucible.SseLevel = null,
     check_bounds: bool = false,
     check_null: bool = false,
     visibility: crucible.Visibility = .default,
@@ -161,6 +163,14 @@ pub const Arguments = struct {
         } else if (std.mem.eql(u8, argument, "-mno-avx")) {
             self.avx2 = false;
             self.avx = false;
+        } else if (std.mem.eql(u8, argument, "-mssse3")) {
+            if (self.sse != .sse41) self.sse = .ssse3;
+        } else if (oneOf(argument, &.{ "-msse4", "-msse4.1", "-msse4.2" })) {
+            self.sse = .sse41;
+        } else if (std.mem.eql(u8, argument, "-mno-ssse3")) {
+            self.sse = .baseline;
+        } else if (oneOf(argument, &.{ "-mno-sse4", "-mno-sse4.1" })) {
+            if (self.sse == .sse41) self.sse = .ssse3;
         } else if (std.mem.startsWith(u8, argument, "-march=")) {
             self.march = argument;
         } else if (std.mem.startsWith(u8, argument, "-mtune=") or isUnusedExtension(argument)) {

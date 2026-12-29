@@ -273,6 +273,7 @@ pub fn entryKey(
         @intFromBool(settings.check_null),
         @intFromBool(settings.c89),
         @intFromBool(settings.wrap_signed),
+        @backingInt(settings.sse),
         @backingInt(settings.visibility),
         @intFromBool(settings.warnings_are_errors),
         @intFromBool(settings.avx2),

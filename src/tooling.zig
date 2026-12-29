@@ -82,6 +82,7 @@ fn scalarSettings(settings: Settings) Settings {
         .check_null = settings.check_null,
         .c89 = settings.c89,
         .wrap_signed = settings.wrap_signed,
+        .sse = settings.sse,
     };
 }
 
@@ -132,6 +133,7 @@ pub fn snapshotDigest(
         @intFromBool(settings.check_null),
         @intFromBool(settings.c89),
         @intFromBool(settings.wrap_signed),
+        @backingInt(settings.sse),
     });
     var digest: [32]u8 = undefined;
     hasher.final(&digest);

@@ -8,6 +8,7 @@ const constant = @import("constant.zig");
 const control = @import("control.zig");
 const vector = @import("vector.zig");
 const x86_shuffle = @import("x86_shuffle.zig");
+const x86_sse = @import("x86_sse.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -415,6 +416,7 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
     if (eql(u8, name, "pclmulqdq128")) return try carrylessMultiply(ctx, node, 16, arguments);
     if (eql(u8, name, "vpclmulqdq_v4di")) return try carrylessMultiply(ctx, node, 32, arguments);
     if (table.get(name)) |entry| return try run(ctx, node, entry, arguments);
+    if (try x86_sse.call(ctx, node, name, arguments)) |result| return result;
 
     if (name.len >= 8) {
         const stem = name[0 .. name.len - 3];

@@ -143,6 +143,21 @@ fn changesMeaning(name: []const u8) bool {
 
 const TargetRequest = enum { baseline, avx2, beyond_avx2 };
 
+fn asksFor(text: []const u8, wanted: []const []const u8) bool {
+    var parts = std.mem.tokenizeAny(u8, text, "\", ");
+    while (parts.next()) |part| {
+        for (wanted) |name| {
+            if (std.mem.eql(u8, part, name)) return true;
+        }
+    }
+    return false;
+}
+
+const sse41_targets = [_][]const u8{
+    "sse4",          "sse4.1",       "sse4.2",        "arch=x86-64-v2",
+    "arch=nehalem",  "arch=westmere", "arch=sandybridge", "arch=ivybridge",
+};
+
 // NOTE: other extensions only let the compiler pick other instructions, so they can be left unused.
 fn targetRequest(text: []const u8) TargetRequest {
     const avx2 = [_][]const u8{
@@ -259,6 +274,8 @@ fn gnuAttributes(self: *Parser, from: u32) Error!void {
                 const wanted = targetRequest(value.text);
                 note.unsupported = note.unsupported or wanted == .beyond_avx2;
                 note.needs_avx2 = note.needs_avx2 or wanted == .avx2;
+                note.needs_ssse3 = note.needs_ssse3 or asksFor(value.text, &.{"ssse3"});
+                note.needs_sse41 = note.needs_sse41 or asksFor(value.text, &sse41_targets);
             }
         } else if (changesMeaning(name)) {
             note.unsupported = true;
