@@ -63,6 +63,7 @@ pub const Settings = struct {
     check_null: bool = false,
     c89: bool = false,
     wrap_signed: bool = false,
+    strict_aliasing: bool = true,
     sse: SseLevel = .baseline,
     // NOTE: the visibility of a definition that names none.
     visibility: Visibility = .default,
@@ -441,6 +442,7 @@ fn prepare(
         .check_null = settings.check_null,
         .c89 = settings.c89,
         .wrap_signed = settings.wrap_signed,
+        .strict_aliasing = settings.strict_aliasing,
         .avx2 = settings.avx2,
         .memory_locals = settings.optimization == 0,
         .default_visibility = settings.visibility,

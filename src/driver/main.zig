@@ -504,6 +504,7 @@ fn compileOne(
         .check_null = arguments.check_null,
         .c89 = arguments.c89(),
         .wrap_signed = arguments.wrap_signed,
+        .strict_aliasing = arguments.strict_aliasing,
         .sse = arguments.sse orelse .baseline,
         .visibility = arguments.visibility,
         .warnings_are_errors = arguments.warnings_are_errors,

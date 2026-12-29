@@ -56,6 +56,8 @@ pub const Record = struct {
     layout: ?*const anyopaque = null,
     // NOTE: a parameter of this union type takes, and is passed as, any of its members.
     transparent: bool = false,
+    // NOTE: its members can be used to reach an object of any type.
+    may_alias: bool = false,
 };
 
 pub const Type = struct {
@@ -77,6 +79,8 @@ pub const Type = struct {
     record: ?*Record = null,
     // NOTE: what an `aligned` typedef asks for.
     over_aligned: u32 = 0,
+    // NOTE: declared `may_alias`, so it can be used to reach an object of any type.
+    may_alias: bool = false,
     bounds: ?u64 = null,
     // NOTE: a pointer represented as an INGOT `ref` with collector stack maps.
     gc_ref: bool = false,
@@ -270,6 +274,14 @@ pub const Table = struct {
     pub fn aligned(self: *Table, arena: std.mem.Allocator, id: Id, over: u32) !Id {
         var value = self.get(id);
         value.over_aligned = over;
+        return self.add(arena, value);
+    }
+
+    pub fn mayAlias(self: *Table, arena: std.mem.Allocator, id: Id) !Id {
+        var value = self.get(id);
+        value.may_alias = true;
+        // NOTE: the same type as the one it names, so pointers to the two stay compatible.
+        value.unqualified = self.plain(id);
         return self.add(arena, value);
     }
 

@@ -208,6 +208,7 @@ fn parseCommand(
         .check_null = parsed.check_null,
         .c89 = parsed.c89(),
         .wrap_signed = parsed.wrap_signed,
+        .strict_aliasing = parsed.strict_aliasing,
         .sse = sse,
         .visibility = parsed.visibility,
         .warnings_are_errors = parsed.warnings_are_errors,

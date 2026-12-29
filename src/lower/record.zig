@@ -123,6 +123,7 @@ fn define(ctx: *Context, node: u32, record: *types.Record, parts: []const u32) E
     record.size = size;
     record.alignment = alignment;
     record.complete = true;
+    record.may_alias = note.may_alias;
 }
 
 const Declared = struct {

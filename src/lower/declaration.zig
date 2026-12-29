@@ -260,6 +260,7 @@ pub fn attributed(ctx: *Context, node: u32, kind: types.Id) Error!types.Id {
             else => if (signed) types.long_type else types.unsigned_long,
         };
     }
+    if (note.may_alias) result = try ctx.types.mayAlias(ctx.arena, result);
     result = try applySecret(ctx, node, result, note);
     return applyGcRef(ctx, node, result, note);
 }

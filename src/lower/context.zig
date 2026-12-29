@@ -1,4 +1,5 @@
 const std = @import("std");
+const aliasing = @import("aliasing.zig");
 const c = @import("ingot");
 const Token = @import("../pp/token.zig").Token;
 const Identifiers = @import("../lex/identifiers.zig").Identifiers;
@@ -76,12 +77,17 @@ pub const Value = struct {
     object_qualifiers: u8 = 0,
     // NOTE: for an array member that has just become a pointer, the bytes from it that a subscript may reach.
     range: ?u32 = null,
+    // NOTE: reached through a `union` or a `may_alias` struct, whose members may be read as one another.
+    punned: bool = false,
 };
 
 pub const Place = struct {
     type: types.Id,
     bits: ?types.Bits = null,
     range: ?u32 = null,
+    punned: bool = false,
+    // NOTE: an access through a pointer or to a member, where the type says what it cannot alias.
+    typed: bool = false,
     target: union(enum) {
         variable: *c.ig_var,
         address: *c.ig_value,
@@ -178,6 +184,8 @@ pub const Context = struct {
     check_null: bool = false,
     c89: bool = false,
     wrap_signed: bool = false,
+    strict_aliasing: bool = true,
+    alias_classes: aliasing.Classes = .{},
     avx2: bool = false,
     // NOTE: functions whose `inline` definition, wherever it is, has to make a symbol.
     external_definitions: std.AutoHashMapUnmanaged(Id, void) = .empty,

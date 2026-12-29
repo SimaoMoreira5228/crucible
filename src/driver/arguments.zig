@@ -49,6 +49,7 @@ pub const Arguments = struct {
     debug: bool = false,
     check_overflow: bool = false,
     wrap_signed: bool = false,
+    strict_aliasing: bool = true,
     // NOTE: null until an option names a level, so that `-march` can decide.
     sse: ?crucible.SseLevel = null,
     check_bounds: bool = false,
@@ -122,6 +123,10 @@ pub const Arguments = struct {
             self.debug = false;
         } else if (oneOf(argument, &.{ "-fPIC", "-fpic", "-fPIE", "-fpie" })) {
             self.pic = true;
+        } else if (std.mem.eql(u8, argument, "-fno-strict-aliasing")) {
+            self.strict_aliasing = false;
+        } else if (std.mem.eql(u8, argument, "-fstrict-aliasing")) {
+            self.strict_aliasing = true;
         } else if (oneOf(argument, &.{ "-fwrapv", "-fno-strict-overflow" })) {
             self.wrap_signed = true;
         } else if (oneOf(argument, &.{ "-fno-wrapv", "-fstrict-overflow" })) {

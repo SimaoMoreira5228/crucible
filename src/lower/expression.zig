@@ -1,4 +1,5 @@
 const std = @import("std");
+const aliasing = @import("aliasing.zig");
 const c = @import("ingot");
 const context = @import("context.zig");
 const types = @import("../sema/types.zig");
@@ -103,10 +104,13 @@ pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
                     .value = address,
                     .bound = found.count,
                     .range = place.range,
+                    .punned = place.punned,
                 };
             }
             if (found.kind == .function) return .{ .type = try ctx.types.pointer(ctx.arena, place.type), .value = address };
-            if (found.kind == .record or found.kind == .complex) return .{ .type = place.type, .value = address };
+            if (found.kind == .record or found.kind == .complex) {
+                return .{ .type = place.type, .value = address, .punned = place.punned };
+            }
             if (found.atomic != null) {
                 const result = try atomic.load(ctx, node, address, plain, c.IG_ORDERING_SEQ_CST);
                 if (secret) if (result.value) |raw| try ctx.succeed(node, c.ig_mark_secret(b, raw));
@@ -123,6 +127,7 @@ pub fn read(ctx: *Context, node: u32, place: Place) Error!Value {
             } else {
                 loaded = try ctx.check(node, c.ig_load(b, ty, address, 0, flags));
             }
+            if (!(found.kind == .pointer and found.gc_ref)) try aliasing.mark(ctx, node, loaded, place);
             if (secret) try ctx.succeed(node, c.ig_mark_secret(b, loaded));
             return .{
                 .type = plain,
@@ -165,7 +170,8 @@ fn store(ctx: *Context, node: u32, place: Place, value: Value, initializing: boo
         {
             _ = try ctx.check(node, c.ig_gc_store_ref(b, address, converted.value.?));
         } else {
-            _ = try ctx.check(node, c.ig_store(b, address, converted.value, 0, flags));
+            const stored = try ctx.check(node, c.ig_store(b, address, converted.value, 0, flags));
+            try aliasing.mark(ctx, node, stored, place);
         },
     }
     return converted;
@@ -256,7 +262,8 @@ pub fn lvalue(ctx: *Context, node: u32) Error!Place {
                     return ctx.fail(node, "bounds check requires a statically known array bound or ingot::bounds parameter annotation");
                 try checkBounds(ctx, node, index, count);
             }
-            const element = try operator.apply(ctx, node, "+", base, index);
+            var element = try operator.apply(ctx, node, "+", base, index);
+            element.punned = base.punned or index.punned;
             // NOTE: an offset of nothing gives the base back, which the bound is not about.
             if (base.range) |range| {
                 if (element.value != base.value) try ctx.succeed(node, c.ig_value_set_inrange(element.value, range));
@@ -307,7 +314,16 @@ fn member(ctx: *Context, node: u32) Error!Place {
         const size = if (field.last) null else ctx.types.size(field.type);
         range = if (size) |some| std.math.cast(u32, some) orelse c.IG_INRANGE_END else c.IG_INRANGE_END;
     }
-    return .{ .type = kind, .bits = field.bits, .range = range, .target = .{ .address = address } };
+    const holder = found.record.?;
+    const punned = base.punned or found.may_alias or holder.is_union or holder.may_alias;
+    return .{
+        .type = kind,
+        .bits = field.bits,
+        .range = range,
+        .punned = punned,
+        .typed = true,
+        .target = .{ .address = address },
+    };
 }
 
 fn inheritQualifiers(ctx: *Context, id: types.Id, qualifiers: u8) Error!types.Id {
@@ -325,7 +341,7 @@ fn dereference(ctx: *Context, node: u32, pointer: Value) Error!Place {
     if (ctx.check_null) {
         _ = try ctx.check(node, c.ig_check_null(builder(ctx), pointer.value, context.trap_null));
     }
-    return .{ .type = found.child, .target = .{ .address = pointer.value.? } };
+    return .{ .type = found.child, .punned = pointer.punned, .typed = true, .target = .{ .address = pointer.value.? } };
 }
 
 fn checkBounds(ctx: *Context, node: u32, index: Value, count: u64) Error!void {

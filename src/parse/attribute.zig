@@ -244,6 +244,8 @@ fn gnuAttributes(self: *Parser, from: u32) Error!void {
             note.preserve_most = true;
         } else if (std.mem.eql(u8, name, "packed")) {
             note.packed_layout = true;
+        } else if (std.mem.eql(u8, name, "may_alias")) {
+            note.may_alias = true;
         } else if (std.mem.eql(u8, name, "aligned")) {
             note.alignment = 16;
             if (argument) |found| {
