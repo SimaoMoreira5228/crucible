@@ -177,6 +177,7 @@ pub const Context = struct {
     check_bounds: bool = false,
     check_null: bool = false,
     c89: bool = false,
+    wrap_signed: bool = false,
     avx2: bool = false,
     // NOTE: functions whose `inline` definition, wherever it is, has to make a symbol.
     external_definitions: std.AutoHashMapUnmanaged(Id, void) = .empty,

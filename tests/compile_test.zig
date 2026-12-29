@@ -760,3 +760,27 @@ test "JIT compilation exposes native code and diagnostics" {
     try std.testing.expectEqual(@as(usize, 1), warned.items.len);
     try std.testing.expect(std.mem.indexOf(u8, warned.items[0].message, "#warning") != null);
 }
+
+test "-fwrapv stops signed arithmetic from being marked as non-wrapping" {
+    const source = "int next(int a) { return a + 1; }";
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var found: [2]bool = undefined;
+    for ([_]bool{ false, true }, &found) |wrap_signed, *nsw| {
+        const result = try crucible.compile(
+            std.testing.allocator,
+            arena.allocator(),
+            std.testing.io,
+            "wrap.c",
+            source,
+            .{},
+            .{ .emit = .ir, .wrap_signed = wrap_signed },
+        );
+        const ir = switch (result) {
+            .object => |bytes| bytes,
+            .failed => return error.TestUnexpectedResult,
+        };
+        nsw.* = std.mem.indexOf(u8, ir, "nsw") != null;
+    }
+    try std.testing.expectEqualSlices(bool, &.{ true, false }, &found);
+}

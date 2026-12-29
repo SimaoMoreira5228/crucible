@@ -32,8 +32,8 @@ pub fn apply(ctx: *Context, node: u32, text: []const u8, left: Value, right: Val
     if (comparison(text, signed)) |predicate| return compare(ctx, node, predicate, x.?, y.?);
 
     const builder = ctx.function.?.builder;
-    // NOTE: signed overflow is undefined in C, which the optimizer may use.
-    const wrap: u32 = if (signed) c.IG_FLAG_NSW else 0;
+    // NOTE: signed overflow is undefined in C, which the optimizer may use unless -fwrapv asks otherwise.
+    const wrap: u32 = if (signed and !ctx.wrap_signed) c.IG_FLAG_NSW else 0;
     const overflow_trap: u16 = context.trap_overflow;
     const result = if (eql(u8, text, "<<"))
         c.ig_shl(builder, x, y, 0)

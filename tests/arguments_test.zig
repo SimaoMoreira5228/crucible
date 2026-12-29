@@ -200,7 +200,7 @@ test "unsupported semantic and target options fail" {
     defer arena.deinit();
     const allocator = arena.allocator();
     for ([_][]const u8{
-        "-fwrapv",
+        "-ftrapv",
         "-mavx512f",
         "-mabi=lp64",
         "-fvisibility-inlines-hidden",

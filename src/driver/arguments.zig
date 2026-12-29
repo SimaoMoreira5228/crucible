@@ -48,6 +48,7 @@ pub const Arguments = struct {
     keep_frame_pointer: bool = false,
     debug: bool = false,
     check_overflow: bool = false,
+    wrap_signed: bool = false,
     check_bounds: bool = false,
     check_null: bool = false,
     visibility: crucible.Visibility = .default,
@@ -119,6 +120,10 @@ pub const Arguments = struct {
             self.debug = false;
         } else if (oneOf(argument, &.{ "-fPIC", "-fpic", "-fPIE", "-fpie" })) {
             self.pic = true;
+        } else if (oneOf(argument, &.{ "-fwrapv", "-fno-strict-overflow" })) {
+            self.wrap_signed = true;
+        } else if (oneOf(argument, &.{ "-fno-wrapv", "-fstrict-overflow" })) {
+            self.wrap_signed = false;
         } else if (std.mem.eql(u8, argument, "-fno-omit-frame-pointer")) {
             self.keep_frame_pointer = true;
         } else if (std.mem.eql(u8, argument, "-fomit-frame-pointer")) {

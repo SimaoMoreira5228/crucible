@@ -205,6 +205,7 @@ fn parseCommand(
         .check_bounds = parsed.check_bounds,
         .check_null = parsed.check_null,
         .c89 = parsed.c89(),
+        .wrap_signed = parsed.wrap_signed,
         .visibility = parsed.visibility,
         .warnings_are_errors = parsed.warnings_are_errors,
         .semantic_cache = caches.semantic,

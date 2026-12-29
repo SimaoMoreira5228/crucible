@@ -500,6 +500,7 @@ fn compileOne(
         .check_bounds = arguments.check_bounds,
         .check_null = arguments.check_null,
         .c89 = arguments.c89(),
+        .wrap_signed = arguments.wrap_signed,
         .visibility = arguments.visibility,
         .warnings_are_errors = arguments.warnings_are_errors,
         .includes = &includes,
