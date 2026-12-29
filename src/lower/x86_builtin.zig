@@ -231,6 +231,23 @@ fn run(ctx: *Context, node: u32, entry: Operation, arguments: []const u32) Error
     return emit(ctx, node, entry.op, 0, a, b, result);
 }
 
+// NOTE: bit 0 of the immediate picks the lane of the first operand and bit 4 that of the second, and the
+// operation takes the low lanes, so the picked ones are moved there first.
+fn carrylessMultiply(ctx: *Context, node: u32, bytes: u16, arguments: []const u32) Error!Value {
+    if (arguments.len != 3) return ctx.fail(node, "wrong number of arguments");
+    const selector = try immediate(ctx, node, arguments[2]);
+    const kind = try shape(ctx, node, types.long_long, bytes);
+    const count: u32 = bytes / 8;
+    var picked: [2]*c.ig_value = undefined;
+    for (&picked, [_]u32{ selector & 1, selector >> 4 & 1 }, arguments[0..2]) |*out, side, argument| {
+        const value = try operand(ctx, node, argument, types.long_long, bytes);
+        var mask: [4]u32 = undefined;
+        for (mask[0..count], 0..) |*lane, index| lane.* = @intCast((index & ~@as(usize, 1)) + side);
+        out.* = try ctx.check(node, c.ig_shuffle(ctx.function.?.builder, value, value, try ctx.irType(node, kind), &mask, count));
+    }
+    return emit(ctx, node, c.IG_VECTOR_CLMUL, 0, picked[0], picked[1], kind);
+}
+
 // NOTE: the count is an `int`, or the low 64 bits of an xmm register.
 fn shift(ctx: *Context, node: u32, entry: Shift, bytes: u16, arguments: []const u32, scalar: bool) Error!Value {
     if (arguments.len != 2) return ctx.fail(node, "wrong number of arguments");
@@ -395,6 +412,8 @@ fn andNot(ctx: *Context, node: u32, arguments: []const u32) Error!Value {
 
 pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) Error!?Value {
     const eql = std.mem.eql;
+    if (eql(u8, name, "pclmulqdq128")) return try carrylessMultiply(ctx, node, 16, arguments);
+    if (eql(u8, name, "vpclmulqdq_v4di")) return try carrylessMultiply(ctx, node, 32, arguments);
     if (table.get(name)) |entry| return try run(ctx, node, entry, arguments);
 
     if (name.len >= 8) {

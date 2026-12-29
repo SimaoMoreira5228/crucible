@@ -101,6 +101,18 @@ const Walk = struct {
                     const position = (try constant.evaluate(ctx, (try ctx.children(pieces[0]))[0])).value;
                     if (position < 0 or position >= length) return ctx.fail(item, "designator out of range");
                     index = @intCast(position);
+                } else if (ctx.tag(pieces[0]) == .range_designator and found.kind == .array and pieces.len == 2) {
+                    const ends = try ctx.children(pieces[0]);
+                    const first = (try constant.evaluate(ctx, ends[0])).value;
+                    const last = (try constant.evaluate(ctx, ends[1])).value;
+                    if (first < 0 or last < first or last >= length) return ctx.fail(item, "designator out of range");
+                    const stride = ctx.types.size(found.child).?;
+                    if (try self.elided(pieces[1], found.child)) return ctx.fail(item, "a range of unbraced aggregates is not supported yet");
+                    var position: u64 = @intCast(first);
+                    while (position < last) : (position += 1) {
+                        try self.result.append(ctx.arena, .{ .node = pieces[1], .type = found.child, .offset = base + position * stride, .bits = null });
+                    }
+                    index = position;
                 } else return ctx.fail(item, "this designator is not supported yet");
                 item = pieces[pieces.len - 1];
                 if (pieces.len > 2) {

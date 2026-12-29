@@ -800,3 +800,11 @@ test "__builtin_frame_address of the current frame compiles and others are refus
     );
     try std.testing.expect(result == .failed);
 }
+
+test "carry-less multiply builtins and array range designators compile" {
+    try compiles(
+        \\typedef long long v2di __attribute__((__vector_size__(16)));
+        \\v2di f(v2di a, v2di b) { return __builtin_ia32_pclmulqdq128(a, b, 0x10); }
+    );
+    try compiles("static const int table[8] = { [0 ... 7] = 3, [2] = 5 }; int g(int i) { return table[i]; }");
+}
