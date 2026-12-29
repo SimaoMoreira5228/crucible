@@ -541,12 +541,6 @@ fn compilePass(
             defer c.ig_context_free(unit.context);
             var data: [*c]u8 = null;
             var size: usize = 0;
-            if (settings.emit == .ir) {
-                if (c.ig_module_print(unit.module, &data, &size) != c.IG_OK) return error.OutOfMemory;
-                defer c.ig_free(data);
-                try checkpoint(settings);
-                return .{ .object = try arena.dupe(u8, data[0..size]) };
-            }
             const target = c.ig_target_host(unit.context) orelse return .{ .failed = .{
                 .message = "unsupported host",
             } };
@@ -557,6 +551,16 @@ fn compilePass(
             options.keep_frame_pointer = @intFromBool(settings.keep_frame_pointer);
             options.debug_info = @intFromBool(settings.debug);
             options.features = settings.sse.features() | @as(u32, if (settings.avx2) c.IG_FEATURE_AVX2 else 0);
+            if (settings.emit == .ir) {
+                const optimized = c.ig_module_optimize(unit.module, target, &options);
+                if (optimized != c.IG_OK) {
+                    return .{ .failed = try internalDiagnostic(arena, "optimization failed", optimized) };
+                }
+                if (c.ig_module_print(unit.module, &data, &size) != c.IG_OK) return error.OutOfMemory;
+                defer c.ig_free(data);
+                try checkpoint(settings);
+                return .{ .object = try arena.dupe(u8, data[0..size]) };
+            }
             if (try asmDiagnostic(arena, path, unit.module, target)) |diagnostic| return .{ .failed = diagnostic };
             try checkpoint(settings);
             const generated = c.ig_compile_object_mem(unit.module, target, &options, &data, &size);
