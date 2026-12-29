@@ -49,6 +49,9 @@ pub const Settings = @import("compile.zig").Settings;
 pub const SseLevel = @import("compile.zig").SseLevel;
 pub const Visibility = @import("compile.zig").Visibility;
 
+// NOTE: differs between any two builds that could compile differently. Every cache entry is bound to it.
+pub const build_id = @import("build_id").hash;
+
 pub const api_abi_version: u32 = 2;
 
 pub const capability = struct {

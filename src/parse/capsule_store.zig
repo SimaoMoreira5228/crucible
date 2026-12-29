@@ -1,4 +1,5 @@
 const std = @import("std");
+const build_id = @import("build_id").hash;
 const ast = @import("ast.zig");
 const capsule_mod = @import("capsule.zig");
 const lex = @import("../lex/token.zig");
@@ -38,6 +39,7 @@ pub fn encode(gpa: std.mem.Allocator, key: BucketKey, capsules: []const *Capsule
     std.mem.writeInt(u32, entry[15..19], @intCast(payload.items.len), .little);
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
     hasher.update(entry[6..19]);
+    hasher.update(build_id);
     hasher.update(payload.items);
     hasher.final(entry[19..51]);
     @memcpy(entry[store_header_len..], payload.items);
@@ -350,6 +352,7 @@ pub fn decode(arena: std.mem.Allocator, key: BucketKey, data: []const u8) StoreE
     const payload = data[store_header_len..];
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
     hasher.update(data[6..19]);
+    hasher.update(build_id);
     hasher.update(payload);
     var digest: [32]u8 = undefined;
     hasher.final(&digest);

@@ -10,6 +10,7 @@ pub const Entry = struct {
     object: []const u8,
     dependencies: []const Dependency,
     probes: []const crucible.IncludeProbe,
+    warnings: []const crucible.Warning,
 };
 
 pub const Limits = struct {
@@ -26,10 +27,11 @@ pub const Stats = struct {
 };
 
 const store_magic = "IGSS";
-const store_version: u16 = 1;
+const store_version: u16 = 2;
 const store_header_len = 74;
 const max_dependencies = 16 * 1024;
 const max_probes = 64 * 1024;
+const max_warnings = 64 * 1024;
 const max_dependency_bytes = 64 * 1024 * 1024;
 const StoreError = error{ CorruptStore, StoreTooLarge, OutOfMemory };
 
@@ -102,10 +104,11 @@ pub const Store = struct {
         object: []const u8,
         dependencies: []const Dependency,
         probes: []const crucible.IncludeProbe,
+        warnings: []const crucible.Warning,
     ) !void {
         var payload: std.ArrayList(u8) = .empty;
         defer payload.deinit(self.gpa);
-        encodePayload(self.gpa, &payload, object, dependencies, probes) catch |err| switch (err) {
+        encodePayload(self.gpa, &payload, object, dependencies, probes, warnings) catch |err| switch (err) {
             error.StoreTooLarge => return,
             error.OutOfMemory => return error.OutOfMemory,
         };
@@ -252,6 +255,7 @@ pub fn entryKey(
 ) [32]u8 {
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
     hasher.update("crucible.session.tu.v1");
+    hasher.update(crucible.build_id);
     hashBytes(&hasher, source_path);
     hashBytes(&hasher, source);
     hashBytes(&hasher, options.predefines);
@@ -398,7 +402,9 @@ fn encodePayload(
     object: []const u8,
     dependencies: []const Dependency,
     probes: []const crucible.IncludeProbe,
+    warnings: []const crucible.Warning,
 ) !void {
+    if (warnings.len > max_warnings) return error.StoreTooLarge;
     if (object.len > std.math.maxInt(u32) or dependencies.len > max_dependencies or probes.len > max_probes) {
         return error.StoreTooLarge;
     }
@@ -429,6 +435,12 @@ fn encodePayload(
         } else {
             try putU8(list, gpa, 0);
         }
+    }
+    try putU32(list, gpa, @intCast(warnings.len));
+    for (warnings) |warning| {
+        try putString(list, gpa, warning.path);
+        try putU32(list, gpa, @intCast(warning.line));
+        try putString(list, gpa, warning.message);
     }
 }
 
@@ -514,6 +526,14 @@ fn decodeEntry(arena: std.mem.Allocator, key: [32]u8, data: []const u8) StoreErr
             .resolved_path = resolved_path,
         };
     }
+    const warning_count = try reader.readU32();
+    if (warning_count > max_warnings or warning_count > reader.remaining() / 12) return error.CorruptStore;
+    const warnings = try arena.alloc(crucible.Warning, warning_count);
+    for (warnings) |*warning| {
+        const path = try reader.string(arena);
+        const line = try reader.readU32();
+        warning.* = .{ .path = path, .line = line, .message = try reader.string(arena) };
+    }
     if (reader.index != payload.len) return error.CorruptStore;
-    return .{ .object = object, .dependencies = dependencies, .probes = probes };
+    return .{ .object = object, .dependencies = dependencies, .probes = probes, .warnings = warnings };
 }

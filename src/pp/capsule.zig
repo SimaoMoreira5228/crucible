@@ -1,4 +1,5 @@
 const std = @import("std");
+const build_id = @import("build_id").hash;
 const Token = @import("token.zig").Token;
 const TokenFlags = @import("token.zig").Flags;
 const lex = @import("../lex/token.zig");
@@ -265,6 +266,7 @@ pub const Cache = struct {
         std.mem.writeInt(u32, entry[38..42], @intCast(payload.items.len), .little);
         var hasher = std.crypto.hash.sha2.Sha256.init(.{});
         hasher.update(&id);
+        hasher.update(build_id);
         hasher.update(payload.items);
         hasher.final(entry[42..74]);
         @memcpy(entry[store_header_len..], payload.items);
@@ -652,6 +654,7 @@ fn decodeStore(
     const payload = data[store_header_len..];
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
     hasher.update(&id);
+    hasher.update(build_id);
     hasher.update(payload);
     var digest: [32]u8 = undefined;
     hasher.final(&digest);

@@ -193,7 +193,7 @@ test "session store validates dependency edits, probes, corruption, and bounds" 
             .resolved_path = null,
         },
     };
-    try store.store(key_one, "OBJECT-ONE", dependencies, &probes);
+    try store.store(key_one, "OBJECT-ONE", dependencies, &probes, &.{});
 
     {
         const loaded = (try store.load(arena, key_one)).?;
@@ -227,7 +227,7 @@ test "session store validates dependency edits, probes, corruption, and bounds" 
         try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = entry_path, .data = "corrupt session" });
     }
     try std.testing.expect((try store.load(arena, key_one)) == null);
-    try store.store(key_one, "OBJECT-ONE", dependencies, &probes);
+    try store.store(key_one, "OBJECT-ONE", dependencies, &probes, &.{});
     {
         const loaded = (try store.load(arena, key_one)).?;
         try std.testing.expect(try project.Session.validate(arena, std.testing.io, loaded, options));
@@ -242,16 +242,37 @@ test "session store validates dependency edits, probes, corruption, and bounds" 
     try std.testing.expect(!std.mem.eql(u8, &key_one, &checked_key));
     const key_two = project.Session.entryKey("two.c", "int two;", options, settings);
     const key_three = project.Session.entryKey("three.c", "int three;", options, settings);
-    try store.store(key_two, "OBJECT-TWO", &.{}, &probes);
-    try store.store(key_three, "OBJECT-THREE", &.{}, &probes);
+    try store.store(key_two, "OBJECT-TWO", &.{}, &probes, &.{});
+    try store.store(key_three, "OBJECT-THREE", &.{}, &probes, &.{});
     const stats = store.stats();
     try std.testing.expect(stats.entries <= 2);
     try std.testing.expect(stats.bytes <= 4096);
     const large = try arena.alloc(u8, 2048);
     @memset(large, 'x');
-    try store.store(project.Session.entryKey("large.c", "int large;", options, settings), large, &.{}, &.{});
+    try store.store(project.Session.entryKey("large.c", "int large;", options, settings), large, &.{}, &.{}, &.{});
     try std.testing.expect(store.stats().entries <= 2);
     _ = probe_path;
+}
+
+test "session entries keep the warnings of the compile that made them" {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const directory = try std.fs.path.join(arena, &.{ ".zig-cache/tmp", tmp.sub_path[0..] });
+    var store = try project.Session.Store.init(gpa, std.testing.io, directory);
+    defer store.deinit();
+    const key = project.Session.entryKey("warns.c", "int x;", .{}, .{});
+    const warning = crucible.Warning{ .path = "warns.c", .line = 7, .message = "something odd" };
+    try store.store(key, "OBJECT", &.{}, &.{}, &.{warning});
+
+    const entry = (try store.load(arena, key)).?;
+    try std.testing.expectEqual(1, entry.warnings.len);
+    try std.testing.expectEqualStrings("warns.c", entry.warnings[0].path);
+    try std.testing.expectEqual(7, entry.warnings[0].line);
+    try std.testing.expectEqualStrings("something odd", entry.warnings[0].message);
 }
 
 test "project session reuses clean-equivalent artifacts across edits and corruption" {

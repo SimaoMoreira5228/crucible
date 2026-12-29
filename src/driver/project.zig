@@ -277,6 +277,7 @@ fn compileTask(
             if (try Session.validate(memory, io, entry, task.spec.options)) {
                 try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = task.spec.object, .data = entry.object });
                 task.byte_count = entry.object.len;
+                try saveWarnings(gpa, task, entry.warnings);
                 store.recordHit();
                 if (verbose) {
                     std.debug.print("crucible: project reused {s} -> {s}\n", .{
@@ -329,7 +330,7 @@ fn compileTask(
     if (session_store) |store| {
         if (session_key) |key| {
             if (try Session.collectDependencies(memory, io, includes.items)) |collected| {
-                store.store(key, bytes, collected, probes.items) catch {};
+                store.store(key, bytes, collected, probes.items, warnings.items) catch {};
             }
         }
     }

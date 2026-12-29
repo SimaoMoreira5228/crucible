@@ -19,6 +19,18 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     crucible_mod.addImport("ingot", ingot_header.createModule());
+
+    const build_id_tool = b.addExecutable(.{
+        .name = "build_id",
+        .root_module = b.createModule(.{ .root_source_file = b.path("tools/build_id.zig"), .target = b.graph.host }),
+    });
+    const build_id_run = b.addRunArtifact(build_id_tool);
+    const build_id_file = build_id_run.addOutputFileArg("build_id.zig");
+    _ = build_id_run.addDepFileOutputArg2("build_id.d", .{});
+    build_id_run.addDirectoryArg(b.path("src"));
+    build_id_run.addDirectoryArg(b.path("lib"));
+    build_id_run.addFileArg(b.graph.cwdRelativePath(library_path));
+    crucible_mod.addImport("build_id", b.createModule(.{ .root_source_file = build_id_file }));
     crucible_mod.addObjectFile(b.graph.cwdRelativePath(library_path));
 
     const sdk_image_mod = b.createModule(.{

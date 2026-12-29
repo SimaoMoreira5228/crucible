@@ -1,4 +1,5 @@
 const std = @import("std");
+const build_id = @import("build_id").hash;
 const compile = @import("compile.zig");
 const query_mod = @import("query.zig");
 
@@ -327,6 +328,7 @@ fn encode(gpa: std.mem.Allocator, entry: *const Entry) (std.mem.Allocator.Error 
     std.mem.writeInt(u32, output[38..42], @intCast(payload.items.len), .little);
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
     hasher.update(&entry.fingerprint);
+    hasher.update(build_id);
     hasher.update(payload.items);
     hasher.final(output[42..74]);
     @memcpy(output[header_len..], payload.items);
@@ -372,6 +374,7 @@ fn decode(gpa: std.mem.Allocator, key: [32]u8, data: []const u8) !Entry {
     const payload = data[header_len..];
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
     hasher.update(&key);
+    hasher.update(build_id);
     hasher.update(payload);
     var digest: [32]u8 = undefined;
     hasher.final(&digest);
