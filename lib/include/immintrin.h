@@ -10,6 +10,11 @@
 #include <avxintrin.h>
 
 #include <avx2intrin.h>
+#include <wmmintrin.h>
+
+#define _mm256_clmulepi64_epi128(a, b, selector)                                                   \
+    ((__m256i)__builtin_ia32_vpclmulqdq_v4di((__v4di)(__m256i)(a), (__v4di)(__m256i)(b),           \
+                                             (int)(selector)))
 
 static __inline__ unsigned long long __rdtsc(void) {
     unsigned int low;
