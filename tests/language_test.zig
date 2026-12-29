@@ -403,6 +403,11 @@ const assembly_operands =
     \\    __asm__("shll %%cl, %0" : "+r"(x) : "c"(3));                printf("%d ", x);
     \\    __asm__ volatile("syscall" : "=a"(sys) : "a"(39L) : "rcx", "r11", "memory"); printf("%d ", sys > 0);
     \\    __asm__("mov %[in], %[out]" : [out] "=r"(r) : [in] "rm"(mem)); printf("%d\n", r);
+    \\    enum { step = 12 };
+    \\    __asm__("addl %1, %0; addl %[twice], %0; subl $%c1, %0; addl $%n1, %0"
+    \\        : "+r"(r) : "i"(step), [twice] "n"(2 * step));
+    \\    __asm__("leal %c1(%0), %0; shll %2, %0" : "+r"(r) : "i"(sizeof(int) * 2), "I"(1));
+    \\    __asm__("movl %1, %0" : "=r"(x) : "i"(-1u)); printf("%d %u\n", r, x);
     \\    return 0;
     \\}
 ;

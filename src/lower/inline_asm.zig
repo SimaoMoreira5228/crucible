@@ -5,6 +5,7 @@ const types = @import("../sema/types.zig");
 const expression = @import("expression.zig");
 const convert = @import("convert.zig");
 const literal = @import("literal.zig");
+const constant = @import("constant.zig");
 
 const Context = context.Context;
 const Error = context.Error;
@@ -24,11 +25,13 @@ const Operands = struct {
     numbered: std.ArrayList(Operand) = .empty,
 };
 
-// NOTE: a memory output is passed to INGOT as an input, its address, which moves it.
+// NOTE: a memory output is passed to INGOT as an input, its address, which moves it. An immediate
+// is not passed at all: its value is written into the template.
 const Operand = struct {
     name: []const u8,
-    index: u32,
-    input: bool,
+    index: u32 = 0,
+    input: bool = true,
+    immediate: ?i128 = null,
 };
 
 const Body = struct {
@@ -172,6 +175,21 @@ fn isMemory(constraint: []const u8) bool {
     return std.mem.findScalar(u8, constraint, 'm') != null and std.mem.findAny(u8, constraint, "rqgQRabcdSD") == null;
 }
 
+// NOTE: a constraint that allows only a constant, among them x86's ranged `I` to `O`.
+fn isImmediate(constraint: []const u8) bool {
+    if (constraint.len == 0) return false;
+    for (constraint) |letter| if (std.mem.findScalar(u8, "inIJKLMNOe", letter) == null) return false;
+    return true;
+}
+
+fn constantOf(ctx: *Context, operand: u32) Error!i128 {
+    const expr = (try ctx.children(operand))[0];
+    const found = try constant.evaluate(ctx, expr);
+    const value = constant.fit(ctx, found.type, found.value);
+    if (ctx.types.get(found.type).signed) return value;
+    return @as(u64, @bitCast(value));
+}
+
 // NOTE: the `name` of `[name] "constraint" (value)`.
 fn nameOf(ctx: *Context, operand: u32) []const u8 {
     const constraint = ctx.tree.nodes.items(.token)[operand];
@@ -189,6 +207,7 @@ fn renumber(ctx: *Context, node: u32, template: []const u8, operands: *const Ope
     var index: usize = 0;
     while (index < template.len) {
         const byte = template[index];
+        const start = result.items.len;
         try result.append(ctx.arena, byte);
         index += 1;
         if (byte != '%' or index >= template.len) continue;
@@ -197,8 +216,10 @@ fn renumber(ctx: *Context, node: u32, template: []const u8, operands: *const Ope
             index += 1;
             continue;
         }
+        var modifier: u8 = 0;
         if (std.ascii.isAlphabetic(template[index])) {
-            try result.append(ctx.arena, template[index]);
+            modifier = template[index];
+            try result.append(ctx.arena, modifier);
             index += 1;
         }
         var end = index;
@@ -218,10 +239,15 @@ fn renumber(ctx: *Context, node: u32, template: []const u8, operands: *const Ope
             if (number >= operands.numbered.items.len) return ctx.fail(node, "no such operand");
             break :found operands.numbered.items[number];
         };
-        var digits: [20]u8 = undefined;
-        const written = std.fmt.bufPrint(&digits, "{d}", .{numberOf(operands, found)}) catch unreachable;
-        try result.appendSlice(ctx.arena, written);
         index = end;
+        if (found.immediate) |value| {
+            result.shrinkRetainingCapacity(start);
+            // NOTE: `%c` gives the bare constant and `%n` its negation.
+            if (modifier != 'c' and modifier != 'n') try result.append(ctx.arena, '$');
+            try result.print(ctx.arena, "{d}", .{if (modifier == 'n') -value else value});
+        } else {
+            try result.print(ctx.arena, "{d}", .{numberOf(operands, found)});
+        }
     }
     return result.items;
 }
@@ -271,6 +297,10 @@ fn input(ctx: *Context, operand: u32, operands: *Operands) Error!void {
     var constraint = try constraintOf(ctx, operand);
     const expr = (try ctx.children(operand))[0];
     if (isMemory(constraint)) return addInput(ctx, operand, operands, "m", try addressOf(ctx, operand));
+    if (isImmediate(constraint)) {
+        const value = try constantOf(ctx, operand);
+        return operands.numbered.append(ctx.arena, .{ .name = nameOf(ctx, operand), .immediate = value });
+    }
 
     var given = try expression.rvalue(ctx, expr);
     if (std.fmt.parseInt(usize, constraint, 10)) |tied| {
