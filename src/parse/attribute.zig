@@ -154,8 +154,8 @@ fn asksFor(text: []const u8, wanted: []const []const u8) bool {
 }
 
 const sse41_targets = [_][]const u8{
-    "sse4",          "sse4.1",       "sse4.2",        "arch=x86-64-v2",
-    "arch=nehalem",  "arch=westmere", "arch=sandybridge", "arch=ivybridge",
+    "sse4",         "sse4.1",        "sse4.2",           "arch=x86-64-v2",
+    "arch=nehalem", "arch=westmere", "arch=sandybridge", "arch=ivybridge",
 };
 
 // NOTE: other extensions only let the compiler pick other instructions, so they can be left unused.
