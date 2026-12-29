@@ -94,3 +94,35 @@ test "paths that skip a write still behave as with the system compiler" {
         }
     }
 }
+
+// NOTE: the loop counts in one `int` and keeps one `double`, so no block needs to be handed more of either.
+test "a local declared inside a loop is not carried around it" {
+    const source =
+        \\double run(const int *kind, const double *value, int count) {
+        \\    double total = 0;
+        \\    for (int i = 0; i < count; i++) {
+        \\        if (kind[i] == 1) { double a; if (kind[i] ? (a = value[i], 1) : 0) total += a; }
+        \\        else if (kind[i] == 2) { double b; if (kind[i] ? (b = value[i], 1) : 0) total -= b; }
+        \\    }
+        \\    return total;
+        \\}
+    ;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "a.c", source, .{}, .{
+        .emit = .ir,
+        .optimization = 2,
+    });
+    const ir = switch (result) {
+        .object => |text| text,
+        .failed => return error.TestUnexpectedResult,
+    };
+    var lines = std.mem.splitScalar(u8, ir, '\n');
+    var headers: usize = 0;
+    while (lines.next()) |line| {
+        if (!std.mem.endsWith(u8, line, "):")) continue;
+        headers += 1;
+        try std.testing.expect(std.mem.count(u8, line, ": f64") <= 1);
+    }
+    try std.testing.expect(headers > 0);
+}

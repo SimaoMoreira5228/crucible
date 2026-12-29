@@ -111,6 +111,10 @@ fn variable(
         if (initial) |item| {
             const value = try expression.rvalue(ctx, item);
             _ = try expression.initializeWrite(ctx, node, .{ .type = kind, .target = .{ .variable = handle } }, value);
+        } else if (note.symbol == null) {
+            // NOTE: C leaves it indeterminate each time this is reached, so the last value need not be kept.
+            const zero = try expression.integer(ctx, node, types.int_type, 0);
+            _ = try expression.initializeWrite(ctx, node, .{ .type = kind, .target = .{ .variable = handle } }, zero);
         }
         return;
     }
