@@ -202,6 +202,8 @@ fn parseCommand(
         .emit = .object,
         .pic = parsed.pic,
         .keep_frame_pointer = parsed.keep_frame_pointer,
+        .stack_protector = parsed.stack_protector,
+        .cet = parsed.cet,
         .debug = parsed.debug,
         .check_overflow = parsed.check_overflow,
         .check_bounds = parsed.check_bounds,

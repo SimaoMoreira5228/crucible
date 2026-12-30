@@ -271,6 +271,8 @@ pub fn entryKey(
         @intFromBool(settings.optimize_size),
         @intFromBool(settings.pic),
         @intFromBool(settings.keep_frame_pointer),
+        @intFromBool(settings.stack_protector),
+        @intFromBool(settings.cet),
         @intFromBool(settings.debug),
         @intFromBool(settings.check_overflow),
         @intFromBool(settings.check_bounds),

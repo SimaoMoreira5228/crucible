@@ -46,6 +46,8 @@ pub const Arguments = struct {
     dump_machine: bool = false,
     pic: bool = false,
     keep_frame_pointer: bool = false,
+    stack_protector: bool = true,
+    cet: bool = true,
     debug: bool = false,
     check_overflow: bool = false,
     wrap_signed: bool = false,
@@ -135,6 +137,14 @@ pub const Arguments = struct {
             self.keep_frame_pointer = true;
         } else if (std.mem.eql(u8, argument, "-fomit-frame-pointer")) {
             self.keep_frame_pointer = false;
+        } else if (std.mem.eql(u8, argument, "-fno-stack-protector")) {
+            self.stack_protector = false;
+        } else if (oneOf(argument, &.{ "-fstack-protector", "-fstack-protector-strong" })) {
+            self.stack_protector = true;
+        } else if (oneOf(argument, &.{ "-fcf-protection=none", "-fcf-protection=return" })) {
+            self.cet = false;
+        } else if (oneOf(argument, &.{ "-fcf-protection", "-fcf-protection=full", "-fcf-protection=branch" })) {
+            self.cet = true;
         } else if (oneOf(argument, &.{ "-shared", "-static", "-rdynamic", "-s", "-pie", "-no-pie", "-pthread" }) or
             std.mem.startsWith(u8, argument, "-Wl,"))
         {

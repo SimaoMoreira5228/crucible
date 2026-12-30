@@ -498,6 +498,8 @@ fn compileOne(
         .emit = if (arguments.emit_ir) .ir else .object,
         .pic = arguments.pic,
         .keep_frame_pointer = arguments.keep_frame_pointer,
+        .stack_protector = arguments.stack_protector,
+        .cet = arguments.cet,
         .debug = arguments.debug,
         .check_overflow = arguments.check_overflow,
         .check_bounds = arguments.check_bounds,

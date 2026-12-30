@@ -317,3 +317,22 @@ test "the last frame pointer option wins" {
     };
     try std.testing.expect(arguments.keep_frame_pointer);
 }
+
+fn accepted(arena: std.mem.Allocator, argv: []const []const u8) !Arguments {
+    return switch (try Arguments.parse(arena, argv)) {
+        .parsed => |value| value,
+        .failed => error.UnexpectedParseFailure,
+    };
+}
+
+test "hardening is on until a flag turns it off" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const untouched = try accepted(arena, &.{"unit.c"});
+    try std.testing.expect(untouched.stack_protector and untouched.cet);
+    const off = try accepted(arena, &.{ "-fno-stack-protector", "-fcf-protection=none", "unit.c" });
+    try std.testing.expect(!off.stack_protector and !off.cet);
+    const restored = try accepted(arena, &.{ "-fno-stack-protector", "-fstack-protector-strong", "-fcf-protection=none", "-fcf-protection", "unit.c" });
+    try std.testing.expect(restored.stack_protector and restored.cet);
+}

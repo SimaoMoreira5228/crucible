@@ -55,6 +55,8 @@ pub const Settings = struct {
     // NOTE: position independent code, as a shared library needs.
     pic: bool = false,
     keep_frame_pointer: bool = false,
+    stack_protector: bool = true,
+    cet: bool = true,
     avx2: bool = false,
     // NOTE: line numbers for debuggers.
     debug: bool = false,
@@ -551,6 +553,8 @@ fn compilePass(
             options.optimize_size = @intFromBool(settings.optimize_size);
             options.pic = @intFromBool(settings.pic);
             options.keep_frame_pointer = @intFromBool(settings.keep_frame_pointer);
+            options.no_stack_protector = @intFromBool(!settings.stack_protector);
+            options.no_cet = @intFromBool(!settings.cet);
             options.debug_info = @intFromBool(settings.debug);
             options.features = settings.sse.features() | @as(u32, if (settings.avx2) c.IG_FEATURE_AVX2 else 0);
             if (settings.emit == .ir) {
@@ -630,6 +634,8 @@ pub fn compileJit(
             options.optimize_size = @intFromBool(settings.optimize_size);
             options.pic = @intFromBool(settings.pic);
             options.keep_frame_pointer = @intFromBool(settings.keep_frame_pointer);
+            options.no_stack_protector = @intFromBool(!settings.stack_protector);
+            options.no_cet = @intFromBool(!settings.cet);
             options.debug_info = @intFromBool(settings.debug);
             options.features = settings.sse.features() | @as(u32, if (settings.avx2) c.IG_FEATURE_AVX2 else 0);
             const status = c.ig_jit_add_module(jit, unit.module, &options);
