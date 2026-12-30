@@ -60,6 +60,8 @@ pub const Settings = struct {
     avx2: bool = false,
     // NOTE: line numbers for debuggers.
     debug: bool = false,
+    // NOTE: a file INGOT appends what code generation did and why, for `ingot explain --codegen`.
+    codegen_report: ?[:0]const u8 = null,
     check_overflow: bool = false,
     check_bounds: bool = false,
     check_null: bool = false,
@@ -557,6 +559,7 @@ fn compilePass(
             options.no_cet = @intFromBool(!settings.cet);
             options.debug_info = @intFromBool(settings.debug);
             options.features = settings.sse.features() | @as(u32, if (settings.avx2) c.IG_FEATURE_AVX2 else 0);
+            if (settings.codegen_report) |report_path| options.codegen_report = report_path.ptr;
             if (settings.emit == .ir) {
                 const optimized = c.ig_module_optimize(unit.module, target, &options);
                 if (optimized != c.IG_OK) {

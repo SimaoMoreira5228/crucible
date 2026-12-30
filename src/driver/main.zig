@@ -501,6 +501,7 @@ fn compileOne(
         .stack_protector = arguments.stack_protector,
         .cet = arguments.cet,
         .debug = arguments.debug,
+        .codegen_report = if (arguments.codegen_report) |file| try arena.dupeSentinel(u8, file, 0) else null,
         .check_overflow = arguments.check_overflow,
         .check_bounds = arguments.check_bounds,
         .check_null = arguments.check_null,

@@ -49,6 +49,7 @@ pub const Arguments = struct {
     stack_protector: bool = true,
     cet: bool = true,
     debug: bool = false,
+    codegen_report: ?[]const u8 = null,
     check_overflow: bool = false,
     wrap_signed: bool = false,
     strict_aliasing: bool = true,
@@ -133,6 +134,8 @@ pub const Arguments = struct {
             self.wrap_signed = true;
         } else if (oneOf(argument, &.{ "-fno-wrapv", "-fstrict-overflow" })) {
             self.wrap_signed = false;
+        } else if (std.mem.startsWith(u8, argument, "-fcodegen-report=")) {
+            self.codegen_report = argument["-fcodegen-report=".len..];
         } else if (std.mem.eql(u8, argument, "-fno-omit-frame-pointer")) {
             self.keep_frame_pointer = true;
         } else if (std.mem.eql(u8, argument, "-fomit-frame-pointer")) {
