@@ -34,15 +34,15 @@ Against gcc at `-O2`, on the same machine:
 
 | Project | Crucible takes |
 |---|---:|
-| cJSON | 0.13x as long |
-| xxHash | 0.18x |
-| SQLite | 0.19x |
+| SQLite | 0.18x as long |
+| cJSON | 0.18x |
+| zstd | 0.20x |
 | lz4 | 0.20x |
-| Lua | 0.20x |
-| zstd | 0.22x |
-| zlib | 0.22x |
-| CoreMark | 0.25x |
-| yyjson | 0.48x |
+| Lua | 0.21x |
+| xxHash | 0.25x |
+| zlib | 0.25x |
+| CoreMark | 0.26x |
+| yyjson | 0.43x |
 
 The catch: gcc's binaries are still faster, anywhere from barely to nearly twice as fast. The [INGOT readme](https://github.com/SimaoMoreira5228/INGOT#how-fast-is-it) has those numbers, unflattering ones included.
 
