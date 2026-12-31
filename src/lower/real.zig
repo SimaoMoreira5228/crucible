@@ -14,7 +14,7 @@ const Extended = extended.Extended;
 // NOTE: an arithmetic constant of `type`. The field that holds it follows from the type.
 pub const Number = struct {
     type: types.Id,
-    integer: i64 = 0,
+    integer: i128 = 0,
     narrow: f64 = 0,
     wide: Extended = .zero,
 };
@@ -99,7 +99,7 @@ pub fn convert(ctx: *Context, node: u32, from: Number, kind: types.Id) Error!Num
         else if (source.signed)
             @floatFromInt(from.integer)
         else
-            @floatFromInt(@as(u64, @bitCast(from.integer)));
+            @floatFromInt(@as(u128, @bitCast(from.integer)));
         result.narrow = value;
     } else {
         result.narrow = if (ctx.isExtended(from.type))
@@ -109,24 +109,27 @@ pub fn convert(ctx: *Context, node: u32, from: Number, kind: types.Id) Error!Num
         else if (source.signed)
             @floatFromInt(from.integer)
         else
-            @floatFromInt(@as(u64, @bitCast(from.integer)));
+            @floatFromInt(@as(u128, @bitCast(from.integer)));
     }
     return result;
 }
 
 // NOTE: a floating value converted to an integer type, which is undefined when its integer part does not fit.
-fn truncate(ctx: *Context, node: u32, from: Number, kind: types.Id) Error!i64 {
+fn truncate(ctx: *Context, node: u32, from: Number, kind: types.Id) Error!i128 {
     const message = "a floating constant does not fit the integer type";
     const value = if (ctx.isExtended(from.type)) from.wide else Extended.fromDouble(from.narrow);
     const magnitude = value.magnitude() orelse return ctx.fail(node, message);
     const target = ctx.types.get(kind);
-    if (target.bits > 64) return ctx.fail(node, "a floating constant as a __int128 is not supported yet");
 
-    const width: u7 = @intCast(target.bits);
-    const limit: u128 = @as(u128, 1) << (width - @intFromBool(target.signed));
+    // NOTE: the bits of the type that are not its sign.
+    const width = target.bits - @intFromBool(target.signed);
+    const above: u128 = if (width >= 128) 0 else magnitude >> @intCast(width);
     const negative = value.negative and magnitude != 0;
-    if (negative and (!target.signed or magnitude > limit)) return ctx.fail(node, message);
-    if (!negative and magnitude >= limit) return ctx.fail(node, message);
+    if (negative) {
+        if (!target.signed or magnitude > @as(u128, 1) << @intCast(width)) return ctx.fail(node, message);
+    } else if (above != 0) {
+        return ctx.fail(node, message);
+    }
     return @bitCast(if (negative) 0 -% magnitude else magnitude);
 }
 
@@ -172,17 +175,20 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Number {
     }
 }
 
+fn integral(found: constant.Constant) Number {
+    return .{ .type = found.type, .integer = found.value };
+}
+
 fn unary(ctx: *Context, node: u32) Error!Number {
     var value = try evaluate(ctx, (try ctx.children(node))[0]);
+    // NOTE: a floating operand may be further down, under a cast to an integer type.
+    if (ctx.types.isInteger(value.type)) {
+        return integral(try constant.unary(ctx, node, .{ .value = value.integer, .type = value.type }));
+    }
     const text = ctx.token(node).text;
     if (std.mem.eql(u8, text, "!")) return .{ .type = types.int_type, .integer = @intFromBool(!truth(ctx, value)) };
-    if (ctx.types.isInteger(value.type)) value = try convert(ctx, node, value, ctx.types.promote(value.type));
     if (std.mem.eql(u8, text, "+")) return value;
     if (!std.mem.eql(u8, text, "-")) return ctx.fail(node, "not a constant expression");
-    if (ctx.types.isInteger(value.type)) {
-        value.integer = constant.fit(ctx, value.type, 0 -% value.integer);
-        return value;
-    }
     value.narrow = -value.narrow;
     value.wide = value.wide.negate();
     return value;
@@ -203,8 +209,11 @@ fn binary(ctx: *Context, node: u32) Error!Number {
 
     const right = try evaluate(ctx, parts[1]);
     const kind = ctx.types.common(left.type, right.type);
-    // NOTE: two integer operands under a floating one, as in `(double)1 + (2 < 3)`.
-    if (!ctx.types.isFloating(kind)) return ctx.fail(node, "not a constant expression");
+    if (!ctx.types.isFloating(kind)) {
+        const x = constant.Constant{ .value = left.integer, .type = left.type };
+        const y = constant.Constant{ .value = right.integer, .type = right.type };
+        return integral(try constant.arithmetic(ctx, node, x, y));
+    }
     const a = try convert(ctx, node, left, kind);
     const b = try convert(ctx, node, right, kind);
     const wide = ctx.isExtended(kind);

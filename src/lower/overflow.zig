@@ -80,7 +80,7 @@ fn operand(ctx: *Context, node: u32, source: u32) Error!Operand {
     // NOTE: a constant such as `1` usually needs far less than its type, and may then share that of the result.
     if (constant.evaluate(ctx, source)) |known| {
         if (known.value >= 0) {
-            need = @min(need, 65 - @as(u16, @clz(known.value)));
+            need = @min(need, 129 - @as(u16, @clz(known.value)));
             negative = false;
         }
     } else |err| switch (err) {

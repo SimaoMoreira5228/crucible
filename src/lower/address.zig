@@ -15,7 +15,7 @@ const Error = context.Error;
 // NOTE: an address constant, which without a symbol is just a number.
 pub const Address = struct {
     symbol: ?[:0]const u8 = null,
-    addend: i64 = 0,
+    addend: i128 = 0,
     // NOTE: the type of the expression, or of the object for the address of an lvalue.
     type: types.Id,
 };
@@ -60,8 +60,13 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Address {
         .conditional => {
             const parts = try ctx.children(node);
             if (parts.len != 3) return ctx.fail(node, "not a constant expression");
-            const chosen = (try constant.evaluate(ctx, parts[0])).value != 0;
-            return evaluate(ctx, parts[if (chosen) 1 else 2]);
+            const chosen: usize = if ((try constant.evaluate(ctx, parts[0])).value != 0) 1 else 2;
+            var result = try evaluate(ctx, parts[chosen]);
+            if (result.symbol == null and ctx.types.isInteger(result.type)) {
+                result.type = try constant.conditionalType(ctx, result.type, parts[3 - chosen]);
+                result.addend = constant.fit(ctx, result.type, result.addend);
+            }
+            return result;
         },
         .binary => {
             const parts = try ctx.children(node);
@@ -73,13 +78,13 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Address {
                 // NOTE: the difference of two label addresses.
                 if (both and text[0] == '-' and left.symbol == null and right.symbol == null) {
                     const stride = ctx.types.size(ctx.types.get(left.type).child) orelse return ctx.fail(node, "incomplete type");
-                    const difference = @divTrunc(left.addend -% right.addend, @as(i64, @intCast(@max(stride, 1))));
+                    const difference = @divTrunc(left.addend -% right.addend, @as(i128, @max(stride, 1)));
                     return .{ .addend = difference, .type = types.long_type };
                 }
                 if (ctx.types.get(right.type).kind == .pointer) std.mem.swap(Address, &left, &right);
                 if (ctx.types.get(left.type).kind == .pointer and right.symbol == null) {
                     const stride = ctx.types.size(ctx.types.get(left.type).child) orelse return ctx.fail(node, "incomplete type");
-                    const amount = right.addend *% @as(i64, @intCast(stride));
+                    const amount = right.addend *% stride;
                     left.addend +%= if (text[0] == '-') 0 -% amount else amount;
                     return left;
                 }
@@ -134,7 +139,7 @@ fn lvalueAddress(ctx: *Context, node: u32) Error!Address {
             if (ctx.types.get(base.type).kind != .pointer) return ctx.fail(node, "not a pointer or array");
             base.type = ctx.types.get(base.type).child;
             const stride = ctx.types.size(base.type) orelse return ctx.fail(node, "incomplete type");
-            base.addend +%= index.addend *% @as(i64, @intCast(stride));
+            base.addend +%= index.addend *% stride;
             return base;
         },
         .member_access => {
@@ -148,7 +153,7 @@ fn lvalueAddress(ctx: *Context, node: u32) Error!Address {
             }
             const holder = ctx.types.get(base.type).record orelse return ctx.fail(node, "only a struct or union has members");
             const member = record.find(ctx, holder, ctx.token(parts[1]).id) orelse return ctx.fail(node, "no such member");
-            base.addend +%= @intCast(member.offset);
+            base.addend +%= member.offset;
             base.type = member.type;
             return base;
         },

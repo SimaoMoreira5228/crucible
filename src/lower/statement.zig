@@ -401,23 +401,25 @@ fn caseLabel(ctx: *Context, node: u32) Error!void {
         const low = constant.fit(ctx, cases.selector, (try constant.evaluate(ctx, parts[0])).value);
         const high = constant.fit(ctx, cases.selector, (try constant.evaluate(ctx, parts[1])).value);
         const signed = ctx.types.get(cases.selector).signed;
-        const empty = if (signed) high < low else @as(u64, @bitCast(high)) < @as(u64, @bitCast(low));
+        const empty = if (signed) high < low else @as(u128, @bitCast(high)) < @as(u128, @bitCast(low));
         // NOTE: a range that runs backwards matches nothing.
         if (!empty) try cases.ranges.append(ctx.arena, .{ .low = low, .span = @bitCast(high -% low), .block = block });
         body = parts[2..];
     } else if (ctx.tag(node) == .case) {
-        const found = try constant.evaluate(ctx, parts[0]);
-        const wide = ctx.types.get(cases.selector).bits > 64;
-        const bits = ctx.types.get(cases.selector).bits;
-        const mask: u64 = if (bits >= 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(bits)) - 1;
-        const value = @as(u64, @bitCast(constant.fit(ctx, cases.selector, found.value))) & mask;
-        if (std.mem.findScalar(u64, cases.values.items, value) != null) return ctx.fail(node, "duplicate case");
-        try cases.values.append(ctx.arena, value);
-        try cases.blocks.append(ctx.arena, block);
+        const value = constant.fit(ctx, cases.selector, (try constant.evaluate(ctx, parts[0])).value);
         // NOTE: a table holds 64-bit values, so a wider selector is compared case by case.
-        if (wide) {
-            const low = constant.fit(ctx, cases.selector, found.value);
-            try cases.ranges.append(ctx.arena, .{ .low = low, .span = 0, .block = block });
+        if (ctx.types.get(cases.selector).bits > 64) {
+            for (cases.ranges.items) |range| {
+                if (range.span == 0 and range.low == value) return ctx.fail(node, "duplicate case");
+            }
+            try cases.ranges.append(ctx.arena, .{ .low = value, .span = 0, .block = block });
+        } else {
+            const bits = ctx.types.get(cases.selector).bits;
+            const mask = (@as(u128, 1) << @intCast(bits)) - 1;
+            const entry: u64 = @intCast(@as(u128, @bitCast(value)) & mask);
+            if (std.mem.findScalar(u64, cases.values.items, entry) != null) return ctx.fail(node, "duplicate case");
+            try cases.values.append(ctx.arena, entry);
+            try cases.blocks.append(ctx.arena, block);
         }
         body = parts[1..];
     } else {

@@ -110,19 +110,24 @@ pub const Extended = struct {
         return result;
     }
 
-    pub fn fromInt(value: u64, negative: bool) Extended {
+    pub fn fromInt(value: u128, negative: bool) Extended {
         return make(negative, value, 0, false);
     }
 
-    pub fn fromSigned(value: i64) Extended {
+    pub fn fromSigned(value: i128) Extended {
         return fromInt(@abs(value), value < 0);
     }
 
-    // NOTE: toward zero, and null when the magnitude does not fit 64 bits.
-    pub fn magnitude(self: Extended) ?u64 {
+    // NOTE: toward zero, and null when the magnitude does not fit 128 bits.
+    pub fn magnitude(self: Extended) ?u128 {
         if (self.exponent == special) return null;
         const power = self.scale();
-        if (power > 0) return if (self.mantissa == 0) 0 else null;
+        if (power > 0) {
+            if (self.mantissa == 0) return 0;
+            if (power > 64) return null;
+            const shifted = @as(u128, self.mantissa) << @intCast(power);
+            return if (shifted >> @intCast(power) == self.mantissa) shifted else null;
+        }
         if (power <= -64) return 0;
         return self.mantissa >> @intCast(-power);
     }

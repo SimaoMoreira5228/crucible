@@ -241,7 +241,8 @@ fn encode(ctx: *Context, initial: u32, kind: types.Id, image: *Image, at: usize)
             if (element.bits) |bits| {
                 var value = element.node;
                 if (ctx.tag(value) == .initializer_list) value = (try ctx.children(value))[0];
-                const result: u64 = @bitCast(constant.fit(ctx, element.type, (try constant.evaluate(ctx, value)).value));
+                const number = try real.convert(ctx, node, try real.evaluate(ctx, value), element.type);
+                const result: u128 = @bitCast(number.integer);
                 for (0..bits.width) |bit| {
                     const to = offset * 8 + bits.shift + bit;
                     image.bytes[to / 8] |= @as(u8, @truncate((result >> @intCast(bit)) & 1)) << @intCast(to % 8);
@@ -257,7 +258,7 @@ fn encode(ctx: *Context, initial: u32, kind: types.Id, image: *Image, at: usize)
     forget(image, at, size);
     var value = node;
     if (ctx.tag(node) == .initializer_list) value = (try ctx.children(node))[0];
-    var result: u64 = 0;
+    var result: u128 = 0;
     if (found.kind == .complex) {
         const half = size / 2;
         for (try complex.initializer(ctx, value, kind), 0..) |part, index| {
@@ -274,18 +275,25 @@ fn encode(ctx: *Context, initial: u32, kind: types.Id, image: *Image, at: usize)
             @memcpy(image.bytes[at..][0..bytes.len], &bytes);
             return;
         }
-        result = if (found.bits == 32) @as(u32, @bitCast(@as(f32, @floatCast(number.narrow)))) else @bitCast(number.narrow);
+        result = if (found.bits == 32)
+            @as(u32, @bitCast(@as(f32, @floatCast(number.narrow))))
+        else
+            @as(u64, @bitCast(number.narrow));
     } else if (try real.isReal(ctx, value)) {
         const number = try real.convert(ctx, node, try real.evaluate(ctx, value), kind);
         result = @bitCast(number.integer);
     } else if (found.kind == .boolean) {
         const constant_address = try address.evaluate(ctx, value);
-        result = @intFromBool(constant_address.symbol != null or constant_address.addend != 0);
+        var addend = constant_address.addend;
+        // NOTE: pointer arithmetic is carried out wide, and an address is its low 64 bits.
+        if (ctx.types.get(constant_address.type).kind == .pointer) addend &= std.math.maxInt(u64);
+        result = @intFromBool(constant_address.symbol != null or addend != 0);
     } else {
         const constant_address = try address.evaluate(ctx, value);
         if (constant_address.symbol) |symbol| {
             if (size != 8) return ctx.fail(node, "an address does not fit");
-            const relocation = Relocation{ .offset = @intCast(at), .symbol = symbol, .addend = constant_address.addend };
+            const addend: i64 = @truncate(constant_address.addend);
+            const relocation = Relocation{ .offset = @intCast(at), .symbol = symbol, .addend = addend };
             return image.relocations.append(ctx.arena, relocation);
         }
         result = @bitCast(if (found.kind == .pointer) constant_address.addend else constant.fit(ctx, kind, constant_address.addend));
@@ -371,7 +379,7 @@ pub fn define(
 
 // NOTE: a `constexpr` integer is its value, and takes no storage.
 pub fn constantObject(ctx: *Context, id: Id, kind: types.Id, initial: u32) Error!void {
-    const value = constant.fit(ctx, kind, (try constant.evaluate(ctx, initial)).value);
+    const value = (try real.convert(ctx, initial, try real.evaluate(ctx, initial), kind)).integer;
     try ctx.declare(id, .{ .type = kind, .storage = .{ .constant = value } });
 }
 

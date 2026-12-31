@@ -34,9 +34,18 @@ fn builder(ctx: *Context) *c.ig_builder {
     return ctx.function.?.builder;
 }
 
-pub fn integer(ctx: *Context, node: u32, kind: types.Id, value: i64) Error!Value {
+pub fn integer(ctx: *Context, node: u32, kind: types.Id, value: i128) Error!Value {
     const ty = try ctx.irType(node, kind);
-    return .{ .type = kind, .value = try ctx.check(node, c.ig_const_int(builder(ctx), ty, constant.fit(ctx, kind, value))) };
+    const fitted = constant.fit(ctx, kind, value);
+    if (ctx.types.get(kind).bits <= 64) {
+        const made = c.ig_const_int(builder(ctx), ty, @truncate(fitted));
+        return .{ .type = kind, .value = try ctx.check(node, made) };
+    }
+
+    var bytes: [16]u8 = undefined;
+    std.mem.writeInt(i128, &bytes, fitted, .little);
+    const made = c.ig_const_int_bytes(builder(ctx), ty, &bytes, bytes.len);
+    return .{ .type = kind, .value = try ctx.check(node, made) };
 }
 
 pub fn condition(ctx: *Context, node: u32) Error!*c.ig_value {

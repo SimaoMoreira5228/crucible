@@ -37,7 +37,7 @@ pub const Storage = union(enum) {
     // NOTE: the name the symbol has in the object.
     function: [:0]const u8,
     type_name,
-    constant: i64,
+    constant: i128,
 };
 
 pub const Global = struct {
@@ -105,9 +105,9 @@ pub const Loop = struct {
 };
 
 pub const Range = struct {
-    low: i64,
+    low: i128,
     // NOTE: how far above `low` the last value is.
-    span: u64,
+    span: u128,
     block: *c.ig_block,
 };
 

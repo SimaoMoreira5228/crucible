@@ -151,7 +151,7 @@ fn character(ctx: *Context, node: u32, text: []const u8) Error!constant.Constant
     if (at != body.len) return ctx.fail(node, "multiple character constants are not supported yet");
     // NOTE: a plain character constant is an `int` holding a `char`, which is signed here.
     if (open == 0) return .{ .value = @as(i8, @bitCast(@as(u8, @truncate(found.value)))), .type = types.int_type };
-    const value: i64 = if (encoding.type == types.int_type) @as(i32, @bitCast(found.value)) else found.value;
+    const value: i128 = if (encoding.type == types.int_type) @as(i32, @bitCast(found.value)) else found.value;
     return .{ .value = value, .type = if (encoding.width == 1) types.unsigned_char else encoding.type };
 }
 
@@ -195,9 +195,9 @@ pub fn integer(ctx: *Context, node: u32) Error!constant.Constant {
         if (unsigned and found.signed) continue;
         if (!unsigned and !found.signed and base == 10) continue;
         const bits: u7 = @intCast(found.bits - @intFromBool(found.signed));
-        if (bits >= 64 or value < @as(u64, 1) << @intCast(bits)) return .{ .value = @bitCast(value), .type = candidate };
+        if (bits >= 64 or value < @as(u64, 1) << @intCast(bits)) return .{ .value = value, .type = candidate };
     }
-    return .{ .value = @bitCast(value), .type = types.unsigned_long_long };
+    return .{ .value = value, .type = types.unsigned_long_long };
 }
 
 pub fn isFloating(text: []const u8) bool {

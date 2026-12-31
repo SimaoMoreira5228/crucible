@@ -333,6 +333,87 @@ const attribute_arithmetic =
     \\
 ;
 
+const wide_constants =
+    \\int printf(const char *format, ...);
+    \\typedef __int128 s128;
+    \\typedef unsigned __int128 u128;
+    \\#define ONE ((u128)1)
+    \\#define BIG (((u128)0x0123456789abcdefull << 64) | 0xfedcba9876543210ull)
+    \\#define NEG (-(s128)BIG)
+    \\static void show(const void *p, int size) {
+    \\    const unsigned char *b = p;
+    \\    while (size) printf("%02x", b[--size]);
+    \\    printf("\n");
+    \\}
+    \\#define SHOW(x) show(&(x), sizeof(x))
+    \\static s128 a = -5;
+    \\static u128 b = (ONE << 64) | 5, d = 0xffffffffffffffffull + ONE;
+    \\static u128 arithmetic[] = { BIG * BIG, NEG / 7, NEG % 7, (u128)NEG / 7, NEG >> 33, (u128)NEG >> 33,
+    \\    (s128)(ONE << 127) / -1, ~(s128)0 << 100, -ONE, !BIG };
+    \\static int ordered[] = { NEG < 0, (u128)NEG < BIG, (s128)-1 < 0xffffffffffffffffull, -1 < ONE, (ONE << 64) != 0 };
+    \\static s128 chosen[] = { 1 ? -1 : 0u, 0 ? ONE : -2, 0 ? 1 : (u128)-7, (long long)BIG, (int)NEG, (unsigned)-9 };
+    \\static long long narrowed = 1 ? -1 : 0u;
+    \\static double reals[] = { BIG, NEG, ~(u128)0, (double)(ONE << 100) + 0.5 };
+    \\static float singles[] = { BIG, ~(u128)0 };
+    \\static long double extended = NEG;
+    \\static s128 truncated[] = { (s128)1e30, 1e30, (s128)-1.5e37, (s128)-0x1p127, (s128)1.25e30L, (s128)1e20 + 1,
+    \\    ~(s128)1e20, -(s128)1e20, (s128)1e20 * (s128)1e10 };
+    \\static u128 positive[] = { (u128)3e38, (u128)0x1.fffffffffffffffep127L };
+    \\static struct { char c; u128 u; s128 s; } record = { 1, BIG, NEG };
+    \\static struct { s128 a : 3; u128 b : 40; s128 c : 17; u128 d : 64; s128 e : 50; } fields = { -1, BIG, -1234, BIG, -77 };
+    \\static struct { _Bool z : 1; int i : 9; u128 w : 33; } converted = { ONE << 64, 2.5, 1e9 };
+    \\static _Bool truth = ONE << 64;
+    \\static char *past = "hello" + (ONE << 64 | 2);
+    \\_Static_assert((ONE << 64) > 0xffffffffffffffffull, "shift");
+    \\_Static_assert(BIG >> 64 == 0x0123456789abcdefull, "high half");
+    \\enum { low = (int)((ONE << 80) >> 70), next, negated = -(int)((s128)-7 * -1) };
+    \\static char sized[(ONE << 66) / (ONE << 64)];
+    \\static const char *pick(u128 value) {
+    \\    switch (value) {
+    \\    case 5: return "five";
+    \\    case (ONE << 64) | 5: return "high";
+    \\    case (ONE << 100) ... (ONE << 100) + 3: return "range";
+    \\    case -1: return "ones";
+    \\    }
+    \\    return "none";
+    \\}
+    \\int main(void) {
+    \\    SHOW(a); SHOW(b); SHOW(d); SHOW(arithmetic); SHOW(ordered); SHOW(chosen); SHOW(narrowed);
+    \\    SHOW(reals); SHOW(singles); show(&extended, 10); SHOW(truncated); SHOW(positive);
+    \\    show(&record.c, 1); SHOW(record.u); SHOW(record.s); SHOW(fields);
+    \\    printf("%d %d %llu %d %s\n", converted.z, converted.i, (unsigned long long)converted.w, truth, past);
+    \\    printf("%d %d %d %zu\n", low, next, negated, sizeof sized);
+    \\    u128 keys[] = { 5, (ONE << 64) | 5, (ONE << 100) + 2, (ONE << 100) + 4, -1, ONE << 64 };
+    \\    for (int i = 0; i < 6; i++) printf("%s ", pick(keys[i]));
+    \\    printf("\n");
+    \\    return 0;
+    \\}
+    \\
+;
+
+test "128 bit constant expressions behave as with the system compiler" {
+    try behavesAsSystem(wide_constants);
+}
+
+test "constants that do not fit where they are used are refused" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const sources = [_][]const u8{
+        "int a[(unsigned __int128)1 << 80];",
+        "enum { a = (__int128)1 << 80 };",
+        "enum { a = 0xffffffffffffffffull, b };",
+        "enum e : unsigned __int128 { a = -1 };",
+        "__int128 x = (__int128)1e39;",
+        "unsigned __int128 x = (unsigned __int128)-1.0;",
+        "int x; __int128 y = (__int128)&x;",
+        "void f(__int128 x) { switch (x) { case (__int128)1 << 80: case (__int128)1 << 80: break; } }",
+    };
+    for (sources) |source| {
+        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "test.c", source, .{}, .{});
+        try std.testing.expect(result == .failed);
+    }
+}
+
 test "a shuffle by a vector mask picks the elements the system compiler picks" {
     try behavesAsSystem(masked_shuffle);
 }

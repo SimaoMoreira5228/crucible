@@ -10,19 +10,20 @@ const expression = @import("expression.zig");
 const Context = context.Context;
 const Error = context.Error;
 
+// NOTE: the mathematical value, except for `unsigned __int128`, whose bits it holds.
 pub const Constant = struct {
-    value: i64,
+    value: i128,
     type: types.Id,
 };
 
-pub fn fit(ctx: *const Context, type_id: types.Id, value: i64) i64 {
+pub fn fit(ctx: *const Context, type_id: types.Id, value: i128) i128 {
     const found = ctx.types.get(type_id);
     if (found.kind == .boolean) return @intFromBool(value != 0);
-    if (found.bits == 0 or found.bits >= 64) return value;
-    const shift: u6 = @intCast(64 - found.bits);
+    if (found.bits == 0 or found.bits >= 128) return value;
+    const shift: u7 = @intCast(128 - found.bits);
     const high = value << shift;
     if (found.signed) return high >> shift;
-    return @bitCast(@as(u64, @bitCast(high)) >> shift);
+    return @bitCast(@as(u128, @bitCast(high)) >> shift);
 }
 
 pub fn staticAssert(ctx: *Context, node: u32) Error!void {
@@ -65,22 +66,16 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Constant {
             }
             return .{ .value = fit(ctx, kind, (try evaluate(ctx, parts[1])).value), .type = kind };
         },
-        .unary => {
-            const operand = try evaluate(ctx, (try ctx.children(node))[0]);
-            const kind = ctx.types.promote(operand.type);
-            const text = ctx.token(node).text;
-            if (std.mem.eql(u8, text, "-")) return .{ .value = fit(ctx, kind, 0 -% operand.value), .type = kind };
-            if (std.mem.eql(u8, text, "~")) return .{ .value = fit(ctx, kind, ~operand.value), .type = kind };
-            if (std.mem.eql(u8, text, "+")) return .{ .value = operand.value, .type = kind };
-            if (std.mem.eql(u8, text, "!")) return .{ .value = @intFromBool(operand.value == 0), .type = types.int_type };
-            return ctx.fail(node, "not a constant expression");
-        },
+        .unary => return unary(ctx, node, try evaluate(ctx, (try ctx.children(node))[0])),
         .conditional => {
             const parts = try ctx.children(node);
             const condition = try evaluate(ctx, parts[0]);
             if (parts.len != 3) return ctx.fail(node, "not a constant expression");
-            try validateUnevaluatedBindings(ctx, if (condition.value != 0) parts[2] else parts[1]);
-            return evaluate(ctx, if (condition.value != 0) parts[1] else parts[2]);
+            const chosen: usize = if (condition.value != 0) 1 else 2;
+            try validateUnevaluatedBindings(ctx, parts[3 - chosen]);
+            const found = try evaluate(ctx, parts[chosen]);
+            const kind = try conditionalType(ctx, found.type, parts[3 - chosen]);
+            return .{ .value = fit(ctx, kind, found.value), .type = kind };
         },
         .binary => return binary(ctx, node),
         .generic => return evaluate(ctx, try expression.generic(ctx, node)),
@@ -104,6 +99,24 @@ pub fn evaluate(ctx: *Context, node: u32) Error!Constant {
         },
         else => return ctx.fail(node, "not a constant expression"),
     }
+}
+
+// NOTE: the type of a conditional with integer arms, of which only the chosen one is evaluated.
+pub fn conditionalType(ctx: *Context, chosen: types.Id, other: u32) Error!types.Id {
+    if (!ctx.types.isInteger(chosen)) return chosen;
+    const found = try expression.typeOf(ctx, other);
+    if (!ctx.types.isInteger(found)) return chosen;
+    return ctx.types.common(chosen, found);
+}
+
+pub fn unary(ctx: *Context, node: u32, operand: Constant) Error!Constant {
+    const kind = ctx.types.promote(operand.type);
+    const text = ctx.token(node).text;
+    if (std.mem.eql(u8, text, "-")) return .{ .value = fit(ctx, kind, 0 -% operand.value), .type = kind };
+    if (std.mem.eql(u8, text, "~")) return .{ .value = fit(ctx, kind, ~operand.value), .type = kind };
+    if (std.mem.eql(u8, text, "+")) return .{ .value = operand.value, .type = kind };
+    if (std.mem.eql(u8, text, "!")) return .{ .value = @intFromBool(operand.value == 0), .type = types.int_type };
+    return ctx.fail(node, "not a constant expression");
 }
 
 fn validateUnevaluatedBindings(ctx: *Context, node: u32) Error!void {
@@ -201,7 +214,7 @@ fn offsetOf(ctx: *Context, base: types.Id, node: u32) Error!Designated {
             found = try offsetOf(ctx, base, parts[0]);
             const element = ctx.types.get(found.type).child;
             const stride = ctx.types.size(element) orelse return ctx.fail(node, "incomplete type");
-            const index: u64 = @bitCast((try evaluate(ctx, parts[1])).value);
+            const index: u64 = @truncate(@as(u128, @bitCast((try evaluate(ctx, parts[1])).value)));
             return .{ .type = element, .offset = found.offset +% index *% stride };
         },
         else => return ctx.fail(node, "unsupported member designator"),
@@ -211,47 +224,51 @@ fn offsetOf(ctx: *Context, base: types.Id, node: u32) Error!Designated {
     return .{ .type = member.type, .offset = found.offset + member.offset };
 }
 
+fn boolean(value: bool) Constant {
+    return .{ .value = @intFromBool(value), .type = types.int_type };
+}
+
 fn binary(ctx: *Context, node: u32) Error!Constant {
     const parts = try ctx.children(node);
     const left = try evaluate(ctx, parts[0]);
     const text = ctx.token(node).text;
-    const truth = struct {
-        fn of(value: bool) Constant {
-            return .{ .value = @intFromBool(value), .type = types.int_type };
-        }
-    }.of;
     if (std.mem.eql(u8, text, "&&")) {
         if (left.value == 0) {
             try validateUnevaluatedBindings(ctx, parts[1]);
-            return truth(false);
+            return boolean(false);
         }
-        return truth((try evaluate(ctx, parts[1])).value != 0);
+        return boolean((try evaluate(ctx, parts[1])).value != 0);
     }
     if (std.mem.eql(u8, text, "||")) {
         if (left.value != 0) {
             try validateUnevaluatedBindings(ctx, parts[1]);
-            return truth(true);
+            return boolean(true);
         }
-        return truth((try evaluate(ctx, parts[1])).value != 0);
+        return boolean((try evaluate(ctx, parts[1])).value != 0);
     }
 
-    const right = try evaluate(ctx, parts[1]);
+    return arithmetic(ctx, node, left, try evaluate(ctx, parts[1]));
+}
+
+// NOTE: a binary operator other than `&&` and `||`, on operands already evaluated.
+pub fn arithmetic(ctx: *Context, node: u32, left: Constant, right: Constant) Error!Constant {
+    const text = ctx.token(node).text;
     const shifting = std.mem.eql(u8, text, "<<") or std.mem.eql(u8, text, ">>");
     const kind = if (shifting) ctx.types.promote(left.type) else ctx.types.common(left.type, right.type);
     const signed = ctx.types.get(kind).signed;
     const a = fit(ctx, kind, left.value);
     const b = if (shifting) right.value else fit(ctx, kind, right.value);
-    const ua: u64 = @bitCast(a);
-    const ub: u64 = @bitCast(b);
+    const ua: u128 = @bitCast(a);
+    const ub: u128 = @bitCast(b);
 
-    if (std.mem.eql(u8, text, "==")) return truth(a == b);
-    if (std.mem.eql(u8, text, "!=")) return truth(a != b);
-    if (std.mem.eql(u8, text, "<")) return truth(if (signed) a < b else ua < ub);
-    if (std.mem.eql(u8, text, ">")) return truth(if (signed) a > b else ua > ub);
-    if (std.mem.eql(u8, text, "<=")) return truth(if (signed) a <= b else ua <= ub);
-    if (std.mem.eql(u8, text, ">=")) return truth(if (signed) a >= b else ua >= ub);
+    if (std.mem.eql(u8, text, "==")) return boolean(a == b);
+    if (std.mem.eql(u8, text, "!=")) return boolean(a != b);
+    if (std.mem.eql(u8, text, "<")) return boolean(if (signed) a < b else ua < ub);
+    if (std.mem.eql(u8, text, ">")) return boolean(if (signed) a > b else ua > ub);
+    if (std.mem.eql(u8, text, "<=")) return boolean(if (signed) a <= b else ua <= ub);
+    if (std.mem.eql(u8, text, ">=")) return boolean(if (signed) a >= b else ua >= ub);
 
-    var value: i64 = 0;
+    var value: i128 = 0;
     if (std.mem.eql(u8, text, "<<")) {
         value = a << @truncate(ub);
     } else if (std.mem.eql(u8, text, ">>")) {

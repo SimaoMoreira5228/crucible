@@ -185,9 +185,7 @@ fn isImmediate(constraint: []const u8) bool {
 fn constantOf(ctx: *Context, operand: u32) Error!i128 {
     const expr = (try ctx.children(operand))[0];
     const found = try constant.evaluate(ctx, expr);
-    const value = constant.fit(ctx, found.type, found.value);
-    if (ctx.types.get(found.type).signed) return value;
-    return @as(u64, @bitCast(value));
+    return constant.fit(ctx, found.type, found.value);
 }
 
 // NOTE: the `name` of `[name] "constraint" (value)`.

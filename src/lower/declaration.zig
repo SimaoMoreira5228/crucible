@@ -133,11 +133,13 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
             },
             .alignment => {
                 const operand = (try ctx.children(node))[0];
-                const value: u64 = if (ctx.tag(operand) == .type_name)
+                const value: i128 = if (ctx.tag(operand) == .type_name)
                     ctx.types.alignment(try typeName(ctx, operand))
                 else
-                    @intCast(@max((try constant.evaluate(ctx, operand)).value, 0));
-                if (value > 4096 or (value != 0 and !std.math.isPowerOfTwo(value))) return ctx.fail(node, "invalid alignment");
+                    @max((try constant.evaluate(ctx, operand)).value, 0);
+                if (value > 4096 or (value != 0 and !std.math.isPowerOfTwo(@as(u128, @intCast(value))))) {
+                    return ctx.fail(node, "invalid alignment");
+                }
                 alignment = @max(alignment, @as(u32, @intCast(value)));
             },
             else => {
@@ -339,17 +341,16 @@ pub fn declareFunction(ctx: *Context, node: u32, id: Id, kind: types.Id, note: a
     });
 }
 
-fn fitsEnumValue(ctx: *Context, kind: types.Id, value: i64) bool {
+// NOTE: `signed` says how to read `value`, whose high bit may be that of an `unsigned __int128`.
+fn fitsEnumValue(ctx: *Context, kind: types.Id, value: i128, signed: bool) bool {
     const found = ctx.types.get(kind);
-    if (found.kind == .boolean) return value == 0 or value == 1;
-    if (!found.signed) {
-        if (value < 0) return false;
-        if (found.bits >= 64) return true;
-        return @as(u64, @intCast(value)) <= (@as(u64, 1) << @intCast(found.bits)) - 1;
+    const negative = signed and value < 0;
+    const bits: u16 = if (found.kind == .boolean) 1 else found.bits - @intFromBool(found.signed);
+    if (negative) {
+        if (!found.signed) return false;
+        return bits >= 127 or value >= -(@as(i128, 1) << @intCast(bits));
     }
-    if (found.bits >= 64) return true;
-    const limit = @as(i64, 1) << @intCast(found.bits - 1);
-    return value >= -limit and value < limit;
+    return bits >= 128 or @as(u128, @bitCast(value)) >> @intCast(bits) == 0;
 }
 
 // NOTE: the tag keeps gcc's choice of compatible type, which decides how an enum bit field reads.
@@ -375,7 +376,8 @@ fn enumeration(ctx: *Context, node: u32) Error!types.Id {
         }
     }
 
-    var next: i64 = 0;
+    var next: i128 = 0;
+    var signed = true;
     var negative = false;
     var listed = false;
     var enumerators: std.ArrayList(c.ig_debug_enumerator) = .empty;
@@ -383,15 +385,25 @@ fn enumeration(ctx: *Context, node: u32) Error!types.Id {
         if (ctx.tag(child) != .enumerator) continue;
         listed = true;
         const inner = try ctx.children(child);
-        if (inner.len > 0) next = (try constant.evaluate(ctx, inner[0])).value;
+        if (inner.len > 0) {
+            const found = try constant.evaluate(ctx, inner[0]);
+            next = found.value;
+            signed = ctx.types.get(found.type).signed;
+        }
         if (fixed) |kind| {
-            if (!fitsEnumValue(ctx, kind, next)) return ctx.fail(child, "enumerator value is not representable in the underlying type");
+            if (!fitsEnumValue(ctx, kind, next, signed)) {
+                return ctx.fail(child, "enumerator value is not representable in the underlying type");
+            }
+        } else if (!fitsEnumValue(ctx, types.long_type, next, signed) and
+            !fitsEnumValue(ctx, types.unsigned_long, next, signed))
+        {
+            return ctx.fail(child, "enumerator value does not fit 64 bits");
         }
         try ctx.declare(ctx.token(child).id, .{ .type = fixed orelse types.int_type, .storage = .{ .constant = next } });
         negative = negative or next < 0;
         if (ctx.debug != null) {
             const label = try ctx.arena.dupeSentinel(u8, ctx.names.name(ctx.token(child).id), 0);
-            try enumerators.append(ctx.arena, .{ .name = label.ptr, .value = next });
+            try enumerators.append(ctx.arena, .{ .name = label.ptr, .value = @truncate(next) });
         }
         next +%= 1;
     }
@@ -515,8 +527,8 @@ fn array(ctx: *Context, node: u32, element: types.Id) Error!types.Id {
             },
             else => return err,
         };
-        if (size.value < 0) return ctx.fail(node, "negative array size");
-        count = @intCast(size.value);
+        if (ctx.types.get(size.type).signed and size.value < 0) return ctx.fail(node, "negative array size");
+        count = std.math.cast(u64, @as(u128, @bitCast(size.value))) orelse return ctx.fail(node, "array is too large");
     }
     if (variable) {
         if (count) |length| return variable_array.declare(ctx, node, element, length);
