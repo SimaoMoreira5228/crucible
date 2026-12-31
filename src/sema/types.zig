@@ -45,11 +45,18 @@ pub const Bits = struct {
     width: u8,
 };
 
+// NOTE: the bytes an unnamed bit field takes, which gcc still passes as an integer.
+pub const Span = struct {
+    offset: u64,
+    bytes: u8,
+};
+
 pub const Record = struct {
     is_union: bool,
     tag: ?NameId = null,
     complete: bool = false,
     fields: []const Field = &.{},
+    unnamed_bits: []const Span = &.{},
     size: u64 = 0,
     alignment: u32 = 1,
     // NOTE: how INGOT knows it, made on the first use by value.
@@ -77,7 +84,7 @@ pub const Type = struct {
     atomic: ?Id = null,
     parameters: []const Id = &.{},
     record: ?*Record = null,
-    // NOTE: what an `aligned` typedef asks for.
+    // NOTE: what an `aligned` typedef or an over-aligned declaration asks for.
     over_aligned: u32 = 0,
     // NOTE: declared `may_alias`, so it can be used to reach an object of any type.
     may_alias: bool = false,
@@ -274,6 +281,8 @@ pub const Table = struct {
     pub fn aligned(self: *Table, arena: std.mem.Allocator, id: Id, over: u32) !Id {
         var value = self.get(id);
         value.over_aligned = over;
+        // NOTE: the same type as the one it names, so pointers to the two stay compatible.
+        value.unqualified = self.plain(id);
         return self.add(arena, value);
     }
 

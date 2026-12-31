@@ -67,7 +67,10 @@ fn define(ctx: *Context, node: u32, record: *types.Record, parts: []const u32) E
         const specified = try declaration.specifiers(ctx, inner);
         const declarators = inner[specified.count..];
         if (declarators.len == 0 and ctx.types.get(specified.type).kind == .record) {
-            try addMember(ctx, part, &fields, &members, .{ .kind = specified.type }, null, try ctx.note(part));
+            var attributes = try ctx.note(part);
+            attributes.alignment = @max(attributes.alignment, specified.alignment);
+            const kind = try declaration.overaligned(ctx, specified.type, attributes.alignment);
+            try addMember(ctx, part, &fields, &members, .{ .kind = kind }, null, attributes);
             continue;
         }
         for (declarators) |item| {
@@ -88,9 +91,11 @@ fn define(ctx: *Context, node: u32, record: *types.Record, parts: []const u32) E
                     width = @intCast(value.value);
                 }
             }
-            const attributes = try ctx.note(item);
-            const attributed = try declaration.attributed(ctx, item, kind);
+            var attributes = try ctx.note(item);
+            attributes.alignment = @max(attributes.alignment, specified.alignment);
+            var attributed = try declaration.attributed(ctx, item, kind);
             if (attributed != kind) written = 0;
+            if (width == null) attributed = try declaration.overaligned(ctx, attributed, attributes.alignment);
             const member = Declared{ .name = name, .kind = attributed, .written = written };
             try addMember(ctx, item, &fields, &members, member, width, attributes);
         }
@@ -113,17 +118,28 @@ fn define(ctx: *Context, node: u32, record: *types.Record, parts: []const u32) E
         &alignment,
     ));
     var kept: std.ArrayList(types.Field) = .empty;
+    var unnamed: std.ArrayList(types.Span) = .empty;
     for (fields.items, members.items, offsets) |*field, member, bit| {
         field.offset = bit / 8;
         if (field.bits) |*found| found.shift = @intCast(bit % 8);
-        // NOTE: an unnamed bit field only takes up room.
-        if (member.named != 0) try kept.append(ctx.arena, field.*);
+        if (member.named != 0) {
+            try kept.append(ctx.arena, field.*);
+        } else if (field.bits) |found| {
+            // NOTE: one of zero width takes part in passing only in a union.
+            const counts = found.width != 0 or (record.is_union and size != 0);
+            if (counts) try unnamed.append(ctx.arena, .{ .offset = field.offset, .bytes = @max(byteSpan(found), 1) });
+        }
     }
     record.fields = kept.items;
+    record.unnamed_bits = unnamed.items;
     record.size = size;
     record.alignment = alignment;
     record.complete = true;
     record.may_alias = note.may_alias;
+}
+
+fn byteSpan(bits: types.Bits) u8 {
+    return @intCast((@as(u16, bits.shift) + bits.width + 7) / 8);
 }
 
 const Declared = struct {
@@ -154,9 +170,13 @@ fn addMember(
     if (width != null and ctx.types.isFloating(kind)) return ctx.fail(node, "a bit field has an integer type");
     const bits: ?types.Bits = if (width) |some| .{ .shift = 0, .width = some } else null;
     try fields.append(ctx.arena, .{ .name = name, .type = kind, .offset = 0, .bits = bits, .written = declared.written });
+    // NOTE: under `#pragma pack` gcc ignores `packed` on a bit field. Without it such a field may straddle its
+    // unit, which INGOT only lets it do when the unit given is wider than the field can reach.
+    const is_packed = note.packed_layout and (width == null or ctx.packAlignment(node) == 0);
+    const straddles = is_packed and width != null;
     try members.append(ctx.arena, .{
-        .size = size,
-        .alignment = if (note.packed_layout) 1 else ctx.types.alignment(kind),
+        .size = if (straddles) 16 else size,
+        .alignment = if (is_packed) 1 else ctx.types.alignment(kind),
         .explicit_alignment = note.alignment,
         .bit_width = if (width) |some| some else -1,
         .named = @intFromBool(width == null or name != null),
@@ -215,16 +235,17 @@ pub fn isOneWideVector(ctx: *const Context, kind: types.Id) bool {
 fn leaves(ctx: *Context, node: u32, kind: types.Id, base: u64, out: *std.ArrayList(c.ig_field)) Error!void {
     const found = ctx.types.get(kind);
     switch (found.kind) {
-        .record => for (found.record.?.fields) |field| {
-            // NOTE: classification only needs to know which bytes hold integers.
-            if (field.bits) |bits| {
-                for (0..(@as(usize, bits.shift) + bits.width + 7) / 8) |index| {
-                    const byte = try ctx.irType(node, types.char_type);
-                    try out.append(ctx.arena, .{ .type = byte, .offset = @intCast(base + field.offset + index) });
+        .record => {
+            for (found.record.?.fields) |field| {
+                if (field.bits) |bits| {
+                    try integerBytes(ctx, node, base + field.offset, byteSpan(bits), out);
+                    continue;
                 }
-                continue;
+                try leaves(ctx, node, field.type, base + field.offset, out);
             }
-            try leaves(ctx, node, field.type, base + field.offset, out);
+            for (found.record.?.unnamed_bits) |span| {
+                try integerBytes(ctx, node, base + span.offset, span.bytes, out);
+            }
         },
         .array => {
             const stride = ctx.types.size(found.child).?;
@@ -236,7 +257,80 @@ fn leaves(ctx: *Context, node: u32, kind: types.Id, base: u64, out: *std.ArrayLi
             const part = complex.partType(ctx, kind);
             for (0..2) |index| try leaves(ctx, node, part, base + index * ctx.types.size(part).?, out);
         },
+        // NOTE: INGOT takes no struct field wider than 8 bytes, so `__int128` is given as its two words.
+        .integer => if (found.bits == 128) {
+            const word = try ctx.irType(node, types.unsigned_long);
+            for (0..2) |index| try out.append(ctx.arena, .{ .type = word, .offset = @intCast(base + index * 8) });
+        } else try out.append(ctx.arena, .{ .type = try ctx.irType(node, kind), .offset = @intCast(base) }),
         else => try out.append(ctx.arena, .{ .type = try ctx.irType(node, kind), .offset = @intCast(base) }),
+    }
+}
+
+const EmptyArrays = struct {
+    integer: [2]bool = .{ false, false },
+    misaligned: bool = false,
+
+    // NOTE: gcc gives an array of no elements the class of one, in the eightbyte it starts inside.
+    fn find(self: *EmptyArrays, ctx: *const Context, kind: types.Id, base: u64) void {
+        const found = ctx.types.get(kind);
+        switch (found.kind) {
+            .array => {
+                if (found.count == 0) {
+                    if (base % 8 == 0) return;
+                    if (holdsInteger(ctx, found.child)) self.integer[base / 8] = true;
+                    if (base % ctx.types.alignment(ctx.types.plain(found.child)) != 0) self.misaligned = true;
+                    return;
+                }
+                const stride = ctx.types.size(found.child).?;
+                for (0..found.count orelse 0) |index| self.find(ctx, found.child, base + index * stride);
+            },
+            .record => for (found.record.?.fields) |field| {
+                self.find(ctx, field.type, base + field.offset);
+            },
+            else => {},
+        }
+    }
+};
+
+fn holdsInteger(ctx: *const Context, kind: types.Id) bool {
+    const found = ctx.types.get(kind);
+    switch (found.kind) {
+        .floating, .complex => return false,
+        .array => return holdsInteger(ctx, found.child),
+        .record => {
+            for (found.record.?.fields) |field| {
+                if (holdsInteger(ctx, field.type)) return true;
+            }
+            return false;
+        },
+        else => return true,
+    }
+}
+
+// NOTE: INGOT takes no field outside the struct, so what an empty array adds is put inside it.
+fn emptyArrayFields(
+    ctx: *Context,
+    node: u32,
+    kind: types.Id,
+    size: u64,
+    out: *std.ArrayList(c.ig_field),
+) Error!void {
+    var found: EmptyArrays = .{};
+    found.find(ctx, kind, 0);
+    for (found.integer, 0..) |integer, word| {
+        if (integer) try integerBytes(ctx, node, word * 8, 1, out);
+    }
+    // NOTE: a misaligned field sends the whole struct to memory, and needs three bytes to be put in.
+    if (found.misaligned and size >= 3) {
+        try out.append(ctx.arena, .{ .type = try ctx.irType(node, types.short_type), .offset = 1 });
+    }
+}
+
+// NOTE: classification only needs to know which bytes hold integers.
+fn integerBytes(ctx: *Context, node: u32, offset: u64, count: u8, out: *std.ArrayList(c.ig_field)) Error!void {
+    const byte = try ctx.irType(node, types.char_type);
+    for (0..count) |index| {
+        try out.append(ctx.arena, .{ .type = byte, .offset = @intCast(offset + index) });
     }
 }
 
@@ -279,6 +373,7 @@ pub fn layout(ctx: *Context, node: u32, kind: types.Id) Error!*const c.ig_struct
         try fields.append(ctx.arena, .{ .type = try ctx.irType(node, types.char_type), .offset = 0 });
     } else {
         try leaves(ctx, node, kind, 0, &fields);
+        try emptyArrayFields(ctx, node, kind, record.size, &fields);
     }
     const name = try std.fmt.allocPrintSentinel(ctx.arena, "record.{d}", .{ctx.records}, 0);
     ctx.records += 1;

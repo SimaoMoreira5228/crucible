@@ -206,9 +206,12 @@ fn fileDeclaration(ctx: *Context, node: u32) Error!void {
         declared.type = try declarations.attributed(ctx, item, declared.type);
         if (declared.type != spelled) declared.written = 0;
         const id = declared.name orelse return ctx.fail(item, "a declaration without a name");
+        if (!specified.typedef and ctx.types.get(declared.type).kind != .function) {
+            const wanted = @max(note.alignment, specified.alignment);
+            declared.type = try declarations.overaligned(ctx, declared.type, wanted);
+        }
         if (specified.typedef) {
-            var named = declared.type;
-            if (note.alignment > ctx.types.alignment(named)) named = try ctx.types.aligned(ctx.arena, named, note.alignment);
+            const named = try declarations.aliasAligned(ctx, declared.type, note.alignment);
             var alias: debug.Ref = 0;
             if (ctx.debug != null) {
                 alias = try debug.typedef(ctx, item, id, try debug.resolve(ctx, item, declared.written, named));

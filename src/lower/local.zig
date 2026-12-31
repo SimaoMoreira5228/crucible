@@ -41,6 +41,12 @@ pub fn declaration(ctx: *Context, node: u32) Error!void {
         declared.type = try declarations.attributed(ctx, item, declared.type);
         if (declared.type != spelled) declared.written = 0;
         const id = declared.name orelse return ctx.fail(item, "a declaration without a name");
+        if (specified.typedef) {
+            declared.type = try declarations.aliasAligned(ctx, declared.type, note.alignment);
+        } else if (ctx.types.get(declared.type).kind != .function) {
+            const wanted = @max(note.alignment, specified.alignment);
+            declared.type = try declarations.overaligned(ctx, declared.type, wanted);
+        }
         const initial: ?u32 = if (inner.len > 1) inner[1] else null;
         if (note.cleanup != null) {
             const function_type = ctx.types.get(declared.type).kind == .function;

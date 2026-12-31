@@ -45,7 +45,9 @@ pub fn completeArray(ctx: *Context, initial: u32, kind: types.Id) Error!types.Id
             count = @max(count, element.offset / @max(stride, 1) + 1);
         }
     } else return ctx.fail(initial, "unsupported array initializer");
-    return ctx.types.add(ctx.arena, .{ .kind = .array, .child = found.child, .count = count });
+    var complete = found;
+    complete.count = count;
+    return ctx.types.add(ctx.arena, complete);
 }
 
 pub const Element = struct {

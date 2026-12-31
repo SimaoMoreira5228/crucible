@@ -37,6 +37,8 @@ pub const Specified = struct {
     constant: bool = false,
     // NOTE: how many leading children of the declaration were specifiers.
     count: usize,
+    // NOTE: what `_Alignas` asks of each object declared, which the declarators must not lose.
+    alignment: u32 = 0,
     written: debug.Ref = 0,
 };
 
@@ -108,7 +110,6 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
     var named: ?types.Id = null;
     var qualified_atomic = false;
     var qualifiers: u8 = 0;
-    var alignment: u32 = 0;
     var automatic = false;
     var deduced = false;
     var written: debug.Ref = 0;
@@ -140,7 +141,7 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
                 if (value > 4096 or (value != 0 and !std.math.isPowerOfTwo(@as(u128, @intCast(value))))) {
                     return ctx.fail(node, "invalid alignment");
                 }
-                alignment = @max(alignment, @as(u32, @intCast(value)));
+                result.alignment = @max(result.alignment, @as(u32, @intCast(value)));
             },
             else => {
                 qualifiers |= qualifier(ctx, node);
@@ -201,7 +202,6 @@ pub fn scopedSpecifiers(ctx: *Context, parts: []const u32, scope: usize, alone: 
         if (ctx.isExtended(result.type)) return ctx.fail(parts[0], "an atomic long double is not supported yet");
         result.type = try ctx.types.atomicOf(ctx.arena, result.type);
     }
-    if (alignment > ctx.types.alignment(result.type)) result.type = try ctx.types.aligned(ctx.arena, result.type, alignment);
     if (written != 0) {
         written = try debug.qualified(ctx, parts[0], written, qualifiers);
         if (qualified_atomic) written = try debug.atomic(ctx, parts[0], written);
@@ -233,6 +233,18 @@ fn builtinType(ctx: *const Context, name: []const u8) ?types.Id {
         if (std.mem.eql(u8, name, entry[0])) return entry[1];
     }
     return null;
+}
+
+// NOTE: the type of an object asked to be aligned more than its type is, which `_Alignof` reports.
+pub fn overaligned(ctx: *Context, kind: types.Id, alignment: u32) Error!types.Id {
+    if (alignment <= ctx.types.alignment(kind)) return kind;
+    return ctx.types.aligned(ctx.arena, kind, alignment);
+}
+
+// NOTE: unlike an object, an `aligned` typedef may also lower the alignment.
+pub fn aliasAligned(ctx: *Context, kind: types.Id, alignment: u32) Error!types.Id {
+    if (alignment == 0 or alignment == ctx.types.alignment(kind)) return kind;
+    return ctx.types.aligned(ctx.arena, kind, alignment);
 }
 
 // NOTE: applies `__mode__`, the one attribute that changes which type a declarator names.
@@ -362,6 +374,17 @@ fn enumeratorType(ctx: *Context, value: i128) types.Id {
     return types.unsigned_long;
 }
 
+fn packedEnumType(ctx: *Context, lowest: i128, highest: i128) types.Id {
+    const candidates = if (lowest < 0)
+        [_]types.Id{ types.signed_char, types.short_type, types.int_type, types.long_type }
+    else
+        [_]types.Id{ types.unsigned_char, types.unsigned_short, types.unsigned_int, types.unsigned_long };
+    for (candidates) |kind| {
+        if (fitsEnumValue(ctx, kind, lowest, true) and fitsEnumValue(ctx, kind, highest, false)) return kind;
+    }
+    return candidates[candidates.len - 1];
+}
+
 // NOTE: the tag keeps gcc's choice of compatible type, which decides how an enum bit field reads.
 fn enumeration(ctx: *Context, node: u32) Error!types.Id {
     var parts = try ctx.children(node);
@@ -434,7 +457,10 @@ fn enumeration(ctx: *Context, node: u32) Error!types.Id {
     }
     const fits_int = fitsEnumValue(ctx, types.int_type, lowest, true) and
         fitsEnumValue(ctx, types.int_type, highest, false);
-    const kind = if (lowest < 0)
+    const note = try ctx.note(node);
+    const kind = if (note.packed_layout)
+        packedEnumType(ctx, lowest, highest)
+    else if (lowest < 0)
         (if (fits_int) types.int_type else types.long_type)
     else if (fitsEnumValue(ctx, types.unsigned_int, highest, false))
         types.unsigned_int

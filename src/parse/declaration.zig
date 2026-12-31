@@ -171,6 +171,7 @@ fn member(p: *Parser) Error!void {
 fn enumeration(p: *Parser) Error!void {
     const token = p.at;
     const start = p.mark();
+    const notes = p.noted();
     p.at += 1;
     try p.skipAttributes();
     const tagged = p.identifier(0) != null;
@@ -195,7 +196,10 @@ fn enumeration(p: *Parser) Error!void {
         try p.add(.enumerator, first, inner);
         if (!p.accept(.comma) and !p.is(.r_brace)) return p.fail("expected , or }");
     }
+    try p.skipAttributes();
     try p.add(.enumeration, token, start);
+    // NOTE: kept, since `aligned` is applied to what is declared with the enum.
+    try p.annotate(notes, true);
 }
 
 pub fn typeName(p: *Parser) Error!void {

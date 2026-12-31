@@ -149,6 +149,7 @@ pub fn build(b: *std.Build) void {
         "tests/indeterminate_test.zig",
         "tests/condition_test.zig",
         "tests/language_test.zig",
+        "tests/record_abi_test.zig",
         "tests/project_test.zig",
         "tests/replay_directive_test.zig",
         "tests/replay_embed_test.zig",
