@@ -34,17 +34,19 @@ Against gcc at `-O2`, on the same machine:
 
 | Project | Crucible takes |
 |---|---:|
-| SQLite | 0.18x as long |
+| SQLite | 0.19x as long |
 | cJSON | 0.18x |
 | zstd | 0.20x |
-| lz4 | 0.20x |
+| lz4 | 0.21x |
 | Lua | 0.21x |
-| xxHash | 0.25x |
-| zlib | 0.25x |
+| miniz | 0.25x |
+| xxHash | 0.26x |
+| zlib | 0.26x |
 | CoreMark | 0.26x |
-| yyjson | 0.43x |
+| BLAKE3 | 0.28x to 0.32x |
+| yyjson | 0.44x |
 
-The catch: gcc's binaries are still faster, anywhere from barely to nearly twice as fast. The [INGOT readme](https://github.com/SimaoMoreira5228/INGOT#how-fast-is-it) has those numbers, unflattering ones included.
+The catch: gcc's binaries are still mostly faster, by anything from barely to about half again. The [INGOT readme](https://github.com/SimaoMoreira5228/INGOT#how-fast-is-it) has those numbers, unflattering ones included.
 
 Building the same project over and over is where it gets nicer, since Crucible can cache tokens, preprocessed headers and declarations between files. `crucible --help` lists the knobs.
 
