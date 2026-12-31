@@ -151,14 +151,20 @@ fn specifiersOf(ctx: *Context, node: u32) Error!Specifiers {
     return found;
 }
 
-// NOTE: `extern inline` under GNU rules never makes a symbol, and when it also has to be inlined the
-// body here is the one that runs, so it is compiled like a `static inline` function.
+// NOTE: `extern inline` under GNU rules, asked for by the attribute or the C89 dialect, never makes a symbol.
 fn isInlineOnly(ctx: *Context, node: u32) Error!bool {
     // NOTE: read without the checks of `Context.note`, which belong where the function is lowered.
-    const note = ctx.tree.notes.get(node) orelse return false;
-    if (!note.gnu_inline or !note.always_inline) return false;
+    const gnu_rules = ctx.c89 or if (ctx.tree.notes.get(node)) |note| note.gnu_inline else false;
+    if (!gnu_rules) return false;
     const found = try specifiersOf(ctx, node);
     return found.external and found.inlined;
+}
+
+// NOTE: a call left in place binds to the external definition, unless the body has to be inlined, as an
+// intrinsic's does, and there may be none.
+fn inlineOnlyLinkage(ctx: *Context, node: u32) c.ig_linkage {
+    const forced = if (ctx.tree.notes.get(node)) |note| note.always_inline else false;
+    return if (forced) c.IG_LINKAGE_LOCAL else c.IG_LINKAGE_AVAILABLE;
 }
 
 // NOTE: since C99, `inline` without `extern` or `static` makes no symbol unless another declaration asks for one.
@@ -379,8 +385,10 @@ fn definition(ctx: *Context, node: u32) Error!void {
             result,
         ));
     const unexported = try isPlainInline(ctx, node) and !ctx.external_definitions.contains(header.id);
-    const local = specified.static or unexported or try isInlineOnly(ctx, node);
+    const inline_only = try isInlineOnly(ctx, node);
+    const local = specified.static or unexported;
     if (local) try ctx.succeed(node, c.ig_func_set_linkage(emitted, c.IG_LINKAGE_LOCAL));
+    if (inline_only) try ctx.succeed(node, c.ig_func_set_linkage(emitted, inlineOnlyLinkage(ctx, node)));
     const visibility = declared_symbol.visibility orelse ctx.default_visibility;
     try declarations.applyFunctionVisibility(ctx, node, emitted, visibility, local);
     try ctx.succeed(node, c.ig_func_set_inlining(emitted, declared_symbol.inlining));

@@ -214,6 +214,19 @@ const inline_linkage =
     \\
 ;
 
+const gnu_extern_inline =
+    \\int printf(const char *format, ...);
+    \\void never_defined(void);
+    \\extern inline __attribute__((gnu_inline)) void unused(void) { never_defined(); }
+    \\extern inline __attribute__((gnu_inline)) int abs(int x) { return x < 0 ? -x : x; }
+    \\int main(void) {
+    \\    int (*taken)(int) = abs;
+    \\    printf("%d %d\n", abs(-4), taken(-5));
+    \\    return 0;
+    \\}
+    \\
+;
+
 const common_variables =
     \\int printf(const char *format, ...);
     \\int shared __attribute__((common));
@@ -515,6 +528,10 @@ test "floating point classification and parenthesized names behave as with the s
 
 test "inline definitions make symbols as with the system compiler" {
     try behavesAsSystem(inline_linkage);
+}
+
+test "GNU extern inline definitions make no symbol" {
+    try behavesAsSystem(gnu_extern_inline);
 }
 
 test "common variables behave as with the system compiler" {
