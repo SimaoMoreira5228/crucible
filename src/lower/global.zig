@@ -245,7 +245,10 @@ fn encode(ctx: *Context, initial: u32, kind: types.Id, image: *Image, at: usize)
                 const result: u128 = @bitCast(number.integer);
                 for (0..bits.width) |bit| {
                     const to = offset * 8 + bits.shift + bit;
-                    image.bytes[to / 8] |= @as(u8, @truncate((result >> @intCast(bit)) & 1)) << @intCast(to % 8);
+                    const mask = @as(u8, 1) << @intCast(to % 8);
+                    // NOTE: a later designator of the same member replaces the earlier value.
+                    image.bytes[to / 8] &= ~mask;
+                    if ((result >> @intCast(bit)) & 1 != 0) image.bytes[to / 8] |= mask;
                 }
                 continue;
             }

@@ -520,3 +520,26 @@ test "inline definitions make symbols as with the system compiler" {
 test "common variables behave as with the system compiler" {
     try behavesAsSystem(common_variables);
 }
+
+const enumerators_and_redesignation =
+    \\int printf(const char *format, ...);
+    \\enum { A = 1, B = 1ull << 40 };
+    \\enum { C = 1, D = 0x80000000u };
+    \\enum { E = -1, F = 0x7fffffff };
+    \\enum { G = -1, H = 1l << 33, I };
+    \\enum { J = 0xffffffffu, K, L = K + 1 };
+    \\struct bits { int a : 4; unsigned b : 4; };
+    \\static struct bits redesignated = { .a = 15, .b = 7, .a = 1 };
+    \\int main(void) {
+    \\    long b = B, d = D, e = E, i = I;
+    \\    struct bits local = { .b = 9, .a = 2, .b = 4 };
+    \\    printf("%ld %ld %ld %ld %ld\n", b, d, e, i, (long)L);
+    \\    printf("%zu %zu %zu %zu %zu %zu\n", sizeof A, sizeof B, sizeof D, sizeof F, sizeof G, sizeof J);
+    \\    printf("%d %u %d %u\n", redesignated.a, redesignated.b, local.a, local.b);
+    \\    return 0;
+    \\}
+;
+
+test "wide enumerators and repeated designators behave as with the system compiler" {
+    try behavesAsSystem(enumerators_and_redesignation);
+}

@@ -353,6 +353,15 @@ fn fitsEnumValue(ctx: *Context, kind: types.Id, value: i128, signed: bool) bool 
     return bits >= 128 or @as(u128, @bitCast(value)) >> @intCast(bits) == 0;
 }
 
+// NOTE: until the list is complete an enumerator has a type that holds it, as later ones may read it.
+fn enumeratorType(ctx: *Context, value: i128) types.Id {
+    const negative = value < 0;
+    if (fitsEnumValue(ctx, types.int_type, value, negative)) return types.int_type;
+    if (fitsEnumValue(ctx, types.unsigned_int, value, negative)) return types.unsigned_int;
+    if (fitsEnumValue(ctx, types.long_type, value, negative)) return types.long_type;
+    return types.unsigned_long;
+}
+
 // NOTE: the tag keeps gcc's choice of compatible type, which decides how an enum bit field reads.
 fn enumeration(ctx: *Context, node: u32) Error!types.Id {
     var parts = try ctx.children(node);
@@ -378,7 +387,8 @@ fn enumeration(ctx: *Context, node: u32) Error!types.Id {
 
     var next: i128 = 0;
     var signed = true;
-    var negative = false;
+    var lowest: i128 = 0;
+    var highest: i128 = 0;
     var listed = false;
     var enumerators: std.ArrayList(c.ig_debug_enumerator) = .empty;
     for (parts) |child| {
@@ -399,8 +409,10 @@ fn enumeration(ctx: *Context, node: u32) Error!types.Id {
         {
             return ctx.fail(child, "enumerator value does not fit 64 bits");
         }
-        try ctx.declare(ctx.token(child).id, .{ .type = fixed orelse types.int_type, .storage = .{ .constant = next } });
-        negative = negative or next < 0;
+        const kind = fixed orelse enumeratorType(ctx, next);
+        try ctx.declare(ctx.token(child).id, .{ .type = kind, .storage = .{ .constant = next } });
+        lowest = @min(lowest, next);
+        highest = @max(highest, next);
         if (ctx.debug != null) {
             const label = try ctx.arena.dupeSentinel(u8, ctx.names.name(ctx.token(child).id), 0);
             try enumerators.append(ctx.arena, .{ .name = label.ptr, .value = @truncate(next) });
@@ -420,7 +432,24 @@ fn enumeration(ctx: *Context, node: u32) Error!types.Id {
         if (tag) |id| try ctx.declareTag(id, kind);
         return kind;
     }
-    const kind = if (negative) types.int_type else types.unsigned_int;
+    const fits_int = fitsEnumValue(ctx, types.int_type, lowest, true) and
+        fitsEnumValue(ctx, types.int_type, highest, false);
+    const kind = if (lowest < 0)
+        (if (fits_int) types.int_type else types.long_type)
+    else if (fitsEnumValue(ctx, types.unsigned_int, highest, false))
+        types.unsigned_int
+    else
+        types.unsigned_long;
+    if (lowest < 0 and !fitsEnumValue(ctx, kind, highest, false)) {
+        return ctx.fail(node, "no integer type holds every enumerator value");
+    }
+
+    // NOTE: as gcc does, enumerators are `int` only if all of them fit, and have the enum's type if not.
+    for (parts) |child| {
+        if (ctx.tag(child) != .enumerator) continue;
+        const symbol = ctx.symbols.getPtr(ctx.token(child).id).?;
+        symbol.type = if (fits_int) types.int_type else kind;
+    }
     const identity = if (tag) |id| blk: {
         const previous = ctx.tags.get(id) orelse break :blk null;
         break :blk ctx.types.get(previous).enum_identity;
