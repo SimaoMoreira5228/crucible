@@ -341,6 +341,15 @@ test "a forced inline function is called only from functions with its target fea
     }
 }
 
+test "an unused static function is checked against the command line's features" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const source = "static inline __attribute__((always_inline, target(\"avx2\"))) int forced(int a) { return a; }\n" ++
+        "static inline int unused(int a) { return forced(a); }\n";
+    const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "ok.c", source, .{}, .{ .emit = .ir, .avx2 = true });
+    try std.testing.expect(result == .object);
+}
+
 test "the library's fabs is computed in place, a static one is called" {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();

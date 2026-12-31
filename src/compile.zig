@@ -692,6 +692,8 @@ fn validateDeferred(
         .check_null = input.check_null,
         .c89 = input.c89,
         .avx2 = input.avx2,
+        .features = input.features,
+        .target_changes = input.target_changes,
         .memory_locals = input.memory_locals,
         .cancel = input.cancel,
         .tree = input.tree,
