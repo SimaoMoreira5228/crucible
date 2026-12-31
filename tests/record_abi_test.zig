@@ -114,13 +114,11 @@ const checks =
     \\        printf("take " #n "\n"); bad = 1; } \
     \\    if (c_full_##n(1, 2, 3, 4, 5, 6.0, mine, 7, mine) != JOIN(SIDE, full_##n)(1, 2, 3, 4, 5, 6.0, mine, 7, mine)) { \
     \\        printf("full " #n "\n"); bad = 1; } \
-    \\    if (_Alignof(T) <= 16 && \
-    \\        JOIN(OTHER, many_##n)(3, mine, mine, mine, 17l) != JOIN(SIDE, many_##n)(3, mine, mine, mine, 17l)) { \
+    \\    if (JOIN(OTHER, many_##n)(3, mine, mine, mine, 17l) != JOIN(SIDE, many_##n)(3, mine, mine, mine, 17l)) { \
     \\        printf("variadic " #n "\n"); bad = 1; } }
     \\
 ;
 
-// NOTE: INGOT cannot yet pass variadic arguments aligned past 16 bytes, so those are left out of `many_`.
 // `g_check` has gcc call into crucible, and `c_check` crucible into gcc.
 const caller =
     \\int JOIN(SIDE, check)(void) {
