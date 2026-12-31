@@ -342,6 +342,7 @@ pub fn declareFunction(ctx: *Context, node: u32, id: Id, kind: types.Id, note: a
         .storage = .{ .function = name },
         .inlining = inlining,
         .features = features,
+        .internal = if (previous) |found| found.internal else false,
         .used = note.used or if (previous) |found| found.used else false,
         .gc_strategy = declared_gc orelse previous_gc,
         .visibility = visibility,

@@ -341,6 +341,17 @@ test "a forced inline function is called only from functions with its target fea
     }
 }
 
+test "the library's fabs is computed in place, a static one is called" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const library = "double fabs(double); float fabsf(float);\ndouble f(double a, float b) { return fabs(a) + fabsf(b) + __builtin_fabs(a); }\n";
+    const own = "static double fabs(double a) { return a; }\ndouble f(double a) { return fabs(a); }\n";
+    const inlined = try crucible.compile(gpa, arena.allocator(), std.testing.io, "a.c", library, .{}, .{ .emit = .ir });
+    try std.testing.expect(std.mem.indexOf(u8, inlined.object, "@fabs") == null);
+    const called = try crucible.compile(gpa, arena.allocator(), std.testing.io, "b.c", own, .{}, .{ .emit = .ir });
+    try std.testing.expect(std.mem.indexOf(u8, called.object, "@fabs") != null);
+}
+
 test "AVX2 forms that are not supported are diagnosed" {
     const cases = [_]struct { []const u8, bool, []const u8 }{
         .{ "typedef int w __attribute__((vector_size(32)));\n__attribute__((target(\"avx2\"))) w f(w a) { return a; }\n", false, "needs -mavx2" },

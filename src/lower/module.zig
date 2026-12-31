@@ -293,6 +293,7 @@ fn declare(ctx: *Context, node: u32) Error!Header {
         return ctx.fail(node, "a 256-bit vector in the signature of an AVX2 target function needs -mavx2");
     }
     try declarations.declareFunction(ctx, node, id, header_type, note);
+    if (specified.static) ctx.symbols.getPtr(id).?.internal = true;
     return .{
         .declared = .{
             .type = header_type,

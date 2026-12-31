@@ -44,6 +44,15 @@ fn requireTarget(ctx: *Context, node: u32, callee: context.Symbol) Error!void {
     return ctx.fail(node, message);
 }
 
+// NOTE: only the library's own `fabs`, so neither a `static` function nor another signature by that name.
+fn standardAbsolute(ctx: *Context, callee: context.Symbol) ?types.Id {
+    if (callee.internal) return null;
+    const kind = library.absoluteOperand(callee.storage.function) orelse return null;
+    const signature = ctx.types.get(callee.type);
+    const matches = signature.child == kind and signature.parameters.len == 1 and signature.parameters[0] == kind;
+    return if (matches) kind else null;
+}
+
 pub fn lower(ctx: *Context, node: u32) Error!Value {
     const parts = try ctx.children(node);
     return apply(ctx, node, parts[0], parts[1..]);
@@ -78,6 +87,9 @@ pub fn apply(ctx: *Context, node: u32, callee: u32, operands: []const u32) Error
         try requireTarget(ctx, node, symbol.?);
         try ctx.referenced.put(ctx.arena, ctx.token(callee).id, {});
         signature = symbol.?.type;
+        if (standardAbsolute(ctx, symbol.?)) |kind| {
+            if (operands.len == 1) return library.absolute(ctx, node, kind, operands[0]);
+        }
     } else {
         const pointer = try expression.rvalue(ctx, callee);
         const found = ctx.types.get(pointer.type);

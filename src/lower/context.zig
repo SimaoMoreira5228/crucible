@@ -54,6 +54,7 @@ pub const Symbol = struct {
     visibility: ?ast.Visibility = null,
     inlining: c.ig_inlining = c.IG_INLINING_AUTOMATIC,
     features: u32 = 0,
+    internal: bool = false,
     used: bool = false,
     constructor: ?u16 = null,
     destructor: ?u16 = null,

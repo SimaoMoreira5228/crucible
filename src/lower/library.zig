@@ -60,10 +60,25 @@ fn typeFor(ctx: *Context, code: u8) Error!types.Id {
     };
 }
 
+// NOTE: computed in place as gcc does, so that a program using these links without libm.
+pub fn absoluteOperand(name: []const u8) ?types.Id {
+    if (std.mem.eql(u8, name, "fabs")) return types.double_type;
+    if (std.mem.eql(u8, name, "fabsf")) return types.float_type;
+    return null;
+}
+
+pub fn absolute(ctx: *Context, node: u32, kind: types.Id, argument: u32) Error!Value {
+    const operand = try builtin.argument(ctx, argument, kind);
+    const emitted = c.ig_fabs(ctx.function.?.builder, operand, 0);
+    return .{ .type = kind, .value = try ctx.check(node, emitted) };
+}
+
 pub fn call(ctx: *Context, node: u32, function: Function, arguments: []const u32) Error!Value {
     const variadic = std.mem.endsWith(u8, function.signature, ".");
     const fixed = function.signature.len - 1 - @intFromBool(variadic);
     if (arguments.len < fixed or (!variadic and arguments.len > fixed)) return ctx.fail(node, "wrong number of arguments");
+
+    if (absoluteOperand(function.name)) |kind| return absolute(ctx, node, kind, arguments[0]);
 
     const values = try ctx.arena.alloc(?*c.ig_value, arguments.len);
     for (arguments, values, 0..) |source, *value, index| {
