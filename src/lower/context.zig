@@ -21,6 +21,7 @@ pub const Error = error{ CompileFailed, OutOfMemory, Cancelled };
 pub const trap_overflow: u16 = 1;
 pub const trap_bounds: u16 = 2;
 pub const trap_null: u16 = 3;
+pub const trap_builtin: u16 = 4;
 
 pub const Diagnostic = struct {
     line: u32 = 0,

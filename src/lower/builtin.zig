@@ -134,8 +134,11 @@ pub fn call(ctx: *Context, node: u32, name: []const u8, arguments: []const u32) 
     const b = ctx.function.?.builder;
     const none = Value{ .type = types.void_type };
 
-    if (eql(u8, rest, "unreachable") or eql(u8, rest, "trap")) {
-        try ctx.succeed(node, c.ig_builder_unreachable(b));
+    const traps = eql(u8, rest, "trap");
+    if (traps or eql(u8, rest, "unreachable")) {
+        // NOTE: `unreachable` promises the path is never taken, so the optimizer deletes a branch to it.
+        const status = if (traps) c.ig_trap(b, context.trap_builtin) else c.ig_builder_unreachable(b);
+        try ctx.succeed(node, status);
         ctx.function.?.terminated = true;
         return none;
     }

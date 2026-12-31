@@ -416,3 +416,27 @@ test "checked flags invalidate deferred validation cache" {
         },
     }
 }
+
+test "__builtin_trap survives optimization where __builtin_unreachable does not" {
+    const source =
+        \\int guarded(int x) { if (x > 5) __builtin_trap(); return x; }
+        \\int assumed(int x) { if (x > 5) __builtin_unreachable(); return x; }
+    ;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const result = try crucible.compile(
+        gpa,
+        arena.allocator(),
+        std.testing.io,
+        "trap.c",
+        source,
+        .{},
+        .{ .emit = .ir, .optimization = 2 },
+    );
+    const ir = switch (result) {
+        .object => |bytes| bytes,
+        .failed => return error.TestUnexpectedResult,
+    };
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, ir, "trap 4"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, ir, "icmp."));
+}
