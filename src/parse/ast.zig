@@ -111,11 +111,8 @@ pub const Note = struct {
     // NOTE: the token of the string that renames the symbol.
     symbol: ?u32 = null,
     unsupported: bool = false,
-    // NOTE: a `target` attribute asked for AVX2, which changes how 256-bit vectors are passed.
-    needs_avx2: bool = false,
-    // NOTE: a `target` attribute asked for SSSE3 or SSE4.1.
-    needs_ssse3: bool = false,
-    needs_sse41: bool = false,
+    // NOTE: the `IG_FEATURE_*` bits a `target` attribute asks for.
+    features: u32 = 0,
     weak: bool = false,
     common: bool = false,
     gnu_inline: bool = false,
@@ -152,9 +149,7 @@ pub const Note = struct {
         if (other.mode != 0) self.mode = other.mode;
         if (other.symbol != null) self.symbol = other.symbol;
         self.unsupported = self.unsupported or other.unsupported;
-        self.needs_avx2 = self.needs_avx2 or other.needs_avx2;
-        self.needs_ssse3 = self.needs_ssse3 or other.needs_ssse3;
-        self.needs_sse41 = self.needs_sse41 or other.needs_sse41;
+        self.features |= other.features;
         self.weak = self.weak or other.weak;
         self.common = self.common or other.common;
         self.gnu_inline = self.gnu_inline or other.gnu_inline;

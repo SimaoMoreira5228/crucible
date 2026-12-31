@@ -1,4 +1,5 @@
 const std = @import("std");
+const target = @import("../pp/target.zig");
 const Token = @import("../pp/token.zig").Token;
 const ast = @import("ast.zig");
 const parser = @import("parser.zig");
@@ -141,41 +142,6 @@ fn changesMeaning(name: []const u8) bool {
     return false;
 }
 
-const TargetRequest = enum { baseline, avx2, beyond_avx2 };
-
-fn asksFor(text: []const u8, wanted: []const []const u8) bool {
-    var parts = std.mem.tokenizeAny(u8, text, "\", ");
-    while (parts.next()) |part| {
-        for (wanted) |name| {
-            if (std.mem.eql(u8, part, name)) return true;
-        }
-    }
-    return false;
-}
-
-const sse41_targets = [_][]const u8{
-    "sse4",         "sse4.1",        "sse4.2",           "arch=x86-64-v2",
-    "arch=nehalem", "arch=westmere", "arch=sandybridge", "arch=ivybridge",
-};
-
-// NOTE: other extensions only let the compiler pick other instructions, so they can be left unused.
-fn targetRequest(text: []const u8) TargetRequest {
-    const avx2 = [_][]const u8{
-        "avx",            "avx2",           "arch=x86-64-v3", "arch=haswell",
-        "arch=broadwell", "arch=skylake",   "arch=znver1",    "arch=znver2",
-        "arch=znver3",    "arch=alderlake",
-    };
-    var result = TargetRequest.baseline;
-    var parts = std.mem.tokenizeAny(u8, text, "\", ");
-    while (parts.next()) |part| {
-        if (std.mem.startsWith(u8, part, "avx512") or std.mem.eql(u8, part, "arch=x86-64-v4")) return .beyond_avx2;
-        for (avx2) |name| {
-            if (std.mem.eql(u8, part, name)) result = .avx2;
-        }
-    }
-    return result;
-}
-
 fn gnuAttributes(self: *Parser, from: u32) Error!void {
     for (from..self.at) |index| {
         const token = self.tokens[index];
@@ -273,11 +239,9 @@ fn gnuAttributes(self: *Parser, from: u32) Error!void {
             for (self.tokens[index + 1 .. self.at]) |value| {
                 if (value.is(.r_paren)) break;
                 if (value.kind != .string) continue;
-                const wanted = targetRequest(value.text);
-                note.unsupported = note.unsupported or wanted == .beyond_avx2;
-                note.needs_avx2 = note.needs_avx2 or wanted == .avx2;
-                note.needs_ssse3 = note.needs_ssse3 or asksFor(value.text, &.{"ssse3"});
-                note.needs_sse41 = note.needs_sse41 or asksFor(value.text, &sse41_targets);
+                const wanted = target.request(value.text);
+                note.unsupported = note.unsupported or wanted.beyond_avx2;
+                note.features |= wanted.features;
             }
         } else if (changesMeaning(name)) {
             note.unsupported = true;

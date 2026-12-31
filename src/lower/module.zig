@@ -16,6 +16,7 @@ const vector = @import("vector.zig");
 const debug = @import("debug.zig");
 const expression = @import("expression.zig");
 const ast = @import("../parse/ast.zig");
+const target_features = @import("../pp/target.zig");
 const capsule = @import("../parse/capsule.zig");
 const Id = @import("../lex/identifiers.zig").Id;
 
@@ -288,7 +289,7 @@ fn declare(ctx: *Context, node: u32) Error!Header {
         header_type = try promotedSignature(ctx, header_type, written);
     }
     // NOTE: no other object can call a `static` function by name, so its convention is only ours.
-    if (note.needs_avx2 and !ctx.avx2 and !specified.static and passesWideVector(ctx, header_type)) {
+    if (note.features & target_features.avx2 == target_features.avx2 and !ctx.avx2 and !specified.static and passesWideVector(ctx, header_type)) {
         return ctx.fail(node, "a 256-bit vector in the signature of an AVX2 target function needs -mavx2");
     }
     try declarations.declareFunction(ctx, node, id, header_type, note);
@@ -428,6 +429,7 @@ fn definition(ctx: *Context, node: u32) Error!void {
         .emitted = emitted,
         .name = ctx.names.name(header.id),
         .result = signature.child,
+        .features = declared_symbol.features,
         .convention = signature.convention,
         .convention_name = signature.convention_name,
         .gc_explicit = declared_symbol.gc_strategy,

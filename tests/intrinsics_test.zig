@@ -311,6 +311,36 @@ test "a function targeting AVX2 compiles as baseline code without -mavx2" {
     try std.testing.expect(std.mem.indexOf(u8, result.object, "target(avx2)") != null);
 }
 
+const forced_sse41 =
+    "#pragma GCC push_options\n#pragma GCC target(\"sse4.1\")\n" ++
+    "static inline __attribute__((always_inline)) int forced(int a) { return a; }\n" ++
+    "#pragma GCC pop_options\n";
+
+test "a forced inline function is called only from functions with its target features" {
+    const refused = [_][]const u8{
+        forced_sse41 ++ "int f(int a) { return forced(a); }\n",
+        "static inline __attribute__((always_inline, target(\"avx2\"))) int forced(int a) { return a; }\n" ++
+            "__attribute__((target(\"sse4.1\"))) int f(int a) { return forced(a); }\n",
+    };
+    const accepted = [_][]const u8{
+        forced_sse41 ++ "__attribute__((target(\"avx2\"))) int f(int a) { return forced(a); }\n",
+        forced_sse41 ++ "#pragma GCC target(\"sse4.1\")\nint f(int a) { return forced(a); }\n",
+    };
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    for (refused) |source| {
+        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "bad.c", source, .{}, .{ .emit = .ir });
+        switch (result) {
+            .object => return error.TestUnexpectedResult,
+            .failed => |diagnostic| try std.testing.expect(std.mem.indexOf(u8, diagnostic.message, "target features") != null),
+        }
+    }
+    for (accepted) |source| {
+        const result = try crucible.compile(gpa, arena.allocator(), std.testing.io, "ok.c", source, .{}, .{ .emit = .ir });
+        try std.testing.expect(result == .object);
+    }
+}
+
 test "AVX2 forms that are not supported are diagnosed" {
     const cases = [_]struct { []const u8, bool, []const u8 }{
         .{ "typedef int w __attribute__((vector_size(32)));\n__attribute__((target(\"avx2\"))) w f(w a) { return a; }\n", false, "needs -mavx2" },

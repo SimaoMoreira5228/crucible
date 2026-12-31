@@ -21,7 +21,7 @@ const max_prefix = capsule_mod.max_prefix;
 
 const store_header_len = 51;
 const store_magic = "IGSM";
-const store_version: u16 = 14;
+const store_version: u16 = 15;
 const StoreError = error{ CorruptStore, StoreTooLarge, OutOfMemory };
 
 // NOTE: null when the capsules of a bucket are too large to store.
@@ -121,9 +121,7 @@ fn putNote(list: *std.ArrayList(u8), gpa: std.mem.Allocator, saved: NoteSig) !vo
     }
     try putU8(list, gpa, @intFromBool(saved.note.gc_ref));
     try putU8(list, gpa, @intFromBool(saved.note.may_alias));
-    try putU8(list, gpa, @intFromBool(saved.note.needs_avx2));
-    try putU8(list, gpa, @intFromBool(saved.note.needs_ssse3));
-    try putU8(list, gpa, @intFromBool(saved.note.needs_sse41));
+    try putU8(list, gpa, @intCast(saved.note.features));
     if (saved.note.cleanup) |name| {
         try putU8(list, gpa, 1);
         try putU32(list, gpa, name);
@@ -310,9 +308,7 @@ fn readNotes(reader: *Reader, arena: std.mem.Allocator) ![]const NoteSig {
         if (try reader.flag()) note.gc = try reader.readU32();
         note.gc_ref = try reader.flag();
         note.may_alias = try reader.flag();
-        note.needs_avx2 = try reader.flag();
-        note.needs_ssse3 = try reader.flag();
-        note.needs_sse41 = try reader.flag();
+        note.features = try reader.byte();
         if (try reader.flag()) note.cleanup = try reader.readU32();
         if (try reader.flag()) note.section = try reader.readU32();
         if (try reader.flag()) note.alias = try reader.readU32();

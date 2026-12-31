@@ -20,12 +20,12 @@ pub const ParseResult = union(enum) {
 };
 
 // NOTE: these only let the compiler use more instructions, so baseline code still honors them.
-fn isUnusedExtension(argument: []const u8) bool {
-    for ([_][]const u8{ "-msse", "-msse2", "-msse3" }) |option| {
-        if (std.mem.eql(u8, argument, option)) return true;
-    }
-    return false;
-}
+// NOTE: these only allow or tune optimizations, so leaving them unused changes no behaviour.
+const unused_options = [_][]const u8{
+    "-msse",              "-msse2",           "-msse3",              "-fno-inline",
+    "-fno-math-errno",    "-funroll-loops",   "-fmodulo-sched",      "-fmodulo-sched-allow-regmoves",
+    "-fno-trapping-math", "-ftree-vectorize", "-fno-tree-vectorize",
+};
 
 pub const Arguments = struct {
     inputs: std.ArrayList([]const u8) = .empty,
@@ -191,7 +191,7 @@ pub const Arguments = struct {
             if (self.sse == .sse41) self.sse = .ssse3;
         } else if (std.mem.startsWith(u8, argument, "-march=")) {
             self.march = argument;
-        } else if (std.mem.startsWith(u8, argument, "-mtune=") or isUnusedExtension(argument)) {
+        } else if (std.mem.startsWith(u8, argument, "-mtune=") or oneOf(argument, &unused_options)) {
             return true;
         } else if (std.mem.eql(u8, argument, "-dumpmachine")) {
             self.dump_machine = true;

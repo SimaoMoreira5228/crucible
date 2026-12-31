@@ -34,6 +34,16 @@ fn declareImplicitly(ctx: *Context, node: u32, id: Id) Error!context.Symbol {
     return symbol;
 }
 
+// NOTE: a forced inline function cannot be moved into one compiled for fewer features, as with gcc.
+fn requireTarget(ctx: *Context, node: u32, callee: context.Symbol) Error!void {
+    const function = ctx.function orelse return;
+    if (callee.inlining != c.IG_INLINING_ALWAYS) return;
+    if (callee.features & ~(function.features | ctx.features) == 0) return;
+    const name = callee.storage.function;
+    const message = try std.fmt.allocPrint(ctx.arena, "cannot inline '{s}' into a function without its target features", .{name});
+    return ctx.fail(node, message);
+}
+
 pub fn lower(ctx: *Context, node: u32) Error!Value {
     const parts = try ctx.children(node);
     return apply(ctx, node, parts[0], parts[1..]);
@@ -65,6 +75,7 @@ pub fn apply(ctx: *Context, node: u32, callee: u32, operands: []const u32) Error
     }
     if (symbol != null and symbol.?.storage == .function) {
         direct = symbol.?.storage.function;
+        try requireTarget(ctx, node, symbol.?);
         try ctx.referenced.put(ctx.arena, ctx.token(callee).id, {});
         signature = symbol.?.type;
     } else {

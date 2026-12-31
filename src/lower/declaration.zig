@@ -336,9 +336,7 @@ pub fn declareFunction(ctx: *Context, node: u32, id: Id, kind: types.Id, note: a
     if (note.always_inline and inlining == c.IG_INLINING_AUTOMATIC) inlining = c.IG_INLINING_ALWAYS;
     if (note.no_inline) inlining = c.IG_INLINING_NEVER;
     var features: u32 = if (previous) |found| found.features else 0;
-    if (note.needs_avx2) features |= c.IG_FEATURE_AVX2;
-    if (note.needs_ssse3) features |= c.IG_FEATURE_SSSE3;
-    if (note.needs_sse41) features |= c.IG_FEATURE_SSE41;
+    features |= note.features | ctx.pragmaTarget(node);
     try ctx.declare(id, .{
         .type = kind,
         .storage = .{ .function = name },

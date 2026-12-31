@@ -1,6 +1,7 @@
 const std = @import("std");
 const pack = @import("pp/pack.zig");
 const linkage_mod = @import("pp/linkage.zig");
+const target_mod = @import("pp/target.zig");
 const print = @import("pp/print.zig");
 const support = @import("support.zig");
 const c = @import("ingot");
@@ -382,6 +383,11 @@ fn prepare(
         const name = if (bad.file < pp.file_names.items.len) pp.file_names.items[bad.file] else "";
         return .{ .failed = try makeDiagnostic(arena, name, bad.line, "unsupported #pragma weak or visibility") };
     }
+    var target_changes: std.ArrayList(target_mod.Change) = .empty;
+    if (try target_mod.collect(frontend, &pp, &target_changes)) |bad| {
+        const name = if (bad.file < pp.file_names.items.len) pp.file_names.items[bad.file] else "";
+        return .{ .failed = try makeDiagnostic(arena, name, bad.line, "unsupported #pragma GCC pop_options") };
+    }
     var conventions: std.ArrayList(conventions_mod.Definition) = .empty;
     if (try conventions_mod.parsePragmas(frontend, pp.pragmas.items, &conventions)) |bad| {
         const name = if (bad.file < pp.file_names.items.len) pp.file_names.items[bad.file] else "";
@@ -448,6 +454,8 @@ fn prepare(
         .wrap_signed = settings.wrap_signed,
         .strict_aliasing = settings.strict_aliasing,
         .avx2 = settings.avx2,
+        .features = settings.sse.features() | @as(u32, if (settings.avx2) target_mod.avx2 else 0),
+        .target_changes = target_changes.items,
         .memory_locals = settings.optimization == 0,
         .default_visibility = settings.visibility,
         .cancel = settings.cancel,

@@ -325,6 +325,12 @@ fn accepted(arena: std.mem.Allocator, argv: []const []const u8) !Arguments {
     };
 }
 
+test "options that only tune optimizations are accepted" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    _ = try accepted(arena_state.allocator(), &.{ "-fno-inline", "-fno-math-errno", "-fno-trapping-math", "-funroll-loops", "unit.c" });
+}
+
 test "hardening is on until a flag turns it off" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();

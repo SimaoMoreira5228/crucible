@@ -136,6 +136,7 @@ pub const Function = struct {
     emitted: ?*c.ig_func = null,
     name: []const u8,
     result: types.Id,
+    features: u32 = 0,
     convention: types.CallingConvention = .c,
     convention_name: ?[]const u8 = null,
     gc_strategy: ?*const gc_mod.Strategy = null,
@@ -188,6 +189,9 @@ pub const Context = struct {
     strict_aliasing: bool = true,
     alias_classes: aliasing.Classes = .{},
     avx2: bool = false,
+    // NOTE: the `IG_FEATURE_*` bits the whole translation unit is compiled for.
+    features: u32 = 0,
+    target_changes: []const @import("../pp/target.zig").Change = &.{},
     // NOTE: functions whose `inline` definition, wherever it is, has to make a symbol.
     external_definitions: std.AutoHashMapUnmanaged(Id, void) = .empty,
     default_visibility: ast.Visibility = .default,
@@ -300,6 +304,16 @@ pub const Context = struct {
             alignment = change.alignment;
         }
         return alignment;
+    }
+
+    pub fn pragmaTarget(self: *const Context, node: u32) u32 {
+        const position = self.tree.nodes.items(.token)[node];
+        var features: u32 = 0;
+        for (self.target_changes) |change| {
+            if (change.position > position) break;
+            features = change.features;
+        }
+        return features;
     }
 
     pub fn pragmaVisibility(self: *const Context, node: u32) ?ast.Visibility {
